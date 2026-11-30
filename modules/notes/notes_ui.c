@@ -282,12 +282,12 @@ static void image_render(void)
 {
     uint8_t *gray=NULL;unsigned width,height;
     if(notes_take_image(&gray,&width,&height)){
-        note_free(page->pixels);page->pixels=NULL;unsigned stride=(width*2+3)&~3u;
+        note_free(page->pixels);page->pixels=NULL;unsigned stride=(width+3u)&~3u;
         page->pixels=note_alloc(stride*height+31);
         if(page->pixels){
             uint8_t *pixels=(uint8_t*)(((uintptr_t)page->pixels+31)&~(uintptr_t)31);
-            for(unsigned y=0;y<height;++y){uint16_t *line=(uint16_t*)(pixels+y*stride);for(unsigned x=0;x<width;++x){unsigned value=gray[y*width+x];line[x]=(uint16_t)(((value>>3)<<11)|((value>>2)<<5)|(value>>3));}}
-            page->image=(lv_image_dsc_t){.header={.magic=LV_IMAGE_HEADER_MAGIC,.cf=LV_COLOR_FORMAT_RGB565,.w=width,.h=height,.stride=stride},.data_size=stride*height,.data=pixels};
+            for(unsigned y=0;y<height;++y){uint8_t *line=pixels+y*stride;memcpy(line,gray+y*width,width);memset(line+width,0xff,stride-width);}
+            page->image=(lv_image_dsc_t){.header={.magic=LV_IMAGE_HEADER_MAGIC,.cf=LV_COLOR_FORMAT_L8,.w=width,.h=height,.stride=stride},.data_size=stride*height,.data=pixels};
             lv_draw_buf_t buffer={.data=pixels,.data_size=stride*height};epd_app_clean_draw_buffer(&buffer);
         }
         note_free(gray);
@@ -313,13 +313,9 @@ static void rebuild(void)
     page->width=lv_obj_get_width(page->screen);page->height=lv_obj_get_height(page->screen);
     lv_obj_set_pos(page->body,0,0);lv_obj_set_size(page->body,page->width,page->height);
     lv_obj_remove_flag(page->body,LV_OBJ_FLAG_SCROLLABLE);lv_obj_add_flag(page->title,LV_OBJ_FLAG_HIDDEN);
-    if(page->scale!=epd_ui_scale_revision()||!page->heading){
-        if(page->heading)epd_app_font_destroy(page->heading);if(page->heading_fallback)epd_app_font_destroy(page->heading_fallback);
-        uint32_t identity=0;page->heading_fallback=NULL;page->heading=epd_app_font_create(0,epd_ui_px(44),0,&identity,&page->heading_fallback);
-        if(page->clock_font)epd_app_font_destroy(page->clock_font);if(page->clock_fallback)epd_app_font_destroy(page->clock_fallback);
-        page->clock_font=page->clock_fallback=NULL;
-    }
-    if((page->mode==AUDIO_PLAYER||page->mode==AUDIO_MENU)&&!page->clock_font){uint32_t identity=0;page->clock_font=epd_app_font_create(0,epd_ui_px(86),0,&identity,&page->clock_fallback);}
+    /* Reuse shared 7-tier MiSans role fonts instead of allocating private TinyTTF fonts */
+    page->heading = page->heading_fallback = NULL;
+    page->clock_font = page->clock_fallback = NULL;
     switch(page->mode){
     case LIST:if(page->filter==1)design_tasks();else design_list();break;
     case META:design_meta();break;

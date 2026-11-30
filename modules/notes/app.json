@@ -1,10 +1,13 @@
 {
   "abi": 2,
   "id": "notes",
-  "version": 23,
+  "version": 26,
   "data_version": 1,
   "name": "笔记",
   "default_locale": "zh_cn",
   "localized_names": {"zh_cn": "笔记", "en_us": "Notes"},
-  "background": false
+  "background": false,
+  "widgets": [
+    {"id": "pin", "title": "置顶笔记", "template": "list", "sizes": ["2x2", "4x2"]}
+  ]
 }

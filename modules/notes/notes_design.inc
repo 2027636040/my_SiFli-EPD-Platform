@@ -40,12 +40,12 @@ static void icon(lv_obj_t *p,const char *type,int x,int y,unsigned color){
 static const lv_font_t *body_font(void){return epd_app_font_role(EPD_FONT_BODY);}
 static const lv_font_t *small_font(void){return epd_app_font_role(EPD_FONT_SMALL);}
 static const lv_font_t *caption_font(void){return epd_app_font_role(EPD_FONT_CAPTION);}
-static const lv_font_t *heading_font(void){return page->heading?page->heading:epd_app_font_role(EPD_FONT_TITLE);}
+static const lv_font_t *heading_font(void){return epd_app_font_style(EPD_FONT_TITLE,EPD_FONT_STYLE_BOLD);}
 static void clickable(lv_obj_t *o,action_t a,uint32_t value){lv_obj_add_flag(o,LV_OBJ_FLAG_CLICKABLE);lv_obj_remove_flag(o,LV_OBJ_FLAG_CLICK_FOCUSABLE);lv_obj_add_event_cb(o,event,LV_EVENT_CLICKED,bind(a,value));}
 static lv_obj_t *icon_button(lv_obj_t *p,const char *name,int x,int y,action_t a,uint32_t value){
     lv_obj_t *b=epd_app_button(p,x,y,epd_ui_touch(64),epd_ui_touch(64),NULL,event,bind(a,value));
     if(a==A_BACK)lv_obj_set_ext_click_area(b,epd_ui_px(18));
-    lv_obj_set_style_border_width(b,0,0);lv_obj_set_style_bg_opa(b,0,0);icon(b,name,(epd_ui_touch(64)-40)/2,(epd_ui_touch(64)-40)/2,0x222222);return b;
+    lv_obj_set_style_border_width(b,0,0);lv_obj_set_style_bg_opa(b,0,0);lv_obj_set_style_radius(b,LV_RADIUS_CIRCLE,0);icon(b,name,(epd_ui_touch(64)-40)/2,(epd_ui_touch(64)-40)/2,0x222222);return b;
 }
 static lv_obj_t *pill(lv_obj_t *p,const char *s,int x,int y,int w,bool chosen,action_t a,uint32_t v){
     lv_obj_t *b=button(p,s,x,y,w,epd_ui_touch(56),a,v);lv_obj_set_style_radius(b,epd_ui_px(28),0);lv_obj_set_style_bg_opa(b,255,0);lv_obj_set_style_bg_color(b,lv_color_hex(chosen?0x222222:0xffffff),0);lv_obj_set_style_border_color(b,lv_color_hex(0x555555),0);lv_obj_set_style_border_width(b,chosen?0:1,0);lv_obj_set_style_text_color(lv_obj_get_child(b,0),lv_color_hex(chosen?0xffffff:0x333333),0);return b;
@@ -59,8 +59,8 @@ static void design_topbar(bool edit){
 }
 static lv_obj_t *design_scroll(lv_obj_t *p,int x,int y,int width,int height){lv_obj_t *o=box(p,x,y,width,height,0,0xffffff,0);lv_obj_set_style_bg_opa(o,0,0);lv_obj_add_flag(o,LV_OBJ_FLAG_SCROLLABLE|LV_OBJ_FLAG_CLICKABLE);lv_obj_set_scroll_dir(o,LV_DIR_VER);lv_obj_set_scrollbar_mode(o,LV_SCROLLBAR_MODE_OFF);return o;}
 static lv_obj_t *design_overlay(int x,int y,int w,int h){
-    lv_obj_t *shade=box(page->body,0,epd_ui_px(64),page->width,page->height-epd_ui_px(64),0,0x000000,0);lv_obj_set_style_bg_opa(shade,LV_OPA_30,0);clickable(shade,A_BACK,0);
-    lv_obj_t *panel=box(page->body,x,y,w,h,epd_ui_px(24),0xffffff,1);lv_obj_add_flag(panel,LV_OBJ_FLAG_CLICKABLE);return panel;
+    lv_obj_t *shade=box(page->body,0,epd_ui_px(64),page->width,page->height-epd_ui_px(64),0,0x000000,0);lv_obj_set_style_bg_opa(shade,0,0);clickable(shade,A_BACK,0);
+    lv_obj_t *panel=box(page->body,x,y,w,h,epd_ui_px(28),0xffffff,2);lv_obj_set_style_border_color(panel,lv_color_hex(0x000000),0);lv_obj_add_flag(panel,LV_OBJ_FLAG_CLICKABLE);return panel;
 }
 static void design_search(int y,bool tasks){lv_obj_t *b=box(page->body,24,y,page->width-48,66,33,0x555555,0);clickable(b,A_SEARCH,0);icon(b,"search",18,13,0xffffff);txt(b,page->search[0]?page->search:tasks?tr("搜索待办","Search tasks"):tr("搜索笔记","Search notes"),72,17,page->width-150,body_font(),0xffffff);}
 static void design_notebook_tabs(void){
@@ -132,8 +132,49 @@ static void design_list(void){
     if(page->offset+count<page->total)pill(list,tr("下一组","Next"),page->width-240,bottom,180,false,A_NEXT,0);
     box(list,0,bottom+80,1,100,0,0xffffff,0);
     if(page->status.recording)design_recording_bar();
-    else if(page->selecting){lv_obj_t *b=box(page->body,24,page->height-118,page->width-48,80,32,0xffffff,1);lv_obj_add_flag(b,LV_OBJ_FLAG_CLICKABLE);pill(b,tr("删除","Trash"),12,12,170,false,A_BATCH_DELETE,0);pill(b,tr("移动","Move"),194,12,170,false,A_BATCH_MOVE,0);pill(b,tr("更多","More"),376,12,170,false,A_MENU,0);}
-    else{lv_obj_t *bar=box(page->body,(page->width-320)/2,page->height-118,320,80,40,0xffffff,2);lv_obj_add_flag(bar,LV_OBJ_FLAG_CLICKABLE);icon_button(bar,"clip",23,8,A_IMPORT,0);icon_button(bar,"mic",128,8,A_HOME_REC,0);icon_button(bar,"plus",233,8,A_NEW,0);}
+    else if(page->selecting){lv_obj_t *b=box(page->body,24,page->height-118,page->width-48,80,32,0xffffff,2);lv_obj_set_style_border_color(b,lv_color_hex(0x000000),0);lv_obj_add_flag(b,LV_OBJ_FLAG_CLICKABLE);pill(b,tr("删除","Trash"),12,12,170,false,A_BATCH_DELETE,0);pill(b,tr("移动","Move"),194,12,170,false,A_BATCH_MOVE,0);pill(b,tr("更多","More"),376,12,170,false,A_MENU,0);}
+    else{
+        /* Bloom bottom-right dual floating pill: Voice Quick Note + New Note (vector icons, ZERO EMOJI) */
+        int pill_h=epd_ui_touch(68),gap=epd_ui_px(12),py=page->height-pill_h-epd_ui_px(28);
+        int vw=epd_ui_px(196),nw=epd_ui_px(196);
+        int nx=page->width-epd_ui_px(24)-nw,vx=nx-gap-vw;
+        /* Clickable transparent dock prevents taps in the 12px pill gap from falling through to notes underneath */
+        lv_obj_t *dock=box(page->body,vx,py,vw+gap+nw,pill_h,0,0xffffff,0);
+        lv_obj_set_style_bg_opa(dock,0,0);lv_obj_add_flag(dock,LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_t *vbtn=box(dock,0,0,vw,pill_h,pill_h/2,0xeeeeee,2);
+        lv_obj_set_style_border_color(vbtn,lv_color_hex(0x000000),0);
+        clickable(vbtn,A_HOME_REC,0);
+        icon(vbtn,"mic",epd_ui_px(18),(pill_h-40)/2,0x000000);
+        lv_obj_t *vl=txt(vbtn,tr("语音速记","Voice"),epd_ui_px(62),(pill_h-small_font()->line_height)/2,vw-epd_ui_px(70),small_font(),0x000000);
+        lv_label_set_long_mode(vl,LV_LABEL_LONG_CLIP);
+        lv_obj_t *nbtn=box(dock,vw+gap,0,nw,pill_h,pill_h/2,0x000000,0);
+        clickable(nbtn,A_NEW,0);
+        icon(nbtn,"plus",epd_ui_px(18),(pill_h-40)/2,0xffffff);
+        lv_obj_t *nl=txt(nbtn,tr("新建笔记","New"),epd_ui_px(62),(pill_h-small_font()->line_height)/2,nw-epd_ui_px(70),small_font(),0xffffff);
+        lv_label_set_long_mode(nl,LV_LABEL_LONG_CLIP);
+    }
+#ifdef EPD_WIDGET_ITEM_COUNT
+    /* Publish pinned (fallback latest) notes to Home widget */
+    {
+        notes_row_t wrows[EPD_WIDGET_ITEM_COUNT];
+        size_t wtot=notes_rows(wrows,0,EPD_WIDGET_ITEM_COUNT,"","",3,0);
+        bool pinned_only=wtot>0;
+        if(!pinned_only)wtot=notes_rows(wrows,0,EPD_WIDGET_ITEM_COUNT,"","",0,0);
+        size_t wn=wtot>EPD_WIDGET_ITEM_COUNT?EPD_WIDGET_ITEM_COUNT:wtot;
+        epd_widget_snapshot_t ws;memset(&ws,0,sizeof(ws));
+        ws.tpl=EPD_WIDGET_TPL_LIST;
+        snprintf(ws.title,sizeof(ws.title),"%s",pinned_only?tr("置顶笔记","Pinned Notes"):tr("最近笔记","Recent Notes"));
+        snprintf(ws.badge,sizeof(ws.badge),"%u",(unsigned)wtot);
+        ws.item_count=(uint8_t)wn;
+        for(size_t k=0;k<wn;++k){
+            snprintf(ws.items[k],sizeof(ws.items[0]),"%s",wrows[k].title[0]?wrows[k].title:tr("未命名笔记","Untitled"));
+            struct tm tm;
+            if(system_time_local_from_utc(wrows[k].updated,&tm))
+                snprintf(ws.item_tags[k],sizeof(ws.item_tags[0]),"%02d/%02d",tm.tm_mon+1,tm.tm_mday);
+        }
+        epd_widget_publish("notes","pin",&ws);
+    }
+#endif
 }
 static void menu_row(lv_obj_t *p,const char *name,const char *sub,const char *ico,int y,int width,action_t action,uint32_t value,bool checked){
     lv_obj_t *b=box(p,12,y,width-24,sub&&*sub?89:72,10,0xffffff,0);clickable(b,action,value);
@@ -367,7 +408,7 @@ static void design_audio(void){
     lv_obj_t *name=txt(page->body,b->text[0]?b->text:tr("录音","Recording"),32,164,page->width-64,heading_font(),0x111111);
     lv_obj_set_height(name,heading_font()->line_height*2+8);lv_label_set_long_mode(name,LV_LABEL_LONG_DOT);clickable(name,A_EDIT,b->id);
     char title[160];note_display_title(&page->note,title,sizeof(title));txt(page->body,title,34,278,page->width-68,small_font(),0x666666);
-    page->audio_time=txt(page->body,"00:00:00",24,388,page->width-48,page->clock_font?page->clock_font:heading_font(),0x111111);lv_obj_set_style_text_align(page->audio_time,LV_TEXT_ALIGN_CENTER,0);
+    page->audio_time=txt(page->body,"00:00:00",24,388,page->width-48,epd_app_font_role(EPD_FONT_TEMPERATURE),0x111111);lv_obj_set_style_text_align(page->audio_time,LV_TEXT_ALIGN_CENTER,0);
     char total[32];audio_duration(b->milliseconds,total,sizeof(total));
     lv_obj_t *duration=txt(page->body,total,24,502,page->width-48,small_font(),0x5a5a5a);lv_obj_set_style_text_align(duration,LV_TEXT_ALIGN_CENTER,0);
     int w=page->width-96;lv_obj_t *seek=box(page->body,48,570,w,56,0,0xffffff,0);
