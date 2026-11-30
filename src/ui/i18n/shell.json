@@ -7,6 +7,11 @@
     "shell_lockscreen": {"zh_cn": "锁屏界面", "en_us": "Lock screen"},
     "shell_default_lock": {"zh_cn": "系统锁屏", "en_us": "System lock screen"},
     "shell_power_saving": {"zh_cn": "正在保存并退出应用", "en_us": "Saving and closing apps"},
-    "shell_power_shutting_down": {"zh_cn": "正在关机", "en_us": "Shutting down"}
+    "shell_power_shutting_down": {"zh_cn": "正在关机", "en_us": "Shutting down"},
+    "shell_recent_title": {"zh_cn": "最近应用", "en_us": "Recent apps"},
+    "shell_recent_clear": {"zh_cn": "全部清理", "en_us": "Clear all"},
+    "shell_recent_empty": {"zh_cn": "暂无最近应用", "en_us": "No recent apps"},
+    "shell_slide_unlock": {"zh_cn": "滑动解锁", "en_us": "Slide to unlock"},
+    "shell_touch_unlocked": {"zh_cn": "已解除防误触，触控已恢复", "en_us": "Touch guard disabled"}
   }
 }

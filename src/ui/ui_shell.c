@@ -7,6 +7,8 @@
 #include "ui_shell.h"
 #include "ui_shell_battery.h"
 #include "ui_popup_style.h"
+#include "bloom_style.h"
+#include "platform/app_icon_cache.h"
 #include "platform/epd_power.h"
 #include "system_reset_guard.h"
 #include "ui_shell_model.h"
@@ -46,7 +48,7 @@ typedef struct shell_page {
 } shell_page_t;
 
 enum { ACTION_NONE, ACTION_HIDE_NAV, ACTION_BACK, ACTION_HOME, ACTION_RECENT,
-       ACTION_CLOSE_RECENT, ACTION_OPEN_RECENT, ACTION_POWER, ACTION_CLOSE_POWER,
+       ACTION_CLOSE_RECENT, ACTION_OPEN_RECENT, ACTION_CLEAR_RECENT, ACTION_POWER, ACTION_CLOSE_POWER,
        ACTION_POWER_OFF, ACTION_RESTART, ACTION_LOCK, ACTION_VOICE,
        ACTION_CLOSE_NAV_ERROR };
 static struct {
@@ -55,14 +57,16 @@ static struct {
     lv_obj_t *headset, *headset_percent, *wifi_signal;
     ui_wifi_signal_t wifi_level;
     lv_obj_t *notice[NOTICE_COUNT], *top_edge, *bottom_edge, *nav, *recent, *power, *nav_error;
+    lv_obj_t *recent_panel, *recent_title, *recent_clear, *recent_empty;
+    lv_obj_t *recent_items[RECENT_COUNT];
     lv_obj_t *power_icon, *power_title, *power_off, *power_restart, *power_cancel;
-    lv_font_t *clock_font, *clock_fallback, *power_font, *power_fallback;
+    lv_font_t *clock_font, *clock_fallback;
     lv_font_t *clock_prefix_font, *clock_prefix_fallback;
     lv_font_t *status_font, *status_fallback;
     char recent_ids[RECENT_COUNT][GUI_APP_ID_MAX_LEN];
     char opened_ids[RECENT_COUNT][GUI_APP_ID_MAX_LEN];
     char active_app[GUI_APP_ID_MAX_LEN];
-    unsigned recent_count, selected_recent, clock_percent, power_percent;
+    unsigned recent_count, recent_open_count, selected_recent, clock_percent;
     bool clock_chinese_prefix;
     int32_t clock_top, clock_height, clock_placeholder_top, clock_placeholder_height;
     int32_t clock_prefix_top, clock_prefix_height;
@@ -169,25 +173,15 @@ static lv_font_t *clock_font_create(bool chinese_prefix, lv_font_t **fallback)
 
 static void shell_font_select(bool power)
 {
+    if (power) return;
     unsigned percent = epd_ui_scale_percent();
     bool chinese_prefix = strstr(status.clock_text, "午") != NULL;
-    if (power ? shell.power_percent == percent :
-        shell.clock_percent == percent && shell.clock_chinese_prefix == chinese_prefix) return;
-    uint32_t identity;
-    lv_font_t *old = power ? shell.power_font : shell.clock_font;
-    lv_font_t *fallback = power ? shell.power_fallback : shell.clock_fallback;
+    if (shell.clock_percent == percent && shell.clock_chinese_prefix == chinese_prefix) return;
+    lv_font_t *old = shell.clock_font;
+    lv_font_t *fallback = shell.clock_fallback;
     /* Existing fonts can still be referenced by the preceding draw. Keep
      * them until the renderer is idle instead of draining it on input. */
     if (old && !epd_refresh_idle()) return;
-    if (power)
-    {
-        shell.power_font = ui_font_reader_create(0, epd_ui_px(48), 0, &identity, &shell.power_fallback);
-        shell.power_percent = percent;
-        lv_obj_t *labels[] = {shell.power_off, shell.power_restart, shell.power_cancel};
-        for (unsigned i = 0; i < 3; ++i)
-            if (labels[i]) lv_obj_set_style_text_font(labels[i], shell.power_font ? shell.power_font : ui_font_title(), 0);
-    }
-    else
     {
         lv_font_t *extra = NULL;
         lv_font_t *font = clock_font_create(false, &extra);
@@ -368,8 +362,12 @@ static void app_icon(lv_obj_t *image, const epd_app_entry_t *entry, int size)
 static void recent_close(void)
 {
     if (!shell.recent) return;
+    for (unsigned i = 0; i < shell.recent_open_count; ++i)
+        if (shell.recent_items[i]) epd_app_image_release(lv_obj_get_child(shell.recent_items[i], 0));
     lv_obj_delete(shell.recent);
-    shell.recent = NULL;
+    shell.recent = shell.recent_panel = shell.recent_title = shell.recent_clear = shell.recent_empty = NULL;
+    memset(shell.recent_items, 0, sizeof(shell.recent_items));
+    shell.recent_open_count = 0;
 }
 
 static void power_close(void)
@@ -379,8 +377,6 @@ static void power_close(void)
     shell.power = NULL;
     shell.power_indev = NULL;
     shell.power_icon = shell.power_title = shell.power_off = shell.power_restart = shell.power_cancel = NULL;
-    /* Retain the single font pair for reopening; replacement retires it only
-     * after the renderer becomes idle. */
 }
 
 static void action_clicked(lv_event_t *event)
@@ -443,7 +439,7 @@ void ui_shell_navigation_failed(void)
     lv_obj_t *button = epd_app_button(dialog, epd_ui_px(48), epd_ui_px(184),
                          width - epd_ui_px(96), epd_ui_touch(64), epd_get_str(platform_ok),
                          action_clicked, (void *)(intptr_t)ACTION_CLOSE_NAV_ERROR);
-    ui_popup_style_button(button);
+    ui_popup_style_button_primary(button);
     epd_app_input_back(shell.nav_error, button);
 }
 
@@ -458,50 +454,112 @@ static void recent_open(void)
     if (ui_shell_locked()) return;
     if (shell.recent) { recent_close(); return; }
     shell.recent = modal(ACTION_CLOSE_RECENT);
-    /* The navigation controls remain reachable below the outside-dismiss layer. */
-    lv_obj_set_height(shell.recent, HEIGHT - 84);
-    lv_obj_t *panel = panel_create(shell.recent, 13, HEIGHT - 84 - 140, 658, 130);
+    lv_obj_set_height(shell.recent, HEIGHT - epd_ui_px(gesture_navigation() ? 24 : 84));
+    lv_obj_t *panel = panel_create(shell.recent, epd_ui_px(16), HEIGHT, WIDTH - epd_ui_px(32), epd_ui_px(240));
     lv_obj_add_flag(panel, LV_OBJ_FLAG_CLICKABLE);
-    ui_popup_style_dialog(panel);
+    bloom_style_sheet(panel);
+    bloom_create_grabber(panel, epd_ui_px(12));
+    shell.recent_panel = panel;
+    shell.recent_title = label_create(panel, epd_get_str(shell_recent_title), 0, 0, 1,
+                                      epd_app_font_role(EPD_FONT_SUBTITLE));
     unsigned count = 0;
     for (unsigned i = 0; i < shell.recent_count; ++i)
         if (entry_find(shell.recent_ids[i]))
             rt_strncpy(shell.opened_ids[count++], shell.recent_ids[i], GUI_APP_ID_MAX_LEN);
-    int gap = count ? (658 - (int)count * 100) / ((int)count + 1) : 0;
-    for (unsigned i = 0; i < count; ++i)
+    shell.recent_open_count = count;
+    if (count)
     {
-        lv_obj_t *button = epd_app_button(panel, gap + (100 + gap) * i, 15, 100, 100,
-                                          NULL, recent_clicked, (void *)(uintptr_t)i);
-        ui_popup_style_button(button);
-        lv_obj_t *image = lv_image_create(button);
-        app_icon(image, entry_find(shell.opened_ids[i]), 100);
-        lv_obj_center(image);
+        shell.recent_clear = epd_app_button(panel, 0, 0, epd_ui_px(140), epd_ui_touch(48),
+                                            epd_get_str(shell_recent_clear), action_clicked,
+                                            (void *)(intptr_t)ACTION_CLEAR_RECENT);
+        bloom_style_card(shell.recent_clear, BLOOM_RADIUS_PILL);
+        lv_obj_set_style_text_font(lv_obj_get_child(shell.recent_clear, 0),
+                                   epd_app_font_role(EPD_FONT_CAPTION), 0);
+        for (unsigned i = 0; i < count; ++i)
+        {
+            lv_obj_t *item = epd_app_button(panel, 0, 0, epd_ui_px(108), epd_ui_px(136),
+                                            NULL, recent_clicked, (void *)(uintptr_t)i);
+            bloom_style_card(item, BLOOM_RADIUS_CTRL);
+            lv_obj_t *image = lv_image_create(item);
+            lv_obj_remove_flag(image, LV_OBJ_FLAG_CLICKABLE);
+            app_icon_bind_id(image, shell.opened_ids[i], epd_ui_px(64), &ui_icon_quick);
+            lv_obj_t *name = label_create(item, app_icon_display_name(shell.opened_ids[i]),
+                                          0, 0, epd_ui_px(96), epd_app_font_role(EPD_FONT_CAPTION));
+            lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
+            lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_CENTER, 0);
+            shell.recent_items[i] = item;
+        }
+    }
+    else
+    {
+        shell.recent_empty = centered_label(panel, epd_get_str(shell_recent_empty), 0, 0, 1,
+                                            epd_app_font_role(EPD_FONT_SMALL));
+        lv_obj_set_style_text_color(shell.recent_empty, BLOOM_COLOR_INK_MUTED, 0);
     }
     recent_layout();
 }
 
 static void recent_layout(void)
 {
-    if (!shell.recent) return;
-    int bottom = HEIGHT - epd_ui_px(gesture_navigation() ? 24 : 84), margin = epd_ui_px(13);
-    lv_obj_t *panel = lv_obj_get_child(shell.recent, 0);
-    unsigned count = lv_obj_get_child_count(panel);
+    if (!shell.recent || !shell.recent_panel) return;
+    int bottom = HEIGHT - epd_ui_px(gesture_navigation() ? 24 : 84), margin = epd_ui_px(16);
+    lv_obj_t *panel = shell.recent_panel;
+    unsigned count = shell.recent_open_count;
     int width = WIDTH - 2 * margin;
-    int side = LV_MIN(epd_ui_touch(100), (width - epd_ui_px(12) * ((int)count + 1)) / (int)LV_MAX(1u, count));
-    int height = side + epd_ui_px(30);
-    lv_obj_set_height(shell.recent, bottom);
-    lv_obj_set_pos(panel, margin, bottom - height - epd_ui_px(10));
-    lv_obj_set_size(panel, width, height);
-    ui_popup_style_dialog(panel);
-    int gap = (width - side * (int)count) / ((int)count + 1);
-    for (unsigned i = 0; i < count; ++i)
+    int pad = epd_ui_px(24);
+    int header_y = epd_ui_px(28);
+    const lv_font_t *title_font = epd_app_font_role(EPD_FONT_SUBTITLE);
+    const lv_font_t *cap_font = epd_app_font_role(EPD_FONT_CAPTION);
+    int header_h = LV_MAX(epd_ui_touch(48), title_font->line_height);
+    int clear_w = shell.recent_clear ? epd_ui_px(144) : 0;
+    lv_obj_set_style_text_font(shell.recent_title, title_font, 0);
+    lv_obj_set_pos(shell.recent_title, pad, header_y + (header_h - title_font->line_height) / 2);
+    lv_obj_set_size(shell.recent_title, width - 2 * pad - clear_w - epd_ui_px(12), title_font->line_height);
+    if (shell.recent_clear)
     {
-        lv_obj_t *button = lv_obj_get_child(panel, i);
-        lv_obj_set_pos(button, gap + (side + gap) * (int)i, epd_ui_px(15));
-        lv_obj_set_size(button, side, side);
-        ui_popup_style_button(button);
-        shell_image_size(lv_obj_get_child(button, 0), side);
-        lv_obj_center(lv_obj_get_child(button, 0));
+        lv_obj_set_pos(shell.recent_clear, width - pad - clear_w, header_y);
+        lv_obj_set_size(shell.recent_clear, clear_w, header_h);
+        lv_obj_t *lbl = lv_obj_get_child(shell.recent_clear, 0);
+        lv_obj_set_style_text_font(lbl, cap_font, 0);
+        lv_obj_set_width(lbl, clear_w - epd_ui_px(16));
+        lv_obj_center(lbl);
+    }
+    int body_y = header_y + header_h + epd_ui_px(18);
+    int card_w = count ? LV_MIN(epd_ui_px(116), (width - 2 * pad - epd_ui_px(10) * ((int)count - 1)) / (int)count) : 0;
+    int icon_s = LV_MIN(epd_ui_px(64), LV_MAX(epd_ui_px(40), card_w - epd_ui_px(24)));
+    int card_h = count ? icon_s + cap_font->line_height + epd_ui_px(32) : epd_ui_px(76);
+    int height = body_y + card_h + epd_ui_px(24);
+    lv_obj_set_height(shell.recent, bottom);
+    lv_obj_set_pos(panel, margin, bottom - height - epd_ui_px(12));
+    lv_obj_set_size(panel, width, height);
+    bloom_style_sheet(panel);
+    lv_obj_t *grabber = lv_obj_get_child(panel, 0);
+    if (grabber) lv_obj_align(grabber, LV_ALIGN_TOP_MID, 0, epd_ui_px(12));
+    if (count)
+    {
+        int gap = count > 1 ? LV_MIN(epd_ui_px(12), (width - 2 * pad - card_w * (int)count) / (int)(count - 1)) : 0;
+        int total_w = card_w * (int)count + gap * (int)(count - 1);
+        int start_x = (width - total_w) / 2;
+        for (unsigned i = 0; i < count; ++i)
+        {
+            lv_obj_t *item = shell.recent_items[i];
+            lv_obj_set_pos(item, start_x + (int)i * (card_w + gap), body_y);
+            lv_obj_set_size(item, card_w, card_h);
+            lv_obj_t *image = lv_obj_get_child(item, 0);
+            shell_image_size(image, icon_s);
+            lv_obj_set_pos(image, (card_w - icon_s) / 2, epd_ui_px(12));
+            lv_obj_t *name = lv_obj_get_child(item, 1);
+            lv_obj_set_style_text_font(name, cap_font, 0);
+            lv_obj_set_pos(name, epd_ui_px(6), epd_ui_px(18) + icon_s);
+            lv_obj_set_size(name, card_w - epd_ui_px(12), cap_font->line_height);
+        }
+    }
+    else if (shell.recent_empty)
+    {
+        const lv_font_t *sm = epd_app_font_role(EPD_FONT_SMALL);
+        lv_obj_set_style_text_font(shell.recent_empty, sm, 0);
+        lv_obj_set_pos(shell.recent_empty, pad, body_y + (card_h - sm->line_height) / 2);
+        lv_obj_set_size(shell.recent_empty, width - 2 * pad, sm->line_height);
     }
 }
 
@@ -526,21 +584,24 @@ static void power_open(void)
     recent_close();
     if (shell.power) return;
     shell.power = modal(ACTION_CLOSE_POWER);
-    shell_font_select(true);
-    lv_obj_t *dialog = panel_create(shell.power, 82, 346, 520, 473);
+    lv_obj_t *dialog = panel_create(shell.power, epd_ui_px(24), HEIGHT, WIDTH - epd_ui_px(48), epd_ui_px(430));
     lv_obj_add_flag(dialog, LV_OBJ_FLAG_CLICKABLE);
-    ui_popup_style_dialog(dialog);
-    shell.power_icon = icon_create(dialog, &ui_icon_power, 220, 14);
-    shell.power_title = centered_label(dialog, "", 20, 32, 480, ui_font_body());
+    bloom_style_sheet(dialog);
+    bloom_create_grabber(dialog, epd_ui_px(12));
+    shell.power_icon = icon_create(dialog, &ui_icon_power, 0, 0);
+    shell.power_title = centered_label(dialog, "", 0, 0, 1, epd_app_font_role(EPD_FONT_BODY));
     const int actions[] = {ACTION_POWER_OFF, ACTION_RESTART, ACTION_CLOSE_POWER};
     lv_obj_t **labels[] = {&shell.power_off, &shell.power_restart, &shell.power_cancel};
+    const lv_font_t *btn_font = epd_app_font_role(EPD_FONT_SUBTITLE);
     for (unsigned i = 0; i < 3; ++i)
     {
-        lv_obj_t *button = epd_app_button(dialog, 16, 105 + i * 125, 488, 100,
+        lv_obj_t *button = epd_app_button(dialog, 0, 0, 1, epd_ui_touch(84),
                                           "", action_clicked, (void *)(intptr_t)actions[i]);
-        ui_popup_style_button(button);
+        if (i == 0) ui_popup_style_button_primary(button);
+        else if (i == 1) ui_popup_style_button(button);
+        else bloom_style_card_white(button, BLOOM_RADIUS_CTRL);
         *labels[i] = lv_obj_get_child(button, 0);
-        lv_obj_set_style_text_font(*labels[i], shell.power_font ? shell.power_font : ui_font_title(), 0);
+        lv_obj_set_style_text_font(*labels[i], btn_font, 0);
         lv_obj_set_height(*labels[i], LV_SIZE_CONTENT);
         lv_obj_center(*labels[i]);
     }
@@ -551,27 +612,39 @@ static void power_open(void)
 static void power_layout(void)
 {
     if (!shell.power) return;
-    shell_font_select(true);
     lv_obj_t *dialog = lv_obj_get_child(shell.power, 0);
-    int width = LV_MIN(epd_ui_px(520), WIDTH - 2 * epd_ui_px(32));
-    int height = epd_ui_px(473);
+    int margin = epd_ui_px(20);
+    int width = WIDTH - 2 * margin;
+    int pad = epd_ui_px(24);
+    int icon_s = epd_ui_px(64);
+    int btn_h = epd_ui_touch(84);
+    int gap = epd_ui_px(14);
+    int top_y = epd_ui_px(30);
+    int btns_y = top_y + icon_s + epd_ui_px(20);
+    int height = btns_y + 3 * btn_h + 2 * gap + epd_ui_px(24);
+    int bottom = HEIGHT - epd_ui_px(gesture_navigation() ? 24 : 84);
     lv_obj_set_size(dialog, width, height);
-    lv_obj_center(dialog);
-    ui_popup_style_dialog(dialog);
-    shell_image_size(shell.power_icon, epd_ui_px(80));
-    lv_obj_set_pos(shell.power_icon, (width - epd_ui_px(80)) / 2, epd_ui_px(14));
-    lv_obj_set_style_text_font(shell.power_title, ui_font_body(), 0);
-    lv_obj_set_pos(shell.power_title, epd_ui_px(20), epd_ui_px(32));
-    lv_obj_set_size(shell.power_title, width - epd_ui_px(40), LV_SIZE_CONTENT);
+    lv_obj_set_pos(dialog, margin, bottom - height - epd_ui_px(12));
+    bloom_style_sheet(dialog);
+    lv_obj_t *grabber = lv_obj_get_child(dialog, 0);
+    if (grabber) lv_obj_align(grabber, LV_ALIGN_TOP_MID, 0, epd_ui_px(12));
+    shell_image_size(shell.power_icon, icon_s);
+    lv_obj_set_pos(shell.power_icon, (width - icon_s) / 2, top_y);
+    lv_obj_set_style_text_font(shell.power_title, epd_app_font_role(EPD_FONT_BODY), 0);
+    lv_obj_set_pos(shell.power_title, pad, top_y + (icon_s - epd_app_font_role(EPD_FONT_BODY)->line_height) / 2);
+    lv_obj_set_size(shell.power_title, width - 2 * pad, LV_SIZE_CONTENT);
+    const lv_font_t *btn_font = epd_app_font_role(EPD_FONT_SUBTITLE);
     lv_obj_t *labels[] = {shell.power_off, shell.power_restart, shell.power_cancel};
     for (unsigned i = 0; i < 3; ++i)
     {
         lv_obj_t *button = lv_obj_get_parent(labels[i]);
-        lv_obj_set_pos(button, epd_ui_px(16), epd_ui_px(105 + (int)i * 125));
-        lv_obj_set_size(button, width - epd_ui_px(32), epd_ui_touch(100));
-        ui_popup_style_button(button);
-        lv_obj_set_style_text_font(labels[i], shell.power_font ? shell.power_font : ui_font_title(), 0);
-        lv_obj_set_size(labels[i], width - epd_ui_px(56), LV_SIZE_CONTENT);
+        lv_obj_set_pos(button, pad, btns_y + (int)i * (btn_h + gap));
+        lv_obj_set_size(button, width - 2 * pad, btn_h);
+        if (i == 0) ui_popup_style_button_primary(button);
+        else if (i == 1) ui_popup_style_button(button);
+        else bloom_style_card_white(button, BLOOM_RADIUS_CTRL);
+        lv_obj_set_style_text_font(labels[i], btn_font, 0);
+        lv_obj_set_size(labels[i], width - 2 * pad - epd_ui_px(24), LV_SIZE_CONTENT);
         lv_obj_center(labels[i]);
     }
 }
@@ -755,7 +828,7 @@ static void edge_pointer_read(lv_indev_t *indev, lv_indev_data_t *data)
     /* This wrapper runs before the side/bottom observer. A new DOWN must use
      * the current page's scope and gates even before the next shell UI step. */
     if (start) navigation_update();
-    bool allowed = ui_settings_enabled(UI_SETTING_TOUCH) && !ui_shell_locked() &&
+    bool allowed = !ui_shell_locked() &&
         !ui_control_center_visible() && !shell.power && !shell.recent && !shell.nav_error &&
         !page_popup_visible() && !board_power_pending() && !system_reset_blocks_apps() &&
         !storage_changing() && !storage_release_requested() && !epd_power_sleeping();
@@ -774,8 +847,9 @@ static void edge_pointer_read(lv_indev_t *indev, lv_indev_data_t *data)
     bool wide = rotation == LV_DISPLAY_ROTATION_270;
     if (start) {
         bool header = !wide && (!immersive() || shell.transient_status);
-        edge_pointer.bottom = !wide && !gesture_navigation() && !shell.nav_visible && point.y >= HEIGHT - epd_ui_px(32);
-        edge_pointer.active = point.y < epd_ui_px(header ? 64 : 24) || edge_pointer.bottom;
+        edge_pointer.bottom = ui_settings_enabled(UI_SETTING_TOUCH) && !wide && !gesture_navigation() &&
+            !shell.nav_visible && point.y >= HEIGHT - epd_ui_px(36);
+        edge_pointer.active = point.y < epd_ui_px(header ? 64 : 40) || edge_pointer.bottom;
         edge_pointer.origin = point;
         edge_pointer.screen = lv_screen_active();
         edge_pointer.scope = epd_input_scope_id();
@@ -837,7 +911,7 @@ static void pointer_power_gesture(lv_event_t *event)
 
 static bool center_swipe_allowed(void)
 {
-    return ui_settings_enabled(UI_SETTING_TOUCH) && ui_control_center_visible() &&
+    return ui_control_center_visible() &&
            !ui_shell_locked() && !shell.power && !shell.recent && !page_popup_visible();
 }
 
@@ -1076,8 +1150,8 @@ static void shell_scale_layout(void)
         shell_image_size(icon, epd_ui_px(48));
         lv_obj_center(icon);
     }
-    lv_obj_set_pos(shell.bottom_edge, 0, HEIGHT - epd_ui_px(32));
-    lv_obj_set_height(shell.bottom_edge, epd_ui_px(32));
+    lv_obj_set_pos(shell.bottom_edge, 0, HEIGHT - epd_ui_px(36));
+    lv_obj_set_height(shell.bottom_edge, epd_ui_px(36));
     for (shell_page_t *page = shell.pages; page; page = page->next)
     {
         if (ui_shell_locked() && page->screen == lv_screen_active()) continue;
@@ -1203,6 +1277,7 @@ static void action_process(void)
     case ACTION_HOME: recent_close(); ui_navigation_run("Main"); break;
     case ACTION_RECENT: recent_open(); break;
     case ACTION_CLOSE_RECENT: recent_close(); break;
+    case ACTION_CLEAR_RECENT: shell.recent_count = 0; recent_close(); break;
     case ACTION_OPEN_RECENT:
     {
         char id[GUI_APP_ID_MAX_LEN];
@@ -1256,7 +1331,6 @@ void ui_shell_process(void)
         recent_layout();
     }
     if (shell.scale_revision != epd_ui_scale_revision() && epd_refresh_idle()) shell_scale_layout();
-    if (shell.power && shell.power_percent != epd_ui_scale_percent() && epd_refresh_idle()) power_layout();
     power_pointer_process(shell.power_indev);
     center_pointer_process();
     if (!board_power_pending() && !system_reset_blocks_apps()) epd_lock_process();
@@ -1342,7 +1416,7 @@ void ui_shell_process(void)
     bool gestures = gesture_navigation();
     object_visible(shell.nav, !wide && !gestures && shell.nav_visible && !locked && !center && !page_popup);
     object_visible(shell.top_edge, !locked && !center && !shell.power && !shell.recent && !page_popup);
-    lv_obj_set_height(shell.top_edge, epd_ui_px(header ? 64 : 24));
+    lv_obj_set_height(shell.top_edge, epd_ui_px(header ? 64 : 40));
     object_visible(shell.bottom_edge, !wide && !locked && !shell.power && !shell.recent && !page_popup && (center || (!gestures && !shell.nav_visible)));
     bool enabled = gestures && ui_settings_enabled(UI_SETTING_TOUCH) && !locked &&
                    !board_power_pending() && !system_reset_blocks_apps() &&

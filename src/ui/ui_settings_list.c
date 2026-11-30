@@ -2,6 +2,7 @@
 #include "ui_separator.h"
 #include "src/misc/lv_text_private.h"
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 typedef struct {
@@ -48,11 +49,13 @@ struct ui_settings_list {
     lv_point_t origin;
 };
 
-enum { ROW_PAD = 16, VALUE_GAP = 8, DOT_SIZE = 10, DOT_PITCH = 22, DOT_PAD = 12 };
+enum { ROW_PAD = 16, VALUE_GAP = 8, FOOTER_HEIGHT = 64, PAGER_BTN_W = 72, PAGER_BTN_H = 44 };
 
 static void list_event(lv_event_t *event);
 static void row_event(lv_event_t *event);
 static void parent_event(lv_event_t *event);
+static void pager_prev_event(lv_event_t *event);
+static void pager_next_event(lv_event_t *event);
 static void pointer_event(ui_settings_list_t *list, lv_event_t *event);
 
 static int32_t larger(int32_t a, int32_t b) { return a > b ? a : b; }
@@ -421,14 +424,12 @@ static bool layout_build(const ui_settings_list_t *list, settings_row_t *rows,
         if (height > INT32_MAX) goto failed;
         row->height = (int32_t)height;
     }
-    layout->dot_columns = (size_t)larger(1, (layout->width - 2 * layout->margin) / DOT_PITCH);
+    layout->dot_columns = 1;
     layout->content_height = layout->height;
     for (;;)
     {
         if (!paginate(list, rows, layout, false)) goto failed;
-        size_t dot_rows = layout->pages > 1 ? (layout->pages - 1) / layout->dot_columns + 1 : 0;
-        if (dot_rows > (size_t)layout->height / DOT_PITCH) goto failed;
-        int32_t footer = dot_rows ? (int32_t)dot_rows * DOT_PITCH + 2 * DOT_PAD : 0;
+        int32_t footer = layout->pages > 1 ? FOOTER_HEIGHT : 0;
         if (footer <= layout->footer_height) break;
         if (footer >= layout->height) goto failed;
         layout->footer_height = footer;
@@ -464,9 +465,9 @@ static void text_deleted(lv_event_t *event)
 
 static lv_color_t title_color(const ui_settings_list_row_t *item)
 {
-    if (item->muted_title) return lv_color_hex(0x626262);
+    if (item->muted_title || item->kind == UI_SETTINGS_ROW_SECTION) return lv_color_hex(0x555555);
     return lv_color_hex(item->enabled || item->kind == UI_SETTINGS_ROW_INFO ||
-        item->kind == UI_SETTINGS_ROW_INLINE_INFO || item->kind == UI_SETTINGS_ROW_SECTION ? 0x000000 : 0x666666);
+        item->kind == UI_SETTINGS_ROW_INLINE_INFO ? 0x000000 : 0x666666);
 }
 
 static bool draw_text_lines(lv_obj_t *parent, const char *text, const text_line_t *lines,
@@ -543,7 +544,7 @@ static void row_draw(lv_event_t *event, const settings_row_t *row)
     int32_t right = area.x2 - right_margin, cy = (area.y1 + content_end) / 2;
     lv_draw_line_dsc_t line;
     lv_draw_line_dsc_init(&line);
-    line.color = lv_color_hex(row->item.enabled ? 0x111111 : 0x666666);
+    line.color = lv_color_hex(row->item.enabled ? 0x000000 : 0x666666);
     line.width = 2;
     if (row->item.kind == UI_SETTINGS_ROW_LINK)
     {
@@ -559,24 +560,24 @@ static void row_draw(lv_event_t *event, const settings_row_t *row)
         lv_draw_rect_dsc_t rect;
         lv_draw_rect_dsc_init(&rect);
         rect.radius = LV_RADIUS_CIRCLE;
-        rect.border_width = 2;
-        rect.border_color = line.color;
-        rect.bg_color = lv_color_white();
-        rect.bg_opa = LV_OPA_COVER;
         bool toggle = row->item.kind == UI_SETTINGS_ROW_SWITCH;
-        lv_area_t control = {right - (toggle ? 60 : 28), cy - 14, right, cy + 14};
+        rect.border_width = toggle && row->item.checked ? 0 : (toggle ? 1 : 2);
+        rect.border_color = toggle ? lv_color_hex(0x666666) : line.color;
+        rect.bg_color = toggle ? (row->item.checked ? line.color : lv_color_hex(0xDDDDDD)) : lv_color_white();
+        rect.bg_opa = LV_OPA_COVER;
+        lv_area_t control = {right - (toggle ? 60 : 28), cy - (toggle ? 16 : 14), right, cy + (toggle ? 16 : 14)};
         int32_t slot = row->item.control_size;
         int32_t cx = right + 1 - slot * 3 / 4;
         int32_t track_width = (slot * 55 + 30) / 60, track_height = slot / 2;
         if (toggle && slot)
             control = (lv_area_t){cx - track_width / 2, cy - track_height / 2,
                 cx - track_width / 2 + track_width - 1, cy - track_height / 2 + track_height - 1};
-        if (toggle && row->item.checked) rect.bg_color = line.color;
         lv_draw_rect(layer, &rect, &control);
         if (toggle || row->item.checked)
         {
-            int32_t mark_x = toggle ? (row->item.checked ? right - 15 : right - 45) : right - 14;
-            lv_area_t mark = {mark_x - 8, cy - 8, mark_x + 8, cy + 8};
+            int32_t mark_x = toggle ? (row->item.checked ? right - 16 : right - 44) : right - 14;
+            int32_t mark_r = toggle ? 11 : 8;
+            lv_area_t mark = {mark_x - mark_r, cy - mark_r, mark_x + mark_r, cy + mark_r};
             if (toggle && slot)
             {
                 int32_t diameter = slot / 3, inset = slot / 12;
@@ -584,8 +585,9 @@ static void row_draw(lv_event_t *event, const settings_row_t *row)
                 mark = (lv_area_t){left, cy - diameter / 2, left + diameter - 1,
                     cy - diameter / 2 + diameter - 1};
             }
-            rect.border_width = 0;
-            rect.bg_color = toggle && row->item.checked ? lv_color_white() : line.color;
+            rect.border_width = toggle && !row->item.checked ? 1 : 0;
+            rect.border_color = lv_color_hex(0x666666);
+            rect.bg_color = toggle ? lv_color_white() : line.color;
             lv_draw_rect(layer, &rect, &mark);
         }
     }
@@ -608,6 +610,13 @@ static lv_obj_t *view_build(ui_settings_list_t *list, settings_row_t *rows,
         lv_obj_add_flag(object, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_EVENT_BUBBLE);
         lv_obj_remove_flag(object, LV_OBJ_FLAG_CLICK_FOCUSABLE);
         lv_obj_set_user_data(object, row);
+        lv_obj_set_style_radius(object, 16, 0);
+        if (row->item.enabled && row->item.kind != UI_SETTINGS_ROW_INFO &&
+            row->item.kind != UI_SETTINGS_ROW_INLINE_INFO && row->item.kind != UI_SETTINGS_ROW_SECTION)
+        {
+            lv_obj_set_style_bg_color(object, lv_color_hex(0xEEEEEE), LV_STATE_PRESSED);
+            lv_obj_set_style_bg_opa(object, LV_OPA_COVER, LV_STATE_PRESSED);
+        }
         lv_obj_set_style_outline_width(object, 1, LV_STATE_FOCUS_KEY);
         lv_obj_set_style_outline_color(object, lv_color_hex(0x555555), LV_STATE_FOCUS_KEY);
         lv_obj_set_style_outline_pad(object, -2, LV_STATE_FOCUS_KEY);
@@ -625,7 +634,7 @@ static lv_obj_t *view_build(ui_settings_list_t *list, settings_row_t *rows,
         if (r->inline_value) y = value_y;
         if (!draw_text_lines(object, row->item.value, r->value, f->value, f->values,
                              list->small_font, r->value_x, &y, r->value_width, layout->spacing,
-                             lv_color_hex(row->item.black_value ? 0x000000 : 0x484848))) goto failed;
+                             lv_color_hex(row->item.black_value ? 0x000000 : 0x555555))) goto failed;
         if (row->item.trailing_icon)
         {
             int32_t size = row->item.control_size;
@@ -654,20 +663,55 @@ static lv_obj_t *view_build(ui_settings_list_t *list, settings_row_t *rows,
     {
         lv_obj_t *footer = flat(view, 0, layout->content_height, layout->width, layout->footer_height);
         if (!footer) goto failed;
-        for (size_t i = 0; i < layout->pages; ++i)
+        int32_t btn_w = smaller(PAGER_BTN_W, larger(44, (layout->width - 140) / 2));
+        int32_t btn_h = smaller(PAGER_BTN_H, layout->footer_height - 8);
+        int32_t mid_w = smaller(120, larger(64, layout->width - 2 * btn_w - 32));
+        int32_t total_w = 2 * btn_w + mid_w + 24;
+        int32_t x0 = (layout->width - total_w) / 2;
+        int32_t y0 = (layout->footer_height - btn_h) / 2;
+
+        bool has_prev = page > 0;
+        bool has_next = page + 1 < layout->pages;
+        for (unsigned b = 0; b < 2; ++b)
         {
-            size_t start = i / layout->dot_columns * layout->dot_columns;
-            size_t columns = layout->pages - start;
-            if (columns > layout->dot_columns) columns = layout->dot_columns;
-            int32_t x = (layout->width - (int32_t)columns * DOT_PITCH + DOT_PITCH - DOT_SIZE) / 2 +
-                (int32_t)(i % layout->dot_columns) * DOT_PITCH;
-            int32_t y = DOT_PAD + (int32_t)(i / layout->dot_columns) * DOT_PITCH;
-            lv_obj_t *dot = flat(footer, x, y, DOT_SIZE, DOT_SIZE);
-            if (!dot) goto failed;
-            lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
-            lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
-            lv_obj_set_style_bg_color(dot, lv_color_hex(i == page ? 0x111111 : 0x666666), 0);
+            bool en = b == 0 ? has_prev : has_next;
+            int32_t bx = b == 0 ? x0 : x0 + btn_w + mid_w + 24;
+            lv_obj_t *btn = flat(footer, bx, y0, btn_w, btn_h);
+            if (!btn) goto failed;
+            lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
+            lv_obj_set_style_bg_color(btn, lv_color_hex(en ? 0xEEEEEE : 0xFFFFFF), 0);
+            lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
+            lv_obj_set_style_border_color(btn, lv_color_hex(en ? 0x666666 : 0xCCCCCC), 0);
+            lv_obj_set_style_border_width(btn, 1, 0);
+            lv_obj_set_style_bg_color(btn, lv_color_hex(0xDDDDDD), LV_STATE_PRESSED);
+            if (en) {
+                lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
+                if (!lv_obj_add_event_cb(btn, b == 0 ? pager_prev_event : pager_next_event,
+                                         LV_EVENT_CLICKED, list)) goto failed;
+            }
+            lv_obj_t *lbl = lv_label_create(btn);
+            if (!lbl) goto failed;
+            lv_obj_remove_style_all(lbl);
+            lv_obj_set_style_text_font(lbl, list->small_font, 0);
+            lv_obj_set_style_text_color(lbl, lv_color_hex(en ? 0x000000 : 0xCCCCCC), 0);
+            lv_label_set_text_static(lbl, b == 0 ? "<" : ">");
+            lv_obj_center(lbl);
         }
+
+        char *page_str = lv_malloc(24);
+        if (!page_str) goto failed;
+        snprintf(page_str, 24, "%u / %u", (unsigned)(page + 1), (unsigned)layout->pages);
+        lv_obj_t *plbl = lv_label_create(footer);
+        if (!plbl) { lv_free(page_str); goto failed; }
+        if (!lv_obj_add_event_cb(plbl, text_deleted, LV_EVENT_DELETE, NULL)) { lv_free(page_str); goto failed; }
+        lv_obj_set_user_data(plbl, page_str);
+        lv_obj_remove_style_all(plbl);
+        lv_obj_set_style_text_font(plbl, list->small_font, 0);
+        lv_obj_set_style_text_color(plbl, lv_color_hex(0x000000), 0);
+        lv_obj_set_style_text_align(plbl, LV_TEXT_ALIGN_CENTER, 0);
+        lv_label_set_text_static(plbl, page_str);
+        lv_obj_set_pos(plbl, x0 + btn_w + 12, (layout->footer_height - list->small_font->line_height) / 2);
+        lv_obj_set_size(plbl, mid_w, list->small_font->line_height);
     }
     return view;
 failed:
@@ -839,7 +883,7 @@ static bool view_update(ui_settings_list_t *list, settings_row_t *rows, settings
         {
             lv_obj_t *label = lv_obj_get_child(object, (int32_t)n);
             lv_color_t color = n < f->titles ? title_color(item) :
-                lv_color_hex(item->black_value ? 0x000000 : 0x484848);
+                lv_color_hex(item->black_value ? 0x000000 : 0x555555);
             if (!lv_color_eq(lv_obj_get_style_text_color(label, 0), color))
                 lv_obj_set_style_text_color(label, color, 0);
         }
@@ -1033,7 +1077,25 @@ static void pointer_event(ui_settings_list_t *list, lv_event_t *event)
             if (dx < 0) ui_settings_list_next_page(list);
             else ui_settings_list_prev_page(list);
         }
+        else if (ay >= 56 && ay > ax * 2)
+        {
+            list->cancel_click = true;
+            if (dy < 0) ui_settings_list_next_page(list);
+            else ui_settings_list_prev_page(list);
+        }
     }
+}
+
+static void pager_prev_event(lv_event_t *event)
+{
+    ui_settings_list_t *list = lv_event_get_user_data(event);
+    if (list && !list->busy && !list->deleting) ui_settings_list_prev_page(list);
+}
+
+static void pager_next_event(lv_event_t *event)
+{
+    ui_settings_list_t *list = lv_event_get_user_data(event);
+    if (list && !list->busy && !list->deleting) ui_settings_list_next_page(list);
 }
 
 static void parent_event(lv_event_t *event)

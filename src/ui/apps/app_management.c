@@ -574,6 +574,8 @@ static app_job_message_t app_source_metadata(app_list_t *list, const char *path,
     {
     case APP_PACKAGE_OK: return APP_JOB_MESSAGE_NONE;
     case APP_PACKAGE_INCOMPATIBLE: return APP_JOB_MESSAGE_INCOMPATIBLE;
+    case APP_PACKAGE_WRONG_TARGET: return APP_JOB_MESSAGE_WRONG_TARGET;
+    case APP_PACKAGE_MISSING_IMPORT: return APP_JOB_MESSAGE_MISSING_IMPORT;
     case APP_PACKAGE_MISSING:
     case APP_PACKAGE_IO_ERROR: return APP_JOB_MESSAGE_READ_FAILED;
     case APP_PACKAGE_NO_MEMORY: return APP_JOB_MESSAGE_NO_MEMORY;

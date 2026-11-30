@@ -419,6 +419,86 @@
     "platform_remove_app": {
       "zh_cn": "卸载应用？",
       "en_us": "Uninstall app?"
+    },
+    "files_filter_all": {
+      "zh_cn": "全部",
+      "en_us": "All"
+    },
+    "files_filter_books": {
+      "zh_cn": "书籍",
+      "en_us": "Books"
+    },
+    "files_filter_images": {
+      "zh_cn": "图片",
+      "en_us": "Images"
+    },
+    "files_filter_audio": {
+      "zh_cn": "音频",
+      "en_us": "Audio"
+    },
+    "files_filter_apps": {
+      "zh_cn": "应用",
+      "en_us": "Apps"
+    },
+    "files_act_open": {
+      "zh_cn": "打开",
+      "en_us": "Open"
+    },
+    "files_act_details": {
+      "zh_cn": "详情",
+      "en_us": "Details"
+    },
+    "files_detail_type": {
+      "zh_cn": "类型",
+      "en_us": "Type"
+    },
+    "files_detail_size": {
+      "zh_cn": "大小",
+      "en_us": "Size"
+    },
+    "files_detail_mtime": {
+      "zh_cn": "修改时间",
+      "en_us": "Modified"
+    },
+    "files_detail_path": {
+      "zh_cn": "路径",
+      "en_us": "Path"
+    },
+    "files_act_install": {
+      "zh_cn": "直接安装应用",
+      "en_us": "Install app"
+    },
+    "files_act_wallpaper": {
+      "zh_cn": "设为锁屏壁纸",
+      "en_us": "Set as lock wallpaper"
+    },
+    "files_act_rename": {
+      "zh_cn": "重命名",
+      "en_us": "Rename"
+    },
+    "files_act_delete": {
+      "zh_cn": "删除",
+      "en_us": "Delete"
+    },
+    "files_act_delete_confirm": {
+      "zh_cn": "再次点击确认删除",
+      "en_us": "Tap again to confirm delete"
+    },
+    "files_install_started": {
+      "zh_cn": "正在后台安装应用...",
+      "en_us": "Installing app..."
+    },
+    "files_wallpaper_set": {
+      "zh_cn": "正在设置锁屏壁纸...",
+      "en_us": "Setting lock wallpaper..."
+    },
+    "files_renamed": {
+      "zh_cn": "已重命名",
+      "en_us": "Renamed"
+    },
+    "files_deleted": {
+      "zh_cn": "已删除",
+      "en_us": "Deleted"
     }
   }
 }

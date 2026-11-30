@@ -72,7 +72,6 @@ lv_ext_str_id_t page_title_id(ui_page_id_t page)
     case UI_PAGE_BLUETOOTH_SETTINGS: return LV_EXT_STR_ID(platform_setting_bluetooth);
     case UI_PAGE_USB_SETTINGS: return LV_EXT_STR_ID(settings_usb);
     case UI_PAGE_FRONTLIGHT: return LV_EXT_STR_ID(settings_frontlight);
-    case UI_PAGE_FRONTLIGHT_MODE: return LV_EXT_STR_ID(settings_frontlight_mode);
     case UI_PAGE_SOUND: return LV_EXT_STR_ID(settings_sound);
     case UI_PAGE_SOUND_VOLUME: return sound_volume_title_id();
     case UI_PAGE_SOUND_TONE: return sound_tone_title_id();
@@ -253,6 +252,8 @@ lv_obj_t *button_create(lv_obj_t *parent, int x, int y, int width, int height,
 {
     lv_obj_t *button = panel_create(parent, x, y, width, height);
     lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_bg_color(button, lv_color_hex(0xDDDDDD), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(button, LV_OPA_COVER, LV_STATE_PRESSED);
     lv_obj_set_style_border_color(button, lv_color_black(), LV_STATE_FOCUS_KEY);
     /* Use an inset outline so focus never changes the content coordinates. */
     lv_obj_set_style_outline_color(button, lv_color_black(), LV_STATE_FOCUS_KEY);
@@ -264,7 +265,9 @@ lv_obj_t *button_create(lv_obj_t *parent, int x, int y, int width, int height,
     current->focus_items[current->focus_count++] = button;
     if (text)
     {
-        lv_obj_t *label = label_create(button, text, 0, 0, width - 24, ui_font_body());
+        int32_t lw = width > 16 ? width - 16 : width;
+        lv_obj_t *label = label_create(button, text, 0, 0, lw, ui_font_body());
+        lv_obj_set_height(label, LV_SIZE_CONTENT);
         lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_center(label);
     }
@@ -285,6 +288,7 @@ lv_obj_t *icon_button_create(lv_obj_t *parent, int x, int y,
     lv_obj_t *button = button_create(parent, x, y, ICON_BUTTON_SIZE, ICON_BUTTON_SIZE, NULL, target);
     lv_obj_set_style_border_width(button, 0, 0);
     lv_obj_set_style_bg_opa(button, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_radius(button, LV_RADIUS_CIRCLE, 0);
     lv_obj_t *icon = icon_create(button, src, 0, 0);
     lv_obj_remove_flag(icon, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_center(icon);
@@ -337,6 +341,7 @@ void launcher_set_status(const launcher_status_t *new_status)
     status.recent_book[sizeof(status.recent_book) - 1] = '\0';
     status.weather[sizeof(status.weather) - 1] = '\0';
     ui_shell_status_changed();
+    home_status_changed();
 }
 
 void epd_app_header(lv_obj_t *screen)
@@ -450,7 +455,8 @@ static void popup_layout(void)
     for (unsigned i = 0; i < 2; ++i)
     {
         if (!buttons[i]) continue;
-        ui_popup_style_button(buttons[i]);
+        if (i == 0) ui_popup_style_button_primary(buttons[i]);
+        else ui_popup_style_button(buttons[i]);
         lv_obj_set_pos(buttons[i], padding + (i == 0 && current->popup_cancel ? button_width + gap : 0), y);
         lv_obj_set_size(buttons[i], button_width, button_height);
         lv_obj_t *label = lv_obj_get_child(buttons[i], 0);

@@ -1,6 +1,6 @@
 #include "ui_nav_gesture.h"
 
-enum { SIDE_WIDTH = 20, BOTTOM_HEIGHT = 24, TOP_HEIGHT = 64,
+enum { SIDE_WIDTH = 38, BOTTOM_HEIGHT = 36, TOP_HEIGHT = 64,
        BACK_DISTANCE = 64, HOME_DISTANCE = 72, HOLD_MS = 350, HOLD_SLOP = 12 };
 static struct {
     lv_obj_t *root, *handle, *hint, *screen, *contact_screen;
@@ -211,8 +211,8 @@ void ui_nav_gesture_update(bool enabled, bool home_allowed, unsigned scale, unsi
     nav.height = height;
     if (layout) {
         lv_obj_set_size(nav.root, width, height);
-        lv_obj_set_pos(nav.handle, (width - px(440)) / 2, height - px(10));
-        lv_obj_set_size(nav.handle, px(440), px(4));
+        lv_obj_set_pos(nav.handle, (width - px(220)) / 2, height - px(14));
+        lv_obj_set_size(nav.handle, px(220), px(6));
         lv_obj_set_size(nav.hint, px(60), px(60));
     }
     show(nav.root, enabled);

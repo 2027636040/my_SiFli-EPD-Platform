@@ -18,7 +18,7 @@
 #include <mem_section.h>
 #include <rthw.h>
 #include <string.h>
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
 #include <finsh.h>
 #endif
 
@@ -233,8 +233,9 @@ static bool load_ready(uint32_t now)
             nav.memory_generation = app_memory_pressure_request(nav.load_required);
     }
     if (!nav.memory_generation) return true;
-    app_memory_pressure_status_t state = app_memory_pressure_query();
-    if (state.generation == nav.memory_generation && state.pending &&
+    app_memory_pressure_status_t state = {0};
+    bool found = app_memory_pressure_query_generation(nav.memory_generation, &state);
+    if (found && state.generation == nav.memory_generation && state.pending &&
         (nav.load_retry == NAV_RETRY_BLOCK || epd_app_psram_available() < nav.load_required) &&
         (uint32_t)(now - nav.memory_started) < rt_tick_from_millisecond(NAV_MEMORY_MS)) return false;
     LOG_I("switch app=%s memory gen=%lu result=%u need=%lu free=%lu",
@@ -472,8 +473,9 @@ void ui_navigation_process(void)
     if (!retirement_ready()) return;
     if (nav.load_retry == NAV_RETRY_START)
     {
-        app_memory_pressure_status_t pressure = app_memory_pressure_query();
-        if (pressure.generation != nav.memory_generation ||
+        app_memory_pressure_status_t pressure = {0};
+        if (!app_memory_pressure_query_generation(nav.memory_generation, &pressure) ||
+            pressure.generation != nav.memory_generation ||
             (!pressure.pending && pressure.result != APP_MEMORY_PRESSURE_SATISFIED))
         { failed("start_reclaim", -RT_ENOMEM); return; }
         if (pressure.pending || app_modules_retiring()) return;
@@ -547,6 +549,8 @@ void ui_navigation_process(void)
                 nav.memory_started = (uint32_t)rt_tick_get();
                 if (load.contiguous)
                     nav.memory_generation = app_memory_pressure_allocation_failed_block(nav.load_required, load.contiguous);
+                else if (nav.load_required && epd_app_psram_available() < nav.load_required)
+                    nav.memory_generation = app_memory_pressure_request(nav.load_required);
                 LOG_I("switch app=%s phase=load_retry need=%lu span=%lu busy=%u",
                       target.content, (unsigned long)nav.load_required,
                       (unsigned long)load.contiguous, (unsigned)load.busy);
@@ -579,7 +583,7 @@ void ui_navigation_process(void)
           (unsigned long)((uint64_t)((uint32_t)rt_tick_get() - started) * 1000u / RT_TICK_PER_SECOND));
 }
 
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
 static int nav_app(int argc, char **argv)
 {
     if (argc != 2 || !*argv[1] || strlen(argv[1]) >= GUI_APP_ID_MAX_LEN)

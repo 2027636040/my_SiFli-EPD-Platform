@@ -1,26 +1,21 @@
 #ifndef UI_POPUP_STYLE_H
 #define UI_POPUP_STYLE_H
 
-#include "lvgl.h"
-#include "platform/epd_ui_scale.h"
+#include "bloom_style.h"
 
 static inline void ui_popup_style_dialog(lv_obj_t *dialog)
 {
-    lv_obj_set_style_radius(dialog, epd_ui_px(25), 0);
-    lv_obj_set_style_bg_color(dialog, lv_color_white(), 0);
-    lv_obj_set_style_bg_opa(dialog, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(dialog, lv_color_hex(0x444444), 0);
-    lv_obj_set_style_border_width(dialog, 2, 0);
-    lv_obj_set_style_shadow_width(dialog, 0, 0);
+    bloom_style_sheet(dialog);
 }
 
 static inline void ui_popup_style_button(lv_obj_t *button)
 {
-    lv_obj_set_style_radius(button, epd_ui_px(20), 0);
-    lv_obj_set_style_bg_color(button, lv_color_white(), 0);
-    lv_obj_set_style_border_color(button, lv_color_hex(0x666666), 0);
-    lv_obj_set_style_border_width(button, 1, 0);
-    lv_obj_set_style_shadow_width(button, 0, 0);
+    bloom_style_button_secondary(button, BLOOM_RADIUS_CTRL);
+}
+
+static inline void ui_popup_style_button_primary(lv_obj_t *button)
+{
+    bloom_style_button_primary(button, BLOOM_RADIUS_CTRL);
 }
 
 #endif

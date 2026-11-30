@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "ui_voice_input.h"
 #include "ui_shell.h"
+#include "bloom_style.h"
 #include "ui_font.h"
 #include "icons/ui_icons.h"
 #include "platform/epd_ui_scale.h"
@@ -229,19 +230,38 @@ static lv_obj_t *button(lv_obj_t *parent, const void *source, unsigned action)
     return object;
 }
 
+static void record_draw(lv_event_t *event)
+{
+    if (!voice.input.active) return;
+    lv_area_t area;
+    lv_obj_get_coords(lv_event_get_current_target_obj(event), &area);
+    int32_t cx = (area.x1 + area.x2) / 2, cy = (area.y1 + area.y2) / 2;
+    int32_t half = epd_ui_px(16);
+    lv_area_t sq = {cx - half, cy - half, cx + half, cy + half};
+    lv_draw_rect_dsc_t rect;
+    lv_draw_rect_dsc_init(&rect);
+    rect.bg_color = lv_color_white();
+    rect.bg_opa = LV_OPA_COVER;
+    rect.radius = epd_ui_px(6);
+    lv_draw_rect(lv_event_get_layer(event), &rect, &sq);
+}
+
 static void layout(void)
 {
     int w = lv_display_get_horizontal_resolution(NULL), h = lv_display_get_vertical_resolution(NULL);
-    int nav = epd_ui_touch(84), padding = epd_ui_px(32);
-    int ph = LV_MIN(epd_ui_px(460), h - nav - epd_ui_px(160));
+    int bottom_y = ui_shell_content_bottom();
+    int nav = LV_MAX(0, h - bottom_y);
+    int padding = epd_ui_px(32);
+    int ph = LV_MIN(epd_ui_px(460), bottom_y - epd_ui_px(160));
     lv_obj_t *keyboard = bound_keyboard(lv_screen_active());
     if (keyboard) {
         lv_area_t area;
         lv_obj_get_coords(keyboard, &area);
-        ph = LV_MAX(ph, h - nav - area.y1);
+        ph = LV_MAX(ph, bottom_y - area.y1);
     }
-    ph = LV_MIN(ph, h - nav - epd_ui_px(80));
-    lv_obj_set_pos(voice.panel, 0, h - nav - ph);
+    ph = LV_MIN(ph, bottom_y - epd_ui_px(80));
+    (void)nav;
+    lv_obj_set_pos(voice.panel, 0, bottom_y - ph);
     lv_obj_set_size(voice.panel, w, ph);
     lv_obj_set_style_text_font(voice.status, ui_font_body(), 0);
     lv_obj_set_style_text_font(voice.preview, ui_font_body(), 0);
@@ -298,8 +318,18 @@ static void render(bool force)
     if (voice.input.snapshot.session)
         snprintf(time, sizeof(time), "%02lu:%02lu / 10:00", (unsigned long)(elapsed / 60), (unsigned long)(elapsed % 60));
     label_text(voice.time, time);
-    const void *source = voice.input.active ? &ui_icon_stop : &ui_icon_microphone;
+    const void *source = &ui_icon_microphone;
     if (lv_image_get_src(voice.record_icon) != source) lv_image_set_src(voice.record_icon, source);
+    if (voice.input.active) {
+        lv_obj_add_flag(voice.record_icon, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_bg_color(voice.record, lv_color_black(), 0);
+        lv_obj_set_style_bg_opa(voice.record, LV_OPA_COVER, 0);
+    } else {
+        lv_obj_remove_flag(voice.record_icon, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_bg_color(voice.record, BLOOM_COLOR_SURFACE_LOW, 0);
+        lv_obj_set_style_bg_opa(voice.record, LV_OPA_COVER, 0);
+    }
+    lv_obj_invalidate(voice.record);
     bool disabled = !editable(voice.target) ||
         (voice.input.active && (!voice.input.accepting || voice.input.snapshot.state == EPD_SPEECH_FINALIZING));
     if (disabled != lv_obj_has_state(voice.record, LV_STATE_DISABLED)) {
@@ -384,11 +414,11 @@ static void open_input(lv_obj_t *target, bool explicit_target)
     lv_obj_set_style_bg_opa(voice.panel, LV_OPA_COVER, 0);
     lv_obj_set_style_border_side(voice.panel, LV_BORDER_SIDE_TOP, 0);
     lv_obj_set_style_border_width(voice.panel, 2, 0);
-    lv_obj_set_style_border_color(voice.panel, lv_color_hex(0x555555), 0);
+    lv_obj_set_style_border_color(voice.panel, lv_color_black(), 0);
     voice.status = label(voice.panel);
     voice.preview = label(voice.panel);
     voice.time = label(voice.panel);
-    lv_obj_set_style_text_color(voice.time, lv_color_hex(0x505050), 0);
+    lv_obj_set_style_text_color(voice.time, BLOOM_COLOR_INK_MUTED, 0);
     voice.close = button(voice.panel, &ui_icon_close, CLOSE);
     voice.record = button(voice.panel, &ui_icon_microphone, RECORD);
     voice.record_icon = lv_obj_get_child(voice.record, 0);
@@ -396,6 +426,7 @@ static void open_input(lv_obj_t *target, bool explicit_target)
     lv_obj_set_style_border_width(voice.record, 2, 0);
     lv_obj_set_style_border_color(voice.record, lv_color_black(), 0);
     lv_obj_set_style_border_color(voice.record, lv_color_hex(0x666666), LV_STATE_DISABLED);
+    lv_obj_add_event_cb(voice.record, record_draw, LV_EVENT_DRAW_MAIN, NULL);
     voice.keyboard = button(voice.panel, &ui_icon_keyboard, KEYBOARD);
     if (!epd_app_input_group(voice.panel)) { ui_voice_input_close(); return; }
     epd_app_input_back(voice.panel, voice.close);

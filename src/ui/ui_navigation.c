@@ -49,7 +49,6 @@ static const struct
     [UI_PAGE_RESET_SETTINGS] = {"settings", "reset", false},
     [UI_PAGE_SETTING_OPTIONS] = {NULL, "setting_options", false},
     [UI_PAGE_FRONTLIGHT] = {"settings", "frontlight", false},
-    [UI_PAGE_FRONTLIGHT_MODE] = {"settings", "frontlight_mode", false},
     [UI_PAGE_SOUND] = {"settings", "sound", false},
     [UI_PAGE_SOUND_VOLUME] = {"settings", "sound_volume", false},
     [UI_PAGE_SOUND_TONE] = {"settings", "sound_tone", false},

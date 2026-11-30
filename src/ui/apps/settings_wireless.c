@@ -548,7 +548,7 @@ static void sync_password_panel(wireless_page_t *view)
         view->password_label = lv_label_create(view->editor);
         view->input = lv_textarea_create(view->editor);
         epd_obj_init(view->input);
-        lv_obj_set_style_text_color(view->input, lv_color_hex(0x545454), LV_PART_TEXTAREA_PLACEHOLDER);
+        lv_obj_set_style_text_color(view->input, lv_color_hex(0x555555), LV_PART_TEXTAREA_PLACEHOLDER);
         lv_obj_set_style_border_width(view->input, 1, (lv_style_selector_t)LV_PART_CURSOR | LV_STATE_FOCUSED);
         lv_obj_set_style_border_side(view->input, LV_BORDER_SIDE_LEFT, LV_PART_CURSOR);
         lv_obj_set_style_border_color(view->input, lv_color_black(), LV_PART_CURSOR);

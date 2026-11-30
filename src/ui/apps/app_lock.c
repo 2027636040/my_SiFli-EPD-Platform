@@ -1,6 +1,8 @@
 #include "storage.h"
 #include "platform/app_image.h"
+#include "platform/app_icon_cache.h"
 #include "platform/epd_locale.h"
+#include "bloom_style.h"
 #include "ui_internal.h"
 #include "platform/app_catalog.h"
 #include "platform/epd_app.h"
@@ -15,27 +17,28 @@
 #include <time.h>
 
 #define LOCK_SUMMARY_COUNT 5u
-#define LOCK_HOLD_MS 500u
+#define LOCK_UNLOCK_THRESHOLD_PCT 85
+#define LOCK_INSTANT_UNLOCK_PCT 95
 #define LOCK_CLOCK_WIDTH (WIDTH - 2 * epd_ui_px(24) + 1)
 #define LOCK_CLOCK_HEIGHT epd_ui_px(201)
 #define LOCK_CLOCK_SIZE ((unsigned)epd_ui_px(180))
 #define LOCK_CLOCK_MIN_SIZE 64u
 
-/* Shared icon resources are generated from the selected library SVGs. */
-extern const lv_image_dsc_t ui_icon_lock;
 extern const lv_image_dsc_t ui_icon_flash;
 
 typedef struct
 {
-    lv_obj_t *date, *clock, *battery, *percent, *flash, *summaries, *unlock;
+    lv_obj_t *date, *clock, *battery, *percent, *flash, *summaries;
+    lv_obj_t *unlock, *slide_label, *thumb;
     lv_obj_t *summary_icons[LOCK_SUMMARY_COUNT], *summary_labels[LOCK_SUMMARY_COUNT];
-    lv_font_t *date_font, *clock_font, *date_fallback, *clock_fallback;
+    lv_font_t *clock_font, *clock_fallback;
     char clock_text[32];
     unsigned clock_size, shown;
     bool clock_ready, clock_retry, clock_hour24, clock_chinese;
-    uint32_t status_tick, pressed_tick, summary_revision, catalog_revision, locale_revision, scale_revision;
+    uint32_t status_tick, summary_revision, catalog_revision, locale_revision, scale_revision;
     lv_indev_t *pressed_indev;
-    bool pressed, summary_ready;
+    int32_t drag_origin_x, thumb_origin_x, thumb_min_x, thumb_max_x;
+    bool dragging, spring_anim, motion_held, summary_ready;
 } lock_state_t;
 
 static lock_state_t *prepared_lock;
@@ -66,69 +69,183 @@ bool epd_lock_builtin_ready(void)
     return lock && lock->unlock && current->foreground;
 }
 
-static void lock_cancel_hold(lock_state_t *lock)
+static void thumb_anim_exec(void *var, int32_t v)
 {
-    if (!lock->pressed) return;
-    lock->pressed = false;
+    lv_obj_set_x((lv_obj_t *)var, v);
+}
+
+static void lock_release_motion(lock_state_t *lock)
+{
+    if (!lock) return;
+    if (lock->thumb) lv_anim_delete(lock->thumb, thumb_anim_exec);
+    lock->spring_anim = false;
+    lock->dragging = false;
     lock->pressed_indev = NULL;
-    epd_refresh_set_lock_hold(false);
+    if (lock->motion_held)
+    {
+        lock->motion_held = false;
+        epd_refresh_set_animation(false);
+        epd_refresh_set_lock_hold(false);
+    }
 }
 
-static bool lock_finish_hold(lock_state_t *lock, bool released)
+static void lock_reset_thumb(lock_state_t *lock)
 {
-    if (!lock->pressed) return false;
-    lv_point_t point;
-    lv_indev_get_point(lock->pressed_indev, &point);
-    if (current->popup || ui_shell_modal_visible() || !lv_obj_hit_test(lock->unlock, &point) ||
-        (!released && lv_indev_get_state(lock->pressed_indev) != LV_INDEV_STATE_PRESSED))
-    {
-        lock_cancel_hold(lock);
-        return false;
-    }
-    if (pending_page == NAV_IDLE && lv_tick_elaps(lock->pressed_tick) >= LOCK_HOLD_MS)
-    {
-        if (!released) lv_indev_wait_release(lock->pressed_indev);
-        lock_cancel_hold(lock);
-        if (!epd_lock_unlock() && !epd_lock_active()) pending_page = NAV_BACK;
-        return true;
-    }
-    if (released) lock_cancel_hold(lock);
-    return false;
+    lock_release_motion(lock);
+    if (lock->thumb) lv_obj_set_x(lock->thumb, lock->thumb_min_x);
+    if (lock->slide_label) object_visible(lock->slide_label, true);
 }
 
-static void lock_unlock_event(lv_event_t *event)
+static void thumb_spring_done(lv_anim_t *anim)
+{
+    (void)anim;
+    lock_state_t *lock = lock_state();
+    if (!lock) return;
+    lock->spring_anim = false;
+    if (lock->thumb) lv_obj_set_x(lock->thumb, lock->thumb_min_x);
+    if (lock->slide_label) object_visible(lock->slide_label, true);
+    if (lock->motion_held)
+    {
+        lock->motion_held = false;
+        epd_refresh_set_animation(false);
+        epd_refresh_set_lock_hold(false);
+    }
+}
+
+static void lock_spring_back(lock_state_t *lock)
+{
+    if (!lock->thumb) { lock_release_motion(lock); return; }
+    int32_t cur_x = lv_obj_get_x(lock->thumb);
+    lock->dragging = false;
+    lock->pressed_indev = NULL;
+    if (cur_x <= lock->thumb_min_x)
+    {
+        lock_reset_thumb(lock);
+        return;
+    }
+    lock->spring_anim = true;
+    lv_anim_t anim;
+    lv_anim_init(&anim);
+    lv_anim_set_var(&anim, lock->thumb);
+    lv_anim_set_values(&anim, cur_x, lock->thumb_min_x);
+    lv_anim_set_duration(&anim, 160);
+    lv_anim_set_path_cb(&anim, lv_anim_path_ease_out);
+    lv_anim_set_exec_cb(&anim, thumb_anim_exec);
+    lv_anim_set_completed_cb(&anim, thumb_spring_done);
+    lv_anim_start(&anim);
+}
+
+static void thumb_arrow_draw(lv_event_t *event)
+{
+    lv_area_t area;
+    lv_obj_get_coords(lv_event_get_current_target_obj(event), &area);
+    int32_t cx = (area.x1 + area.x2) / 2;
+    int32_t cy = (area.y1 + area.y2) / 2;
+    int32_t arm = epd_ui_px(12);
+    int32_t shaft = epd_ui_px(16);
+    lv_draw_line_dsc_t line;
+    lv_draw_line_dsc_init(&line);
+    line.color = BLOOM_COLOR_PAPER;
+    line.width = epd_ui_px(4);
+    line.round_start = 1;
+    line.round_end = 1;
+    lv_layer_t *layer = lv_event_get_layer(event);
+    /* Crisp classic white right-arrow glyph inside solid black thumb */
+    line.p1 = (lv_point_precise_t){cx - shaft, cy};
+    line.p2 = (lv_point_precise_t){cx + arm, cy};
+    lv_draw_line(layer, &line);
+    line.p1 = (lv_point_precise_t){cx + arm - epd_ui_px(10), cy - arm};
+    line.p2 = (lv_point_precise_t){cx + arm, cy};
+    lv_draw_line(layer, &line);
+    line.p1 = (lv_point_precise_t){cx + arm, cy};
+    line.p2 = (lv_point_precise_t){cx + arm - epd_ui_px(10), cy + arm};
+    lv_draw_line(layer, &line);
+}
+
+static void lock_trigger_unlock(lock_state_t *lock, lv_indev_t *indev, bool wait_release)
+{
+    lock->motion_held = false;
+    lock->dragging = false;
+    lock->pressed_indev = NULL;
+    epd_refresh_abort_animation();
+    lock_release_motion(lock);
+    if (wait_release && indev)
+    {
+        lv_indev_reset(indev, NULL);
+        lv_indev_wait_release(indev);
+    }
+    if (!epd_lock_unlock())
+    {
+        if (!epd_lock_active()) pending_page = NAV_BACK;
+        else lock_reset_thumb(lock);
+    }
+}
+
+static void lock_slider_event(lv_event_t *event)
 {
     lock_state_t *lock = lock_state();
     if (!lock || !current->foreground) return;
     lv_event_code_t code = lv_event_get_code(event);
-    if (code == LV_EVENT_PRESSED && !current->popup && !ui_shell_modal_visible() && pending_page == NAV_IDLE)
+
+    if (code == LV_EVENT_PRESSED)
     {
+        if (current->popup || ui_shell_modal_visible() || pending_page != NAV_IDLE) return;
         lv_indev_t *indev = lv_event_get_indev(event);
         if (!indev || lv_indev_get_type(indev) != LV_INDEV_TYPE_POINTER) return;
-        lock->pressed = true;
-        lock->pressed_tick = lv_tick_get();
+        lv_point_t pt;
+        lv_indev_get_point(indev, &pt);
+        lv_area_t track_area, thumb_area;
+        lv_obj_get_coords(lock->unlock, &track_area);
+        lv_obj_get_coords(lock->thumb, &thumb_area);
+        /* Require grabbing near the thumb so accidental right-edge touches don't jump-unlock. */
+        if (pt.x > thumb_area.x2 + epd_ui_px(56)) return;
+        if (lock->spring_anim) {
+            lv_anim_delete(lock->thumb, thumb_anim_exec);
+            lock->spring_anim = false;
+        }
+        lock->dragging = true;
         lock->pressed_indev = indev;
-        epd_refresh_set_lock_hold(true);
+        lock->drag_origin_x = pt.x;
+        lock->thumb_origin_x = lv_obj_get_x(lock->thumb);
+        if (lock->slide_label) object_visible(lock->slide_label, false);
+        if (!lock->motion_held)
+        {
+            lock->motion_held = true;
+            epd_refresh_set_lock_hold(true);
+            epd_refresh_set_animation(true);
+        }
+        epd_refresh_request_interaction();
     }
-    else if (code == LV_EVENT_RELEASED && lock->pressed && lv_event_get_indev(event) == lock->pressed_indev)
-        lock_finish_hold(lock, true);
-    else if (code == LV_EVENT_PRESS_LOST || code == LV_EVENT_GESTURE)
-        lock_cancel_hold(lock);
-}
-
-static void lock_summary_icon(lv_obj_t *image, const epd_app_entry_t *entry)
-{
-    char path[256];
-    const char *file = NULL;
-    const lv_image_dsc_t *fallback = &ui_icon_quick;
-    if (entry->icon)
+    else if (code == LV_EVENT_PRESSING && lock->dragging && lv_event_get_indev(event) == lock->pressed_indev)
     {
-        if (lv_image_src_get_type(entry->icon) == LV_IMAGE_SRC_FILE) file = entry->icon;
-        else fallback = entry->icon;
+        lv_point_t pt;
+        lv_indev_get_point(lock->pressed_indev, &pt);
+        int32_t nx = LV_CLAMP(lock->thumb_min_x, lock->thumb_origin_x + (pt.x - lock->drag_origin_x), lock->thumb_max_x);
+        int32_t span = LV_MAX(1, lock->thumb_max_x - lock->thumb_min_x);
+        if (!current->popup && !ui_shell_modal_visible() && pending_page == NAV_IDLE &&
+            (nx - lock->thumb_min_x) * 100 >= span * LOCK_INSTANT_UNLOCK_PCT)
+        {
+            lock_trigger_unlock(lock, lock->pressed_indev, true);
+            return;
+        }
+        if (lv_obj_get_x(lock->thumb) != nx)
+            lv_obj_set_x(lock->thumb, nx);
     }
-    if (entry->icon_file[0] && storage_app_path(path, sizeof(path), entry->id,
-                                               STORAGE_APP_CODE, entry->icon_file)) file = path;
-    if (file || lv_image_get_src(image) != fallback) epd_app_image_set(image, file, fallback);
+    else if (code == LV_EVENT_RELEASED && lock->dragging && lv_event_get_indev(event) == lock->pressed_indev)
+    {
+        int32_t cur_x = lv_obj_get_x(lock->thumb);
+        int32_t span = LV_MAX(1, lock->thumb_max_x - lock->thumb_min_x);
+        bool unlocked = !current->popup && !ui_shell_modal_visible() && pending_page == NAV_IDLE &&
+                        (cur_x - lock->thumb_min_x) * 100 >= span * LOCK_UNLOCK_THRESHOLD_PCT;
+        if (unlocked)
+            lock_trigger_unlock(lock, lock->pressed_indev, false);
+        else
+            lock_spring_back(lock);
+    }
+    else if (code == LV_EVENT_PRESS_LOST && lock->dragging)
+    {
+        lock_spring_back(lock);
+    }
 }
 
 static void lock_summaries(lock_state_t *lock)
@@ -145,7 +262,7 @@ static void lock_summaries(lock_state_t *lock)
         const epd_app_entry_t *entry = app_catalog_get(i);
         char summary[256];
         if (!entry || !epd_app_summary_read(entry->id, summary, sizeof(summary)) || !summary[0]) continue;
-        lock_summary_icon(lock->summary_icons[shown], entry);
+        app_icon_bind(lock->summary_icons[shown], entry, epd_ui_px(56), NULL);
         text_ok &= text_update(lock->summary_labels[shown], summary);
         ++shown;
     }
@@ -169,8 +286,6 @@ static void lock_summaries(lock_state_t *lock)
 
 static int32_t lock_clock_width(const lv_font_t *font, bool hour24, bool chinese, int32_t *bottom)
 {
-    /* Reader fonts have no kerning. Measure both periods and every hour/minute
-     * once per format, so proportional digits cannot change the chosen size. */
     int32_t hour_width = 0, minute_width = 0, overhang = 0;
     *bottom = 0;
     const uint32_t letters[] = {'0', '1', '2', '3', '4', '5', '6', '7', '8', '9', ':', '-',
@@ -227,7 +342,6 @@ static void lock_clock_layout(lock_state_t *lock, bool hour24, bool chinese)
         if (!font) break;
         int32_t bottom;
         int32_t width = lock_clock_width(font, hour24, chinese, &bottom);
-        /* Font line height includes space below the clock's actual glyphs. */
         if (width && width <= LOCK_CLOCK_WIDTH && bottom <= LOCK_CLOCK_HEIGHT)
         {
             fitted = true;
@@ -246,8 +360,6 @@ static void lock_clock_layout(lock_state_t *lock, bool hour24, bool chinese)
     }
     if (!fitted)
     {
-        /* Keep an existing font if it fits; the shared 64 px font requires no
-         * allocation when a larger replacement cannot be created. */
         int32_t bottom = 0;
         int32_t width = lock->clock_font ? lock_clock_width(lock->clock_font, hour24, chinese, &bottom) : 0;
         font = width && width <= LOCK_CLOCK_WIDTH && bottom <= LOCK_CLOCK_HEIGHT ?
@@ -257,7 +369,6 @@ static void lock_clock_layout(lock_state_t *lock, bool hour24, bool chinese)
     const lv_font_t *display_font = font ? font : ui_font_temperature();
     lv_font_t *old_font = lock->clock_font, *old_fallback = lock->clock_fallback;
     lv_obj_set_style_text_font(lock->clock, display_font, 0);
-    /* Keep the original 24-hour position. Center smaller text in the same area. */
     lv_obj_set_style_pad_top(lock->clock, size == LOCK_CLOCK_SIZE ? 0 :
                            LV_MAX(0, (LOCK_CLOCK_HEIGHT - display_font->line_height) / 2), 0);
     if (font != old_font)
@@ -294,54 +405,79 @@ static void lock_clock_update(lock_state_t *lock)
 static void lock_layout(lock_state_t *lock)
 {
     if (lock->scale_revision != epd_ui_scale_revision())
-    {
-        uint32_t identity;
-        lv_font_t *old = lock->date_font, *fallback = lock->date_fallback;
-        lock->date_font = ui_font_reader_create(0, epd_ui_px(48), 0, &identity, &lock->date_fallback);
-        lv_obj_set_style_text_font(lock->date, lock->date_font ? lock->date_font : ui_font_title(), 0);
         lock->clock_ready = false;
-        lv_draw_wait_for_finish();
-        ui_font_reader_destroy(old);
-        ui_font_reader_destroy(fallback);
-    }
-    const lv_font_t *date_font = lock->date_font ? lock->date_font : ui_font_title();
-    int unlock_size = epd_ui_touch(120), unlock_y = HEIGHT - epd_ui_px(35) - unlock_size;
-    int pitch = LV_MAX(epd_ui_px(lock->shown > 3 ? 64 : 90), ui_font_title()->line_height + epd_ui_px(10));
-    int summary_h = lock->shown ? (int)lock->shown * pitch + epd_ui_px(38) : 0;
-    int summary_y = LV_MIN(epd_ui_px(682), unlock_y - epd_ui_px(21) - summary_h);
-    int battery_y = LV_MIN(epd_ui_px(527), summary_y - epd_ui_px(32 + 51));
-    int clock_y = LV_MIN(epd_ui_px(294), battery_y - epd_ui_px(32) - LOCK_CLOCK_HEIGHT);
-    int date_h = LV_MAX(epd_ui_px(78), date_font->line_height);
+
+    const lv_font_t *date_font = epd_app_font_role(EPD_FONT_HEADLINE);
+    const lv_font_t *summary_font = epd_app_font_role(EPD_FONT_SUBTITLE);
+    const lv_font_t *slide_font = epd_app_font_role(EPD_FONT_SMALL);
+
+    /* Classic Horizontal Slide-to-Unlock Pill Track at bottom.
+     * LVGL positions children inside the border box (inner_w x inner_h). */
+    int track_w = LV_MIN(epd_ui_px(520), WIDTH - epd_ui_px(96));
+    int track_h = epd_ui_touch(88);
+    int track_x = (WIDTH - track_w) / 2;
+    int track_y = HEIGHT - epd_ui_px(48) - track_h;
+    int track_bw = 2;
+    int inner_w = track_w - 2 * track_bw;
+    int inner_h = track_h - 2 * track_bw;
+    int pad = epd_ui_px(6);
+    int thumb_w = epd_ui_px(108);
+    int thumb_h = inner_h - 2 * pad;
+    int thumb_y = (inner_h - thumb_h) / 2;
+
+    int pitch = LV_MAX(epd_ui_px(lock->shown > 3 ? 64 : 84), summary_font->line_height + epd_ui_px(16));
+    int summary_h = lock->shown ? (int)lock->shown * pitch + epd_ui_px(32) : 0;
+    int summary_y = LV_MIN(epd_ui_px(672), track_y - epd_ui_px(28) - summary_h);
+    int battery_y = LV_MIN(epd_ui_px(524), summary_y - epd_ui_px(32 + 51));
+    int clock_y = LV_MIN(epd_ui_px(290), battery_y - epd_ui_px(32) - LOCK_CLOCK_HEIGHT);
+    int date_h = LV_MAX(epd_ui_px(68), date_font->line_height);
+
     lv_obj_set_style_text_font(lock->date, date_font, 0);
-    lv_obj_set_pos(lock->date, epd_ui_px(24), clock_y - date_h);
+    lv_obj_set_pos(lock->date, epd_ui_px(24), clock_y - date_h - epd_ui_px(8));
     lv_obj_set_size(lock->date, LOCK_CLOCK_WIDTH, date_h);
+
     lv_obj_set_pos(lock->clock, epd_ui_px(24), clock_y);
     lv_obj_set_size(lock->clock, LOCK_CLOCK_WIDTH, LOCK_CLOCK_HEIGHT);
+
     lv_obj_set_y(lock->battery, battery_y);
     ui_shell_battery_layout(lock->battery, lock->percent, ui_font_title(),
                            epd_ui_px(91), epd_ui_px(51), epd_ui_px(8));
     lv_obj_set_y(lock->flash, battery_y);
     lv_obj_set_size(lock->flash, epd_ui_px(50), epd_ui_px(50));
+
+    /* Option A Summary Card (#EEEEEE + 1px #666666, R=24) */
     lv_obj_set_pos(lock->summaries, epd_ui_px(24), summary_y);
     lv_obj_set_size(lock->summaries, LOCK_CLOCK_WIDTH, summary_h);
-    lv_obj_set_style_radius(lock->summaries, epd_ui_px(25), 0);
-    lv_obj_set_style_border_width(lock->summaries, epd_ui_px(6), 0);
+    bloom_style_card(lock->summaries, BLOOM_RADIUS_CARD);
     for (unsigned i = 0; i < LOCK_SUMMARY_COUNT; ++i)
     {
-        int y = epd_ui_px(19) + (int)i * pitch;
-        lv_obj_set_pos(lock->summary_icons[i], epd_ui_px(30), y + (pitch - epd_ui_px(60)) / 2);
-        lv_obj_set_size(lock->summary_icons[i], epd_ui_px(60), epd_ui_px(60));
-        lv_obj_set_style_text_font(lock->summary_labels[i], ui_font_title(), 0);
-        lv_obj_set_pos(lock->summary_labels[i], epd_ui_px(119), y + (pitch - ui_font_title()->line_height) / 2);
-        lv_obj_set_size(lock->summary_labels[i], LOCK_CLOCK_WIDTH - epd_ui_px(155), ui_font_title()->line_height);
+        int y = epd_ui_px(16) + (int)i * pitch;
+        lv_obj_set_pos(lock->summary_icons[i], epd_ui_px(28), y + (pitch - epd_ui_px(56)) / 2);
+        lv_obj_set_size(lock->summary_icons[i], epd_ui_px(56), epd_ui_px(56));
+        lv_obj_set_style_text_font(lock->summary_labels[i], summary_font, 0);
+        lv_obj_set_pos(lock->summary_labels[i], epd_ui_px(108), y + (pitch - summary_font->line_height) / 2);
+        lv_obj_set_size(lock->summary_labels[i], LOCK_CLOCK_WIDTH - epd_ui_px(140), summary_font->line_height);
     }
-    lv_obj_set_pos(lock->unlock, (WIDTH - unlock_size) / 2, unlock_y);
-    lv_obj_set_size(lock->unlock, unlock_size, unlock_size);
-    lv_obj_set_ext_click_area(lock->unlock, unlock_size / 2);
-    lv_obj_t *icon = lv_obj_get_child(lock->unlock, 0);
-    lv_obj_set_size(icon, epd_ui_px(80), epd_ui_px(80));
-    lv_obj_center(icon);
-    lv_area_t status_area = {0, clock_y - date_h, WIDTH - 1, battery_y + epd_ui_px(63)};
+
+    /* Slide-to-Unlock Geometry */
+    lv_obj_set_pos(lock->unlock, track_x, track_y);
+    lv_obj_set_size(lock->unlock, track_w, track_h);
+    lv_obj_set_ext_click_area(lock->unlock, epd_ui_px(20));
+
+    lv_obj_set_style_text_font(lock->slide_label, slide_font, 0);
+    text_update(lock->slide_label, epd_get_str(shell_slide_unlock));
+    int label_x = pad + thumb_w;
+    lv_obj_set_pos(lock->slide_label, label_x, (inner_h - slide_font->line_height) / 2);
+    lv_obj_set_size(lock->slide_label, LV_MAX(1, inner_w - label_x - epd_ui_px(20)), slide_font->line_height);
+
+    lock->thumb_min_x = pad;
+    lock->thumb_max_x = LV_MAX(pad, inner_w - thumb_w - pad);
+    lv_obj_set_size(lock->thumb, thumb_w, thumb_h);
+    lv_obj_set_y(lock->thumb, thumb_y);
+    if (!lock->dragging && !lock->spring_anim)
+        lv_obj_set_x(lock->thumb, lock->thumb_min_x);
+
+    lv_area_t status_area = {0, clock_y - date_h - epd_ui_px(12), WIDTH - 1, battery_y + epd_ui_px(63)};
     epd_refresh_status_area(current->screen, &status_area);
     lock->scale_revision = epd_ui_scale_revision();
 }
@@ -367,6 +503,7 @@ static void lock_status(lock_state_t *lock)
     }
     else snprintf(date, sizeof(date), "---- -- --");
     text_update(lock->date, date);
+    text_update(lock->slide_label, epd_get_str(shell_slide_unlock));
     ui_shell_battery_text(lock->percent, snapshot.battery_percent);
     int group_width = epd_ui_px(snapshot.charging ? 149 : 91);
     int x = (WIDTH - group_width + 1) / 2;
@@ -382,7 +519,7 @@ void lock_resume(void)
 {
     lock_state_t *lock = lock_state();
     if (!lock) return;
-    lock_cancel_hold(lock);
+    lock_reset_thumb(lock);
     if (lock->clock_retry) lock->clock_ready = false;
     lock_layout(lock);
     lock_status(lock);
@@ -393,7 +530,7 @@ void lock_pause(void)
 {
     lock_state_t *lock = lock_state();
     if (!lock) return;
-    lock_cancel_hold(lock);
+    lock_reset_thumb(lock);
     for (unsigned i = 0; i < LOCK_SUMMARY_COUNT; ++i) epd_app_image_release(lock->summary_icons[i]);
     lock->summary_ready = false;
 }
@@ -406,11 +543,9 @@ void lock_stop(void)
     lv_draw_wait_for_finish();
     lv_obj_delete(lock->clock);
     lv_obj_delete(lock->date);
-    lv_obj_remove_event_cb(lock->unlock, lock_unlock_event);
+    lv_obj_remove_event_cb(lock->unlock, lock_slider_event);
     ui_font_reader_destroy(lock->clock_font);
     ui_font_reader_destroy(lock->clock_fallback);
-    ui_font_reader_destroy(lock->date_font);
-    ui_font_reader_destroy(lock->date_fallback);
     lv_free(lock);
     current->feature = NULL;
 }
@@ -424,7 +559,7 @@ void lock_process(void)
         lock_layout(lock);
         lock_status(lock);
     }
-    if (lock_finish_hold(lock, false) || lock->pressed) return;
+    if (lock->dragging || lock->spring_anim) return;
     if (!lv_refreshing_done() || !epd_refresh_update_due()) return;
     if (lv_tick_elaps(lock->status_tick) >= 1000 || lock->locale_revision != epd_locale_revision())
         lock_status(lock);
@@ -442,13 +577,13 @@ void lock_create(lv_obj_t *screen)
         centered_label_i18n(screen, LV_EXT_STR_ID(platform_no_memory), MARGIN, 300, CONTENT_WIDTH, ui_font_body());
         return;
     }
-    lock->date = centered_label(screen, "", 49, 216, 587,
-                                lock->date_font ? lock->date_font : ui_font_title());
+    lock->date = centered_label(screen, "", 49, 216, 587, epd_app_font_role(EPD_FONT_HEADLINE));
     lv_obj_set_height(lock->date, 78);
     lock->clock = centered_label(screen, "", 24, 294, LOCK_CLOCK_WIDTH, ui_font_temperature());
     lv_label_set_long_mode(lock->clock, LV_LABEL_LONG_CLIP);
     lv_obj_set_style_text_letter_space(lock->clock, 0, 0);
     lv_obj_set_height(lock->clock, LOCK_CLOCK_HEIGHT);
+
     lock->battery = panel_create(screen, 0, 527, 91, 51);
     lv_obj_remove_flag(lock->battery, LV_OBJ_FLAG_CLICKABLE);
     lock->percent = centered_label(lock->battery, "", 3, 4, 78, ui_font_title());
@@ -457,31 +592,43 @@ void lock_create(lv_obj_t *screen)
     lock->flash = icon_create(screen, &ui_icon_flash, 0, 527);
     lv_obj_set_size(lock->flash, 50, 50);
     lv_image_set_inner_align(lock->flash, LV_IMAGE_ALIGN_CONTAIN);
-    lock->summaries = panel_create(screen, 24, 682, 637, 308);
+
+    lock->summaries = panel_create(screen, 24, 672, 637, 308);
     lv_obj_remove_flag(lock->summaries, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_style_bg_color(lock->summaries, lv_color_hex(0xffffff), 0);
-    lv_obj_set_style_border_color(lock->summaries, lv_color_hex(0x555555), 0);
-    lv_obj_set_style_border_width(lock->summaries, 6, 0);
-    lv_obj_set_style_radius(lock->summaries, 25, 0);
+    bloom_style_card(lock->summaries, BLOOM_RADIUS_CARD);
     for (unsigned i = 0; i < LOCK_SUMMARY_COUNT; ++i)
     {
-        lock->summary_icons[i] = icon_create(lock->summaries, &ui_icon_quick, 30, 0);
+        lock->summary_icons[i] = icon_create(lock->summaries, &ui_icon_quick, 28, 0);
         lv_image_set_inner_align(lock->summary_icons[i], LV_IMAGE_ALIGN_CONTAIN);
-        lock->summary_labels[i] = label_create(lock->summaries, "", 119, 0, 482, ui_font_title());
+        lock->summary_labels[i] = label_create(lock->summaries, "", 108, 0, 482, epd_app_font_role(EPD_FONT_SUBTITLE));
         lv_label_set_long_mode(lock->summary_labels[i], LV_LABEL_LONG_DOT);
-        lv_obj_set_height(lock->summary_labels[i], 50);
+        lv_obj_set_height(lock->summary_labels[i], 46);
     }
-    lock->unlock = panel_create(screen, 282, 1061, 120, 120);
-    lv_obj_set_style_border_width(lock->unlock, 0, 0);
-    lv_obj_set_style_bg_opa(lock->unlock, LV_OPA_TRANSP, 0);
+
+    /* Classic Original iPhone Horizontal 42 Hz Slide-to-Unlock */
+    lock->unlock = panel_create(screen, 82, 1080, 520, 88);
+    lv_obj_set_style_bg_color(lock->unlock, BLOOM_COLOR_PAPER, 0);
+    lv_obj_set_style_bg_opa(lock->unlock, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(lock->unlock, BLOOM_COLOR_INK, 0);
+    lv_obj_set_style_border_width(lock->unlock, 2, 0);
+    lv_obj_set_style_radius(lock->unlock, LV_RADIUS_CIRCLE, 0);
     lv_obj_add_flag(lock->unlock, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_remove_flag(lock->unlock, LV_OBJ_FLAG_PRESS_LOCK | LV_OBJ_FLAG_GESTURE_BUBBLE);
-    lv_obj_t *icon = icon_create(lock->unlock, &ui_icon_lock, 20, 20);
-    lv_obj_remove_flag(icon, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_size(icon, 80, 80);
-    lv_image_set_inner_align(icon, LV_IMAGE_ALIGN_CONTAIN);
-    lv_obj_add_event_cb(lock->unlock, lock_unlock_event, LV_EVENT_ALL, NULL);
-    /* Clock and charge updates do not advance the content refresh interval. */
+    lv_obj_remove_flag(lock->unlock, LV_OBJ_FLAG_GESTURE_BUBBLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(lock->unlock, lock_slider_event, LV_EVENT_ALL, NULL);
+
+    lock->slide_label = centered_label(lock->unlock, epd_get_str(shell_slide_unlock), 115, 28, 380,
+                                       epd_app_font_role(EPD_FONT_SMALL));
+    lv_obj_set_style_text_color(lock->slide_label, BLOOM_COLOR_INK_SUB, 0);
+    lv_obj_remove_flag(lock->slide_label, LV_OBJ_FLAG_CLICKABLE);
+
+    lock->thumb = panel_create(lock->unlock, 6, 6, 108, 72);
+    lv_obj_set_style_bg_color(lock->thumb, BLOOM_COLOR_INK, 0);
+    lv_obj_set_style_bg_opa(lock->thumb, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(lock->thumb, 0, 0);
+    lv_obj_set_style_radius(lock->thumb, LV_RADIUS_CIRCLE, 0);
+    lv_obj_remove_flag(lock->thumb, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(lock->thumb, thumb_arrow_draw, LV_EVENT_DRAW_MAIN, NULL);
+
     lv_area_t status_area = {0, 200, WIDTH - 1, 590};
     epd_refresh_status_area(screen, &status_area);
     lock_resume();

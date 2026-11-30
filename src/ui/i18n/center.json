@@ -5,6 +5,18 @@
     "platform_notification_center": {"zh_cn": "通知中心", "en_us": "Notifications"},
     "platform_no_media": {"zh_cn": "无媒体", "en_us": "No media"},
     "platform_no_notifications": {"zh_cn": "暂无通知", "en_us": "No notifications"},
-    "platform_control_failed": {"zh_cn": "操作未完成，请重试", "en_us": "Unable to complete. Please retry."}
+    "platform_control_failed": {"zh_cn": "操作未完成，请重试", "en_us": "Unable to complete. Please retry."},
+    "center_wifi": {"zh_cn": "Wi-Fi", "en_us": "Wi-Fi"},
+    "center_bluetooth": {"zh_cn": "蓝牙", "en_us": "Bluetooth"},
+    "center_frontlight_temp": {"zh_cn": "前光色温", "en_us": "Light tone"},
+    "center_full_refresh": {"zh_cn": "一键全刷", "en_us": "Full refresh"},
+    "center_portal": {"zh_cn": "无线传输", "en_us": "Portal"},
+    "center_touch_guard": {"zh_cn": "触控防误触", "en_us": "Touch guard"},
+    "center_clear_all": {"zh_cn": "全部清除", "en_us": "Clear all"},
+    "center_on": {"zh_cn": "已开启", "en_us": "On"},
+    "center_off": {"zh_cn": "已关闭", "en_us": "Off"},
+    "center_connected": {"zh_cn": "已连接", "en_us": "Connected"},
+    "center_refresh_action": {"zh_cn": "清理残影", "en_us": "Clear ghosting"},
+    "center_refresh_done": {"zh_cn": "已完成全屏刷新", "en_us": "Screen refreshed"}
   }
 }

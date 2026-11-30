@@ -41,7 +41,6 @@ static const ui_page_ops_t pages[UI_PAGE_COUNT] = {
     [UI_PAGE_RESET_SETTINGS] = {settings_reset_create, settings_resume, NULL, settings_stop, settings_action},
     [UI_PAGE_SETTING_OPTIONS] = {settings_options_create, settings_resume, NULL, settings_stop, settings_action},
     [UI_PAGE_FRONTLIGHT] = {frontlight_page_create, frontlight_page_process, frontlight_page_pause, frontlight_page_stop, NULL},
-    [UI_PAGE_FRONTLIGHT_MODE] = {frontlight_mode_create, settings_resume, NULL, settings_stop, settings_action},
     [UI_PAGE_SOUND] = {sound_page_create, sound_page_resume, sound_page_pause, sound_page_stop, sound_page_action},
     [UI_PAGE_SOUND_VOLUME] = {sound_page_create, sound_page_resume, sound_page_pause, sound_page_stop, NULL},
     [UI_PAGE_SOUND_TONE] = {sound_page_create, sound_page_resume, sound_page_pause, sound_page_stop, sound_page_action},

@@ -433,10 +433,11 @@ static void *cache_allocate_recovery(size_t bytes, bool pixels, epd_memory_recov
     if (used > *peak) *peak = used;
     return out;
 }
+static epd_memory_recovery_t create_recovery;
+
 static void *cache_allocate(size_t bytes, bool pixels)
 {
-    epd_memory_recovery_t recovery = {0};
-    return cache_allocate_recovery(bytes, pixels, &recovery);
+    return cache_allocate_recovery(bytes, pixels, &create_recovery);
 }
 static glyph_t *get_glyph_recovery(remote_font_t *f, uint32_t letter, epd_memory_recovery_t *recovery)
 {
@@ -506,15 +507,14 @@ static bool initialize(void)
     epd_shared_service_guard_t guard = {0};
     if (!epd_shared_service_enter(&guard)) return false;
     bool ready = false;
-    epd_memory_recovery_t recovery = {0};
-    if (!ui_font_memory_begin(&recovery, epd_app_allocation_peak(WORKER_STACK_BYTES))) goto done;
+    if (!ui_font_memory_begin(&create_recovery, epd_app_allocation_peak(WORKER_STACK_BYTES))) goto done;
     if (rt_mutex_init(&cache_lock, "rfcache", RT_IPC_FLAG_PRIO) != RT_EOK) goto done;
     if (rt_sem_init(&work_event, "rfwork", 0, RT_IPC_FLAG_FIFO) != RT_EOK) {
         rt_mutex_detach(&cache_lock); goto done;
     }
     rt_thread_t thread = epd_thread_create_psram("reader_font", worker_entry, NULL,
         WORKER_STACK_BYTES, WORKER_PRIORITY, RT_THREAD_TICK_DEFAULT);
-    ui_font_memory_result(&recovery, thread != NULL);
+    ui_font_memory_result(&create_recovery, thread != NULL);
     if (!thread) { rt_sem_detach(&work_event); rt_mutex_detach(&cache_lock); goto done; }
     if (rt_thread_startup(thread) != RT_EOK) {
         rt_base_t level = rt_hw_interrupt_disable();
@@ -532,9 +532,22 @@ done:
 bool ui_reader_font_remote_can_create(unsigned count)
 {
     if (count > FONT_LIMIT) return false;
-    if (!initialized) return true;
-    lock(); bool room_available = font_count <= FONT_LIMIT - count; unlock();
-    return room_available;
+    if (initialized) {
+        lock(); bool room_available = font_count <= FONT_LIMIT - count; unlock();
+        if (!room_available) return false;
+    }
+    size_t needed = (!initialized ? epd_app_allocation_peak(WORKER_STACK_BYTES) : 0u) +
+        (size_t)count * epd_app_allocation_peak(sizeof(remote_font_t)) +
+        epd_app_allocation_peak(sizeof(face_t));
+    if (ui_font_memory_begin(&create_recovery, needed)) {
+        memset(&create_recovery, 0, sizeof(create_recovery));
+        return true;
+    }
+    if (create_recovery.used && create_recovery.state == EPD_MEMORY_RECOVERY_PENDING)
+        return false;
+    /* Exhausted cooperative reclamation: let caller fail cleanly instead of stalling. */
+    memset(&create_recovery, 0, sizeof(create_recovery));
+    return true;
 }
 
 lv_font_t *ui_reader_font_remote_create(uint32_t id, unsigned size, unsigned weight, uint32_t *identity)
@@ -934,7 +947,7 @@ typedef struct {
     unsigned purpose;
     uint64_t source_calls, source_bytes;
     uint32_t drive_supply_ticks, drive_consume_ticks, drive_supply_calls, drive_consume_calls;
-    bool render, eager, final, opening, failed, retry;
+    bool render, eager, final, opening, failed, retry, evict_idle;
 } batch_t;
 
 static bool source_valid(remote_font_t *f)
@@ -1480,6 +1493,7 @@ static int consume_output(batch_t *batch, epd_compute_pipe_message_t *m, const u
         }
         else if (header.status == CRF_NO_MEMORY) {
             batch->retry = true;
+            batch->evict_idle = true;
             if (!batch->font->remote_memory_waiting) {
                 batch->font->remote_memory_waiting = true;
                 batch->font->remote_memory_since = rt_tick_get();
@@ -1634,6 +1648,17 @@ static void release_source(face_t *face)
     unlock();
 }
 
+static bool evict_idle_source(face_t *keep)
+{
+    lock();
+    face_t *victim = NULL;
+    for (face_t *s = sources; s; s = s->next)
+        if (s != keep && s->pipe && !s->owner && (!victim || s->last_use < victim->last_use))
+            victim = s;
+    unlock();
+    return victim && close_source(victim);
+}
+
 static bool open_face(batch_t *request)
 {
     remote_font_t *f = request->font; face_t *face = request->face;
@@ -1703,7 +1728,10 @@ static bool open_face(batch_t *request)
     else if (opened != EPD_COMPUTE_NO_MEMORY) memset(&f->memory_recovery, 0, sizeof(f->memory_recovery));
     unlock();
     if (transient_status(opened)) request->retry = true;
-    if (!pipe) return false;
+    if (!pipe) {
+        if (opened == EPD_COMPUTE_NO_MEMORY) (void)evict_idle_source(face);
+        return false;
+    }
     /* Failed open may still own a remote session and shared buffers. Publish
      * ownership before returning so normal close/retry retains the handle. */
     lock(); face->pipe = pipe; memset(&face->io, 0, sizeof(face->io));
@@ -1715,6 +1743,7 @@ static bool open_face(batch_t *request)
     if (opened != EPD_COMPUTE_OK) return false;
     batch_t batch = {0}; batch.font = f; batch.face = face; batch.opening = true;
     bool driven = drive(&batch);
+    if (batch.evict_idle) (void)evict_idle_source(face);
     request->source_calls += batch.source_calls; request->source_bytes += batch.source_bytes;
     if (batch.retry) request->retry = true;
     if (batch.failed) request->failed = true;
@@ -1747,7 +1776,9 @@ static bool run_batch(batch_t *batch)
     int status = epd_compute_pipe_command(batch->face->pipe, &message, &command, command.header.bytes);
     if (transient_status(status)) batch->retry = true;
     if (status != EPD_COMPUTE_OK) return false;
-    return drive(batch);
+    bool driven = drive(batch);
+    if (batch->evict_idle) (void)evict_idle_source(batch->face);
+    return driven;
 }
 
 static void retire(remote_font_t *f)

@@ -7,8 +7,13 @@
 #include "platform/epd_keyboard.h"
 #include "ui_settings_list.h"
 #include "ui_shell.h"
+#include "bloom_style.h"
+#include "platform/epd_app.h"
+#include "platform/epd_sound.h"
 #include "platform/app_card.h"
+#include "platform/app_catalog.h"
 #include "platform/app_installer.h"
+#include "wallpaper.h"
 #include "storage.h"
 #include "network.h"
 #include "bt_pan.h"
@@ -48,11 +53,25 @@
 #define DFU_MANUAL (-7302)
 #define DFU_CONFIRM_ZIP (-7303)
 #define DFU_CONFIRM_MANUAL (-7304)
+#define AI_HUB_OPEN (-7310)
+#define AI_HUB_OPTION ((ui_setting_id_t)(UI_SETTING_COUNT + 1))
+
+enum { HERO_ROW_COUNT = 8 };
+
+typedef struct
+{
+    lv_obj_t *row, *badge, *icon, *title, *value, *divider;
+    int target;
+} hero_row_t;
 
 typedef struct
 {
     lv_obj_t *body, *title;
     ui_settings_list_t *list;
+    /* Bloom Hero Settings Home widgets (UI_PAGE_SETTINGS only) */
+    lv_obj_t *hero_card, *hero_art, *hero_name, *hero_sub;
+    lv_obj_t *group_cards[3];
+    hero_row_t hero_rows[HERO_ROW_COUNT];
     ui_setting_id_t option;
     int32_t bottom;
     uint32_t poll_tick;
@@ -72,6 +91,8 @@ typedef struct
 static ui_setting_id_t option_to_open;
 static void device_name_layout(settings_page_t *view);
 static void device_name_edit(settings_page_t *view, bool open);
+static void hero_settings_layout(settings_page_t *view);
+static void hero_settings_update(settings_page_t *view);
 
 static bool is_settings_list(ui_page_id_t id)
 {
@@ -82,7 +103,6 @@ static bool is_settings_list(ui_page_id_t id)
     case UI_PAGE_ABOUT: case UI_PAGE_MORE_SETTINGS: case UI_PAGE_TIME_SETTINGS:
     case UI_PAGE_TIMEZONE_SETTINGS: case UI_PAGE_STATUS_INFO: case UI_PAGE_LOCK_OPTIONS:
     case UI_PAGE_NETWORK_STATUS: case UI_PAGE_SETTING_OPTIONS:
-    case UI_PAGE_FRONTLIGHT_MODE:
     case UI_PAGE_USB_SETTINGS: case UI_PAGE_RESET_SETTINGS:
         return true;
     default: return false;
@@ -97,6 +117,363 @@ static settings_page_t *settings_page(void)
 static bool firmware_update_page(const settings_page_t *view)
 {
     return view && current->id == UI_PAGE_SETTING_OPTIONS && view->option == UI_SETTING_COUNT;
+}
+
+static bool ai_hub_page(const settings_page_t *view)
+{
+    return view && current->id == UI_PAGE_SETTING_OPTIONS && view->option == AI_HUB_OPTION;
+}
+
+static void hero_clicked(lv_event_t *event)
+{
+    if (!current || !current->foreground || current->popup || storage_changing() || pending_page != NAV_IDLE) return;
+    pending_page = (int)(intptr_t)lv_event_get_user_data(event);
+}
+
+static void hero_chevron_draw(lv_event_t *event)
+{
+    lv_area_t area;
+    lv_obj_get_coords(lv_event_get_current_target_obj(event), &area);
+    int32_t right = area.x2 - epd_ui_px(24);
+    int32_t cy = (area.y1 + area.y2) / 2;
+    int32_t arm = epd_ui_px(9);
+    lv_draw_line_dsc_t line;
+    lv_draw_line_dsc_init(&line);
+    line.color = BLOOM_COLOR_INK_MUTED;
+    line.width = 2;
+    line.round_start = 1;
+    line.round_end = 1;
+    lv_layer_t *layer = lv_event_get_layer(event);
+    line.p1 = (lv_point_precise_t){right - arm, cy - arm};
+    line.p2 = (lv_point_precise_t){right, cy};
+    lv_draw_line(layer, &line);
+    line.p1 = line.p2;
+    line.p2 = (lv_point_precise_t){right - arm, cy + arm};
+    lv_draw_line(layer, &line);
+}
+
+/* Crisp 4.7" Bloom E-Ink device wireframe badge for the top Hero Card */
+static void hero_device_art_draw(lv_event_t *event)
+{
+    lv_area_t area;
+    lv_obj_get_coords(lv_event_get_current_target_obj(event), &area);
+    lv_layer_t *layer = lv_event_get_layer(event);
+
+    lv_draw_rect_dsc_t rect;
+    lv_draw_rect_dsc_init(&rect);
+    rect.bg_color = BLOOM_COLOR_PAPER;
+    rect.bg_opa = LV_OPA_COVER;
+    rect.border_color = BLOOM_COLOR_INK;
+    rect.border_width = 2;
+    rect.radius = epd_ui_px(10);
+    lv_draw_rect(layer, &rect, &area);
+
+    int32_t inset = epd_ui_px(6);
+    int32_t top_in = epd_ui_px(7);
+    int32_t bot_in = epd_ui_px(12);
+    lv_area_t scr = {area.x1 + inset, area.y1 + top_in, area.x2 - inset, area.y2 - bot_in};
+    rect.border_color = BLOOM_COLOR_BORDER_CRISP;
+    rect.border_width = 1;
+    rect.radius = epd_ui_px(4);
+    lv_draw_rect(layer, &rect, &scr);
+
+    /* Minimalist 3-line editorial page motif inside wireframe screen */
+    lv_draw_line_dsc_t line;
+    lv_draw_line_dsc_init(&line);
+    line.color = BLOOM_COLOR_INK;
+    line.width = 2;
+    line.round_start = 1;
+    line.round_end = 1;
+    int32_t lx1 = scr.x1 + epd_ui_px(6);
+    int32_t lx2 = scr.x2 - epd_ui_px(6);
+    int32_t ly = scr.y1 + epd_ui_px(12);
+    for (unsigned i = 0; i < 3; ++i)
+    {
+        line.color = i == 0 ? BLOOM_COLOR_INK : BLOOM_COLOR_BORDER_CRISP;
+        line.p1 = (lv_point_precise_t){lx1, ly + (int32_t)i * epd_ui_px(10)};
+        line.p2 = (lv_point_precise_t){i == 2 ? (lx1 + lx2) / 2 + epd_ui_px(4) : lx2,
+                                       ly + (int32_t)i * epd_ui_px(10)};
+        lv_draw_line(layer, &line);
+    }
+
+    /* Tiny bottom gesture pill on the wireframe bezel */
+    line.color = BLOOM_COLOR_INK;
+    line.width = 2;
+    int32_t cx = (area.x1 + area.x2) / 2;
+    int32_t gy = area.y2 - epd_ui_px(6);
+    line.p1 = (lv_point_precise_t){cx - epd_ui_px(9), gy};
+    line.p2 = (lv_point_precise_t){cx + epd_ui_px(9), gy};
+    lv_draw_line(layer, &line);
+}
+
+static void hero_settings_create(settings_page_t *view)
+{
+    /* Top "My Device" Hero Card -> UI_PAGE_ABOUT */
+    view->hero_card = panel_create(view->body, 0, 0, 1, 1);
+    bloom_style_card(view->hero_card, BLOOM_RADIUS_SHEET);
+    lv_obj_set_style_border_color(view->hero_card, BLOOM_COLOR_INK_MUTED, 0);
+    lv_obj_add_flag(view->hero_card, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_outline_color(view->hero_card, BLOOM_COLOR_INK, LV_STATE_FOCUS_KEY);
+    lv_obj_set_style_outline_width(view->hero_card, 3, LV_STATE_FOCUS_KEY);
+    lv_obj_set_style_outline_pad(view->hero_card, -4, LV_STATE_FOCUS_KEY);
+    lv_obj_add_event_cb(view->hero_card, hero_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)UI_PAGE_ABOUT);
+    lv_obj_add_event_cb(view->hero_card, hero_chevron_draw, LV_EVENT_DRAW_MAIN_END, NULL);
+    lv_group_add_obj(current->group, view->hero_card);
+    if (current->focus_count < FOCUS_CAPACITY) current->focus_items[current->focus_count++] = view->hero_card;
+
+    view->hero_art = panel_create(view->hero_card, 0, 0, 1, 1);
+    lv_obj_set_style_bg_opa(view->hero_art, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(view->hero_art, 0, 0);
+    lv_obj_remove_flag(view->hero_art, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(view->hero_art, hero_device_art_draw, LV_EVENT_DRAW_MAIN, NULL);
+
+    view->hero_name = label_create(view->hero_card, "", 0, 0, 1, epd_app_font_role(EPD_FONT_TITLE));
+    lv_label_set_long_mode(view->hero_name, LV_LABEL_LONG_DOT);
+    lv_obj_remove_flag(view->hero_name, LV_OBJ_FLAG_CLICKABLE);
+
+    view->hero_sub = label_create(view->hero_card, "", 0, 0, 1, epd_app_font_role(EPD_FONT_CAPTION));
+    lv_label_set_long_mode(view->hero_sub, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_color(view->hero_sub, BLOOM_COLOR_INK_SUB, 0);
+    lv_obj_remove_flag(view->hero_sub, LV_OBJ_FLAG_CLICKABLE);
+
+    /* Symmetrical 4-2-2 Rounded Card Groups */
+    static const unsigned group_counts[3] = {4, 2, 2};
+    static const int targets[HERO_ROW_COUNT] = {
+        UI_PAGE_NETWORK_SETTINGS, UI_PAGE_DISPLAY_SETTINGS, UI_PAGE_LOCK_OPTIONS, UI_PAGE_SOUND,
+        AI_HUB_OPEN, UI_PAGE_APP_MANAGEMENT,
+        UI_PAGE_MORE_SETTINGS, DFU_OPEN
+    };
+    const lv_image_dsc_t *icons[HERO_ROW_COUNT] = {
+        &ui_icon_wifi_entry, &ui_icon_settings_display, &ui_icon_settings_lock, &ui_icon_volume,
+        &ui_icon_microphone, &ui_icon_settings_apps,
+        &ui_icon_settings_more, &ui_icon_settings_update
+    };
+
+    unsigned idx = 0;
+    for (unsigned g = 0; g < 3; ++g)
+    {
+        lv_obj_t *card = panel_create(view->body, 0, 0, 1, 1);
+        bloom_style_card(card, BLOOM_RADIUS_CARD);
+        lv_obj_set_style_border_color(card, BLOOM_COLOR_INK_MUTED, 0);
+        lv_obj_set_style_clip_corner(card, true, 0);
+        lv_obj_remove_flag(card, LV_OBJ_FLAG_CLICKABLE);
+        view->group_cards[g] = card;
+
+        for (unsigned r = 0; r < group_counts[g]; ++r, ++idx)
+        {
+            hero_row_t *hr = &view->hero_rows[idx];
+            hr->target = targets[idx];
+            hr->row = panel_create(card, 0, 0, 1, 1);
+            lv_obj_set_style_bg_opa(hr->row, LV_OPA_TRANSP, 0);
+            lv_obj_set_style_border_width(hr->row, 0, 0);
+            lv_obj_set_style_radius(hr->row, 0, 0);
+            lv_obj_set_style_bg_color(hr->row, BLOOM_COLOR_SURFACE_MID, LV_STATE_PRESSED);
+            lv_obj_set_style_bg_opa(hr->row, LV_OPA_COVER, LV_STATE_PRESSED);
+            lv_obj_set_style_outline_color(hr->row, BLOOM_COLOR_INK, LV_STATE_FOCUS_KEY);
+            lv_obj_set_style_outline_width(hr->row, 2, LV_STATE_FOCUS_KEY);
+            lv_obj_set_style_outline_pad(hr->row, -3, LV_STATE_FOCUS_KEY);
+            lv_obj_add_flag(hr->row, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_add_event_cb(hr->row, hero_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)hr->target);
+            lv_obj_add_event_cb(hr->row, hero_chevron_draw, LV_EVENT_DRAW_MAIN_END, NULL);
+            lv_group_add_obj(current->group, hr->row);
+            if (current->focus_count < FOCUS_CAPACITY) current->focus_items[current->focus_count++] = hr->row;
+
+            hr->badge = panel_create(hr->row, 0, 0, 1, 1);
+            lv_obj_set_style_bg_color(hr->badge, BLOOM_COLOR_PAPER, 0);
+            lv_obj_set_style_bg_opa(hr->badge, LV_OPA_COVER, 0);
+            lv_obj_set_style_radius(hr->badge, LV_RADIUS_CIRCLE, 0);
+            lv_obj_set_style_border_width(hr->badge, 1, 0);
+            lv_obj_set_style_border_color(hr->badge, BLOOM_COLOR_DIVIDER, 0);
+            lv_obj_remove_flag(hr->badge, LV_OBJ_FLAG_CLICKABLE);
+
+            hr->icon = icon_create(hr->badge, icons[idx], 0, 0);
+            lv_obj_remove_flag(hr->icon, LV_OBJ_FLAG_CLICKABLE);
+            lv_image_set_inner_align(hr->icon, LV_IMAGE_ALIGN_CONTAIN);
+
+            hr->title = label_create(hr->row, "", 0, 0, 1, epd_app_font_role(EPD_FONT_BODY));
+            lv_label_set_long_mode(hr->title, LV_LABEL_LONG_DOT);
+            lv_obj_remove_flag(hr->title, LV_OBJ_FLAG_CLICKABLE);
+
+            hr->value = label_create(hr->row, "", 0, 0, 1, epd_app_font_role(EPD_FONT_CAPTION));
+            lv_label_set_long_mode(hr->value, LV_LABEL_LONG_DOT);
+            lv_obj_set_style_text_align(hr->value, LV_TEXT_ALIGN_RIGHT, 0);
+            lv_obj_set_style_text_color(hr->value, BLOOM_COLOR_INK_SUB, 0);
+            lv_obj_remove_flag(hr->value, LV_OBJ_FLAG_CLICKABLE);
+
+            if (r + 1 < group_counts[g])
+            {
+                hr->divider = panel_create(hr->row, 0, 0, 1, 1);
+                lv_obj_set_style_bg_color(hr->divider, BLOOM_COLOR_DIVIDER, 0);
+                lv_obj_set_style_bg_opa(hr->divider, LV_OPA_COVER, 0);
+                lv_obj_set_style_border_width(hr->divider, 0, 0);
+                lv_obj_set_style_radius(hr->divider, 0, 0);
+                lv_obj_remove_flag(hr->divider, LV_OBJ_FLAG_CLICKABLE);
+            }
+        }
+    }
+}
+
+static void hero_settings_layout(settings_page_t *view)
+{
+    if (!view || !view->hero_card) return;
+    int32_t width = lv_obj_get_width(view->body);
+    int32_t avail_h = lv_obj_get_height(view->body);
+    int32_t margin = epd_ui_px(24);
+    int32_t card_w = LV_MAX(1, width - 2 * margin);
+    int32_t group_gap = epd_ui_px(16);
+
+    const lv_font_t *name_f = epd_app_font_role(EPD_FONT_TITLE);
+    const lv_font_t *body_f = epd_app_font_role(EPD_FONT_BODY);
+    const lv_font_t *cap_f = epd_app_font_role(EPD_FONT_CAPTION);
+
+    /* Adapt row height smoothly so Hero + 8 rows fit single-screen without clipping */
+    int32_t hero_h = LV_MAX(epd_ui_px(124), name_f->line_height + cap_f->line_height + epd_ui_px(48));
+    int32_t max_row_h = (avail_h - hero_h - 3 * group_gap - epd_ui_px(12)) / HERO_ROW_COUNT;
+    int32_t row_h = LV_CLAMP(epd_ui_px(66), LV_MIN(epd_ui_px(86), max_row_h), epd_ui_px(96));
+    if (hero_h + 8 * row_h + 3 * group_gap > avail_h)
+        lv_obj_add_flag(view->body, LV_OBJ_FLAG_SCROLLABLE);
+    else
+        lv_obj_remove_flag(view->body, LV_OBJ_FLAG_SCROLLABLE);
+
+    /* Top Hero Card */
+    lv_obj_set_pos(view->hero_card, margin, 0);
+    lv_obj_set_size(view->hero_card, card_w, hero_h);
+    lv_obj_set_style_radius(view->hero_card, epd_ui_px(BLOOM_RADIUS_SHEET), 0);
+
+    int32_t art_h = LV_MIN(epd_ui_px(84), hero_h - epd_ui_px(32));
+    int32_t art_w = art_h * 60 / 100;
+    lv_obj_set_pos(view->hero_art, epd_ui_px(26), (hero_h - art_h) / 2);
+    lv_obj_set_size(view->hero_art, art_w, art_h);
+
+    int32_t tx = epd_ui_px(26) + art_w + epd_ui_px(22);
+    int32_t tw = LV_MAX(1, card_w - tx - epd_ui_px(48));
+    int32_t th = name_f->line_height + epd_ui_px(8) + cap_f->line_height;
+    int32_t ty = LV_MAX(epd_ui_px(12), (hero_h - th) / 2);
+    lv_obj_set_style_text_font(view->hero_name, name_f, 0);
+    lv_obj_set_pos(view->hero_name, tx, ty);
+    lv_obj_set_size(view->hero_name, tw, name_f->line_height);
+    lv_obj_set_style_text_font(view->hero_sub, cap_f, 0);
+    lv_obj_set_pos(view->hero_sub, tx, ty + name_f->line_height + epd_ui_px(8));
+    lv_obj_set_size(view->hero_sub, tw, cap_f->line_height);
+
+    /* 4-2-2 Card Groups */
+    static const unsigned group_counts[3] = {4, 2, 2};
+    int32_t y = hero_h + group_gap;
+    int32_t badge_s = LV_MIN(epd_ui_px(48), row_h - epd_ui_px(20));
+    int32_t icon_s = badge_s * 66 / 100;
+    int32_t rx = epd_ui_px(20) + badge_s + epd_ui_px(16);
+    int32_t val_w = epd_ui_px(176);
+    int32_t title_w = LV_MAX(1, card_w - rx - val_w - epd_ui_px(52));
+
+    unsigned idx = 0;
+    for (unsigned g = 0; g < 3; ++g)
+    {
+        int32_t gh = (int32_t)group_counts[g] * row_h;
+        lv_obj_set_pos(view->group_cards[g], margin, y);
+        lv_obj_set_size(view->group_cards[g], card_w, gh);
+        lv_obj_set_style_radius(view->group_cards[g], epd_ui_px(BLOOM_RADIUS_CARD), 0);
+
+        for (unsigned r = 0; r < group_counts[g]; ++r, ++idx)
+        {
+            hero_row_t *hr = &view->hero_rows[idx];
+            lv_obj_set_pos(hr->row, 0, (int32_t)r * row_h);
+            lv_obj_set_size(hr->row, card_w, row_h);
+
+            lv_obj_set_pos(hr->badge, epd_ui_px(20), (row_h - badge_s) / 2);
+            lv_obj_set_size(hr->badge, badge_s, badge_s);
+            lv_obj_set_size(hr->icon, icon_s, icon_s);
+            lv_obj_center(hr->icon);
+
+            lv_obj_set_style_text_font(hr->title, body_f, 0);
+            lv_obj_set_pos(hr->title, rx, (row_h - body_f->line_height) / 2);
+            lv_obj_set_size(hr->title, title_w, body_f->line_height);
+
+            lv_obj_set_style_text_font(hr->value, cap_f, 0);
+            lv_obj_set_pos(hr->value, card_w - val_w - epd_ui_px(44), (row_h - cap_f->line_height) / 2);
+            lv_obj_set_size(hr->value, val_w, cap_f->line_height);
+
+            if (hr->divider)
+            {
+                lv_obj_set_pos(hr->divider, rx, row_h - 1);
+                lv_obj_set_size(hr->divider, card_w - rx - epd_ui_px(20), 1);
+            }
+        }
+        y += gh + group_gap;
+    }
+}
+
+static const char *frontlight_mode_name(frontlight_mode_t mode);
+
+static void hero_settings_update(settings_page_t *view)
+{
+    if (!view || !view->hero_card) return;
+    char dev_name[DEVICE_IDENTITY_NAME_CAPACITY] = "Bloom E-Ink";
+    device_identity_get_name(dev_name, sizeof(dev_name));
+    if (!dev_name[0]) strcpy(dev_name, "Bloom E-Ink");
+    text_update(view->hero_name, dev_name);
+
+    storage_info_t sinfo = {0};
+    char free_str[32] = "";
+    char sub[96];
+    if (storage_info(STORAGE_FLASH, &sinfo) && sinfo.mounted && sinfo.total >= sinfo.used)
+    {
+        storage_format_size(sinfo.total - sinfo.used, free_str, sizeof(free_str));
+        EPD_FMT_settings_my_device_sub_mem(sub, sizeof(sub), status.battery_percent, free_str);
+    }
+    else
+    {
+        EPD_FMT_settings_my_device_sub(sub, sizeof(sub), status.battery_percent);
+    }
+    text_update(view->hero_sub, sub);
+
+    /* Live right-side status summaries for all 8 symmetrical rows */
+    network_snapshot_t net;
+    network_snapshot(&net);
+    const char *net_val = !net.ready ? epd_get_str(settings_no_network) :
+                          net.source == NETWORK_WIFI ? "WLAN" : "BT PAN";
+
+    frontlight_snapshot_t fl;
+    frontlight_get(&fl);
+    char fl_val[40];
+    if (!fl.output_valid) strcpy(fl_val, "--");
+    else if (fl.output_percent == 0) snprintf(fl_val, sizeof(fl_val), "%s", epd_get_str(settings_frontlight_off));
+    else snprintf(fl_val, sizeof(fl_val), "%u%% · %s", (unsigned)fl.output_percent, frontlight_mode_name(fl.mode));
+
+    char lock_val[48];
+    snprintf(lock_val, sizeof(lock_val), "%s", ui_settings_value(UI_SETTING_TIMEOUT));
+
+    epd_sound_snapshot_t snd = {0};
+    epd_sound_read(&snd);
+    char snd_val[24];
+    if (!snd.initialized || !snd.available) strcpy(snd_val, "--");
+    else if (snd.muted) snprintf(snd_val, sizeof(snd_val), "%s", epd_get_str(settings_sound_mute));
+    else snprintf(snd_val, sizeof(snd_val), "%u%%", (unsigned)snd.volume[EPD_SOUND_MASTER]);
+
+    system_info_t info;
+    system_info_identity(&info);
+
+    const char *lang_val = strcmp(epd_locale_get(), "en_us") == 0 ? "English" : "简体中文";
+
+    const char *titles[HERO_ROW_COUNT] = {
+        epd_get_str(settings_wireless),
+        epd_get_str(settings_display_light),
+        epd_get_str(settings_home_lock),
+        epd_get_str(settings_sound_alerts),
+        epd_get_str(settings_ai_speech),
+        epd_get_str(settings_apps_storage),
+        epd_get_str(settings_general_time),
+        epd_get_str(settings_update)
+    };
+    const char *vals[HERO_ROW_COUNT] = {
+        net_val, fl_val, lock_val, snd_val,
+        "", free_str,
+        lang_val, info.ui_version
+    };
+    for (unsigned i = 0; i < HERO_ROW_COUNT; ++i)
+    {
+        text_update(view->hero_rows[i].title, titles[i]);
+        text_update(view->hero_rows[i].value, vals[i]);
+    }
 }
 
 static void list_selected(int key, void *context)
@@ -147,6 +524,11 @@ static void settings_layout(settings_page_t *view)
     lv_obj_set_pos(view->body, 0, top);
     lv_obj_set_size(view->body, width, LV_MAX(1, bottom - top));
     view->bottom = bottom;
+    if (view->hero_card)
+    {
+        lv_obj_update_layout(view->body);
+        hero_settings_layout(view);
+    }
     if (view->name_editor) {
         lv_obj_update_layout(view->body);
         device_name_layout(view);
@@ -264,16 +646,25 @@ static void settings_list_create(lv_obj_t *screen)
     }
     view->option = option_to_open;
     bool firmware_update = firmware_update_page(view);
+    bool ai_hub = ai_hub_page(view);
     view->initial_position_pending = current->id == UI_PAGE_TIMEZONE_SETTINGS ||
-                                     (current->id == UI_PAGE_SETTING_OPTIONS && !firmware_update);
-    view->title = current->id == UI_PAGE_SETTING_OPTIONS && !firmware_update ?
+                                     (current->id == UI_PAGE_SETTING_OPTIONS && !firmware_update && !ai_hub);
+    view->title = current->id == UI_PAGE_SETTING_OPTIONS && !firmware_update && !ai_hub ?
         label_create(screen, ui_settings_label(view->option), SETTINGS_TITLE_X, SETTINGS_TITLE_Y,
                      WIDTH - MARGIN - SETTINGS_TITLE_X, ui_font_settings_title()) :
         page_title_create(screen, firmware_update ? LV_EXT_STR_ID(settings_update) :
+                          ai_hub ? LV_EXT_STR_ID(settings_ai_speech) :
                           current->id == UI_PAGE_RESET_SETTINGS ? LV_EXT_STR_ID(settings_reset) :
                           page_title_id(current->id), ui_font_settings_title());
     view->body = lv_obj_create(screen);
     epd_obj_init(view->body);
+    if (current->id == UI_PAGE_SETTINGS)
+    {
+        hero_settings_create(view);
+        settings_layout(view);
+        hero_settings_update(view);
+        return;
+    }
     if (current->id == UI_PAGE_ABOUT)
     {
         char name[DEVICE_IDENTITY_NAME_CAPACITY] = "";
@@ -698,7 +1089,16 @@ void settings_resume(void)
 {
     if (current && settings_wireless_handles(current->id)) { settings_wireless_resume(); return; }
     settings_page_t *view = settings_page();
-    if (!view || !view->list) return;
+    if (!view) return;
+    if (current->id == UI_PAGE_SETTINGS && view->hero_card)
+    {
+        if (current->popup) { current->locale_retry = true; return; }
+        settings_layout(view);
+        hero_settings_update(view);
+        view->poll_tick = lv_tick_get();
+        return;
+    }
+    if (!view->list) return;
     if (current->popup) { current->locale_retry = true; return; }
     bool scale_changed = current->scale_revision != epd_ui_scale_revision();
     if (view->name_editor || scale_changed || view->bottom != ui_shell_content_bottom() ||
@@ -711,66 +1111,26 @@ void settings_resume(void)
         current->locale_retry = true;
     switch (current->id)
     {
-    case UI_PAGE_SETTINGS:
-    {
-        ui_settings_list_row_t rows[] = {
-            LINK(UI_PAGE_NETWORK_SETTINGS, epd_get_str(settings_wireless), &ui_icon_wifi_entry),
-            LINK(UI_PAGE_DISPLAY_SETTINGS, epd_get_str(settings_display), &ui_icon_settings_display),
-            LINK(UI_PAGE_LOCK_OPTIONS, epd_get_str(settings_lock_wallpaper), &ui_icon_settings_lock),
-            LINK(UI_PAGE_SOUND, epd_get_str(settings_sound), &ui_icon_volume),
-            LINK(UI_PAGE_APP_MANAGEMENT, epd_get_str(settings_apps), &ui_icon_settings_apps),
-            LINK(UI_PAGE_MORE_SETTINGS, epd_get_str(settings_more), &ui_icon_settings_more),
-            LINK(DFU_OPEN, epd_get_str(settings_update), &ui_icon_settings_update),
-            DISABLED(-3, epd_get_str(settings_manual), &ui_icon_settings_manual),
-            LINK(UI_PAGE_ABOUT, epd_get_str(settings_about), &ui_icon_settings_about)
-        };
-        for (unsigned i = 0; i < sizeof(rows)/sizeof(rows[0]); ++i)
-        {
-            bool last = i + 1 == sizeof(rows)/sizeof(rows[0]);
-            rows[i].min_height = epd_ui_touch(last ? 60 : 110);
-            rows[i].icon_size = epd_ui_px(60);
-            rows[i].no_chevron = true;
-            rows[i].bottom_gap = epd_ui_px(last ? 0 : 50);
-        }
-        SHOW(rows); break;
-    }
     case UI_PAGE_DISPLAY_SETTINGS:
     {
-        char refresh[64], brightness[16], navigation[64];
+        char refresh[64], brightness[48], navigation[64];
         reading_font_info_t font;
         bool found = reading_font_get(reading_font_selected(), &font);
         frontlight_snapshot_t light;
         frontlight_get(&light);
-        if (light.output_valid) snprintf(brightness, sizeof(brightness), "%u%%", (unsigned)light.output_percent);
-        else strcpy(brightness, "--");
+        if (!light.output_valid) strcpy(brightness, "--");
+        else if (light.output_percent == 0) snprintf(brightness, sizeof(brightness), "%s", epd_get_str(settings_frontlight_off));
+        else snprintf(brightness, sizeof(brightness), "%u%% · %s", (unsigned)light.output_percent, frontlight_mode_name(light.mode));
         ui_settings_list_row_t rows[] = {
-            {.key=UI_PAGE_READING_FONTS, .kind=UI_SETTINGS_ROW_LINK,
-             .title=epd_get_str(reading_fonts_title), .value=found && font.available ? font.name : "MiSans", .enabled=true},
             {.key=UI_PAGE_FRONTLIGHT, .kind=UI_SETTINGS_ROW_LINK,
              .title=epd_get_str(settings_frontlight), .value=brightness, .enabled=light.available},
-            {.key=UI_PAGE_FRONTLIGHT_MODE, .kind=UI_SETTINGS_ROW_LINK,
-             .title=epd_get_str(settings_frontlight_mode), .value=frontlight_mode_name(light.mode),
-             .enabled=light.available && light.mode_available && light.preference_valid},
+            {.key=UI_PAGE_READING_FONTS, .kind=UI_SETTINGS_ROW_LINK,
+             .title=epd_get_str(reading_fonts_title), .value=found && font.available ? font.name : "MiSans", .enabled=true},
             {.key=UI_PAGE_UI_SCALE, .kind=UI_SETTINGS_ROW_LINK,
              .title=ui_settings_label(UI_SETTING_UI_SCALE), .value=ui_settings_value(UI_SETTING_UI_SCALE), .enabled=true},
             setting_item(UI_SETTING_FULL_REFRESH, refresh, sizeof(refresh)),
             setting_item(UI_SETTING_NAVIGATION, navigation, sizeof(navigation))
         };
-        SHOW(rows); break;
-    }
-    case UI_PAGE_FRONTLIGHT_MODE:
-    {
-        frontlight_snapshot_t light;
-        frontlight_get(&light);
-        const frontlight_mode_t modes[] = {FRONTLIGHT_COOL, FRONTLIGHT_WARM, FRONTLIGHT_MIXED};
-        ui_settings_list_row_t rows[3];
-        for (unsigned i = 0; i < 3; ++i)
-        {
-            rows[i] = (ui_settings_list_row_t)CHOICE_ROW(OPTION_BASE + modes[i],
-                frontlight_mode_name(modes[i]), light.mode == modes[i]);
-            rows[i].enabled = light.available && light.mode_available && light.preference_valid &&
-                              !light.locked && !light.suspended;
-        }
         SHOW(rows); break;
     }
     case UI_PAGE_TEXT_SETTINGS:
@@ -835,7 +1195,9 @@ void settings_resume(void)
             LINK(UI_PAGE_APP_INSTALL, epd_get_str(platform_title_install), NULL),
             LINK(UI_PAGE_APP_UNINSTALL, epd_get_str(platform_title_uninstall), NULL),
             LINK(UI_PAGE_APP_SETTINGS, epd_get_str(platform_title_app_settings), NULL),
-            LINK(LOAD_CARD_APPS, epd_get_str(platform_load_card_apps), NULL)
+            LINK(LOAD_CARD_APPS, epd_get_str(platform_load_card_apps), NULL),
+            LINK(UI_PAGE_STORAGE, epd_get_str(platform_title_storage), NULL),
+            LINK(UI_PAGE_MEMORY, epd_get_str(platform_title_memory), NULL)
         };
         SHOW(rows); break;
     }
@@ -854,10 +1216,27 @@ void settings_resume(void)
     }
     case UI_PAGE_LOCK_OPTIONS:
     {
-        char timeout[64], sleep[64];
+        char timeout[64], sleep[64], cover_id[32] = "";
+        const char *cover_label = epd_get_str(wallpaper_cover_system);
+        wallpaper_get_cover_source(cover_id, sizeof(cover_id));
+        if (cover_id[0])
+        {
+            app_catalog_refresh();
+            cover_label = cover_id;
+            for (unsigned i = 0; i < app_catalog_count(); ++i)
+            {
+                const epd_app_entry_t *e = app_catalog_get(i);
+                if (e && !strcmp(e->id, cover_id))
+                {
+                    if (e->name[0]) cover_label = e->name;
+                    break;
+                }
+            }
+        }
         ui_settings_list_row_t rows[] = {
             LINK(UI_PAGE_LOCK_SETTINGS, epd_get_str(shell_lockscreen), NULL),
-            LINK(UI_PAGE_WALLPAPER, epd_get_str(wallpaper_title), NULL),
+            {.key=UI_PAGE_WALLPAPER, .kind=UI_SETTINGS_ROW_LINK,
+             .title=epd_get_str(wallpaper_title), .value=cover_label, .enabled=true},
             setting_item(UI_SETTING_TIMEOUT, timeout, sizeof(timeout)),
             setting_item(UI_SETTING_SYSTEM_SLEEP, sleep, sizeof(sleep))
         };
@@ -889,6 +1268,14 @@ void settings_resume(void)
             };
             SHOW(rows);
         }
+        else if (ai_hub_page(view))
+        {
+            ui_settings_list_row_t rows[] = {
+                LINK(UI_PAGE_AI_SETTINGS, epd_get_str(ai_title), NULL),
+                LINK(UI_PAGE_SPEECH_SETTINGS, epd_get_str(speech_title), NULL)
+            };
+            SHOW(rows);
+        }
         else option_rows(view);
         break;
     case UI_PAGE_ABOUT: case UI_PAGE_STATUS_INFO: information_rows(view); break;
@@ -905,9 +1292,9 @@ bool settings_action(int *request)
     settings_page_t *view = settings_page();
     if (firmware_update_page(view)) return firmware_update_action(view, target);
     if (current->popup) return false;
-    if (current->id == UI_PAGE_SETTINGS && target == DFU_OPEN)
+    if (current->id == UI_PAGE_SETTINGS && (target == DFU_OPEN || target == AI_HUB_OPEN))
     {
-        option_to_open = UI_SETTING_COUNT;
+        option_to_open = target == DFU_OPEN ? UI_SETTING_COUNT : AI_HUB_OPTION;
         *request = UI_PAGE_SETTING_OPTIONS;
         return false;
     }
@@ -970,9 +1357,8 @@ bool settings_action(int *request)
     }
     else if (page == UI_PAGE_TIMEZONE_SETTINGS && target >= TIMEZONE_BASE && target <= TIMEZONE_BASE + 1560)
         ok = system_time_request_timezone(target - TIMEZONE_BASE - 720);
-    else if (page == UI_PAGE_FRONTLIGHT_MODE && target >= OPTION_BASE && target < OPTION_BASE + FRONTLIGHT_MODE_COUNT)
-        ok = frontlight_set_mode((frontlight_mode_t)(target - OPTION_BASE));
-    else if (page == UI_PAGE_SETTING_OPTIONS && view && target >= OPTION_BASE &&
+    else if (page == UI_PAGE_SETTING_OPTIONS && view && !ai_hub_page(view) &&
+             ui_settings_item(view->option) && target >= OPTION_BASE &&
              target < OPTION_BASE + (int)ui_settings_item(view->option)->option_count)
     {
         ok = ui_settings_set(view->option, target - OPTION_BASE);
@@ -1009,7 +1395,18 @@ void settings_process(void)
     sound_page_process();
     scale_page_process();
     settings_page_t *view = settings_page();
-    if (!view || !view->list || current->popup) return;
+    if (!view || current->popup) return;
+    if (view->hero_card)
+    {
+        if (view->bottom != ui_shell_content_bottom()) settings_layout(view);
+        if (lv_tick_elaps(view->poll_tick) >= 1500 && lv_refreshing_done())
+        {
+            hero_settings_update(view);
+            view->poll_tick = lv_tick_get();
+        }
+        return;
+    }
+    if (!view->list) return;
     if (view->bottom != ui_shell_content_bottom()) settings_layout(view);
     if (firmware_update_page(view))
     {
@@ -1059,6 +1456,12 @@ void settings_restore_focus(void)
         for (unsigned i = 1; i <= 2; ++i)
             lv_group_add_obj(current->group, lv_obj_get_child(view->name_editor, i));
     }
+    else if (view->hero_card)
+    {
+        lv_group_add_obj(current->group, view->hero_card);
+        for (unsigned i = 0; i < HERO_ROW_COUNT; ++i)
+            if (view->hero_rows[i].row) lv_group_add_obj(current->group, view->hero_rows[i].row);
+    }
     else
     {
         if (view->rename) lv_group_add_obj(current->group, view->rename);
@@ -1075,7 +1478,6 @@ BUILTIN_APP_EXPORT(LV_EXT_STR_ID(platform_app_settings), &ui_icon_settings_app, 
 
 void settings_create(lv_obj_t *screen) { settings_list_create(screen); }
 void display_settings_create(lv_obj_t *screen) { settings_list_create(screen); }
-void frontlight_mode_create(lv_obj_t *screen) { settings_list_create(screen); }
 void network_settings_create(lv_obj_t *screen) { settings_list_create(screen); }
 void wifi_settings_create(lv_obj_t *screen) { settings_wireless_create(screen); }
 void app_management_create(lv_obj_t *screen) { settings_list_create(screen); }

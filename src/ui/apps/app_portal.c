@@ -1,5 +1,6 @@
 #include "ui_internal.h"
 #include "ui_shell.h"
+#include "platform/epd_app.h"
 #include "ui_portal_accounts.h"
 #include "ui_portal_qr.h"
 #include "portal.h"
@@ -114,13 +115,16 @@ static void render(bool layout)
     y = place_label(view->values[0], mode, ui_font_body(), width, y) + gap;
     object_visible(view->status, status[0] != 0);
     if (status[0]) y = place_label(view->status, status, ui_font_body(), width, y) + gap;
-    int32_t qr_size = LV_MAX(1, LV_MIN(width - epd_ui_px(48), epd_ui_px(260)));
+    int32_t qr_size = LV_MAX(1, LV_MIN(width - epd_ui_px(48), epd_ui_px(210)));
     bool qr_changed = qr_size != view->qr_size;
     if (qr_changed) { lv_qrcode_set_size(view->qr, qr_size); view->qr_size = qr_size; }
     bool qr_ok = on && payload[0];
     if (qr_ok && (qr_changed || strcmp(view->qr_value, payload))) {
         qr_ok = lv_qrcode_update(view->qr, payload, (uint32_t)strlen(payload)) == LV_RESULT_OK;
-        if (qr_ok) snprintf(view->qr_value, sizeof(view->qr_value), "%s", payload);
+        if (qr_ok) {
+            epd_app_clean_draw_buffer(lv_canvas_get_draw_buf(view->qr));
+            snprintf(view->qr_value, sizeof(view->qr_value), "%s", payload);
+        }
     }
     if (!qr_ok) memset(view->qr_value, 0, sizeof(view->qr_value));
     object_visible(view->qr, qr_ok);
