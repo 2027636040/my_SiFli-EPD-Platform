@@ -1,10 +1,14 @@
 {
   "abi": 2,
   "id": "music",
-  "version": 22,
+  "version": 23,
   "data_version": 1,
   "name": "音乐",
   "default_locale": "zh_cn",
   "localized_names": {"zh_cn": "音乐", "en_us": "Music"},
+  "sleep_cover": true,
+  "widgets": [
+    {"id": "player", "title": "音乐播放", "template": "media", "sizes": ["4x1", "4x2"]}
+  ],
   "file_extensions": ["mp3", "wav", "flac", "m3u8"]
 }

@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 typedef struct {
-    uint16_t *pixels; /* Owned, tightly packed RGB565; stride is width * 2. */
+    uint8_t *pixels; /* Owned, tightly packed L8 grayscale; stride is width. */
     unsigned width, height;
 } music_cover_image_t;
 

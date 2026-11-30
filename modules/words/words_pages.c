@@ -16,6 +16,7 @@ typedef struct
 {
     page_kind_t kind;
     lv_obj_t *screen, *back, *status, *title, *scope_label, *heading, *phonetic, *body, *info;
+    lv_obj_t *card_box, *cover_btn, *hero_eyebrow, *hero_due;
     lv_obj_t *buttons[WORDS_MATCH_MAX], *previous, *next;
     lv_timer_t *timer;
     words_result_t *result;
@@ -28,11 +29,92 @@ typedef struct
 
 static void message(gui_app_msg_type_t message, void *parameter);
 static void click(lv_event_t *event);
+static bool render_study(page_t *page);
+static void request(page_t *page, const words_job_t *job);
+
+static void study_card_clicked(lv_event_t *event)
+{
+    page_t *page = lv_event_get_user_data(event);
+    if (!page || page->kind != PAGE_STUDY || !page->started || page->request) return;
+    words_result_t *r = page->result;
+    if (!r || !r->slot || !r->fields[WORDS_WORD]) return;
+    if (!page->answer)
+    {
+        page->answer = true;
+        render_study(page);
+    }
+}
+
+static void study_key(epd_app_key_t key, epd_app_key_event_t event, void *data)
+{
+    page_t *page = data;
+    if (event != EPD_APP_KEY_CLICKED || !page || page->kind != PAGE_STUDY || !page->started || page->request) return;
+    words_result_t *r = page->result;
+    if (!r || !r->slot || !r->fields[WORDS_WORD]) return;
+    if (!page->answer)
+    {
+        page->answer = true;
+        render_study(page);
+        return;
+    }
+    /* One-handed blind rating: KEY2 = Again (1), KEY3 = Good (3) */
+    words_job_t job = {.kind = WORDS_RATE, .slot = r->slot, .token = r->token,
+                       .value = (key == EPD_APP_KEY2) ? 1 : 3};
+    request(page, &job);
+}
+
+static void study_cover_clicked(lv_event_t *event)
+{
+    page_t *page = lv_event_get_user_data(event);
+    if (!page || !page->result || !page->result->fields[WORDS_WORD]) return;
+    words_result_t *r = page->result;
+    bool en = !strcmp(epd_locale_get(), "en_us");
+    char body[256] = {0};
+    const char *ph = lv_label_get_text(page->phonetic);
+    const char *tr = r->fields[WORDS_TRANSLATION] ? r->fields[WORDS_TRANSLATION] : "";
+    if (ph && *ph && *tr) snprintf(body, sizeof(body), "%s\n\n%s", ph, tr);
+    else snprintf(body, sizeof(body), "%s", *tr ? tr : (ph ? ph : ""));
+    if (epd_app_publish_cover_poster("words", en ? "DAILY WORD" : "每日一词",
+                                     r->fields[WORDS_WORD], body,
+                                     en ? "Bloom Vocabulary Flashcard" : "单词休眠字卡"))
+        epd_app_toast(en ? "Word set as sleep cover" : "已设为单词休眠封面", 2000);
+    else
+        epd_app_toast(en ? "Cover update failed" : "休眠封面设置失败", 2000);
+}
 static void show(lv_obj_t *object, bool visible)
 {
     if (visible) lv_obj_remove_flag(object, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(object, LV_OBJ_FLAG_HIDDEN);
 }
+static void words_format_interval(int32_t sec, bool en, char *out, size_t cap)
+{
+    if (sec <= 0) { snprintf(out, cap, en ? "<1m" : "<1分"); return; }
+    if (sec < 3600)
+    {
+        int mins = (sec + 59) / 60;
+        if (mins < 1) mins = 1;
+        snprintf(out, cap, en ? "%dm" : "%d分", mins);
+    }
+    else if (sec < 86400)
+    {
+        int hrs = (sec + 1800) / 3600;
+        if (hrs < 1) hrs = 1;
+        snprintf(out, cap, en ? "%dh" : "%d时", hrs);
+    }
+    else if (sec < 86400 * 30)
+    {
+        int days = (sec + 43200) / 86400;
+        if (days < 1) days = 1;
+        snprintf(out, cap, en ? "%dd" : "%d天", days);
+    }
+    else
+    {
+        int months = (sec + 86400 * 15) / (86400 * 30);
+        if (months < 1) months = 1;
+        snprintf(out, cap, en ? "%dmo" : "%d月", months);
+    }
+}
+
 static bool button_text(lv_obj_t *button, const char *text) { return epd_app_text(lv_obj_get_child(button, 0), text); }
 
 static void layout(page_t *page)
@@ -49,16 +131,52 @@ static void layout(page_t *page)
     y += small * 2 + gap;
     if (page->kind == PAGE_HOME)
     {
-        int reserved = words_line(EPD_FONT_TITLE) * 2 + line * 5 + gap * 2;
-        int height = LV_MIN(epd_ui_touch(88), (bottom - y - reserved - gap * 4) / 5);
+        int pad = epd_ui_px(22);
+        int cap = words_line(EPD_FONT_CAPTION);
+        int hero_num_h = epd_ui_px(88);
+        int hero_h = pad + cap + epd_ui_px(6) + hero_num_h + epd_ui_px(6) + words_line(EPD_FONT_TITLE) + epd_ui_px(6) + line * 2 + pad;
+        int height = LV_MIN(epd_ui_touch(84), (bottom - y - hero_h - gap * 6) / 5);
         height = LV_MAX(56, height);
         int buttons_y = bottom - 5 * (height + gap) + gap;
-        words_label_box(page->heading, x, y, width, words_line(EPD_FONT_TITLE) * 2, EPD_FONT_TITLE);
+        int card_h = LV_MAX(epd_ui_px(220), buttons_y - gap - y);
+        if (page->card_box)
+        {
+            lv_obj_set_pos(page->card_box, x, y);
+            lv_obj_set_size(page->card_box, width, card_h);
+        }
+        int ix = x + pad, iw = width - 2 * pad, iy = y + pad;
+        if (page->hero_eyebrow)
+        {
+            words_label_box(page->hero_eyebrow, ix, iy, iw, cap, EPD_FONT_CAPTION);
+            iy += cap + epd_ui_px(4);
+        }
+        if (page->hero_due)
+        {
+            words_label_box(page->hero_due, ix, iy, iw, hero_num_h, EPD_FONT_TEMPERATURE);
+            iy += hero_num_h + epd_ui_px(4);
+        }
+        words_label_box(page->heading, ix, iy, iw, words_line(EPD_FONT_TITLE), EPD_FONT_TITLE);
         lv_label_set_long_mode(page->heading, LV_LABEL_LONG_DOT);
-        y += words_line(EPD_FONT_TITLE) * 2 + gap;
-        words_label_box(page->body, x, y, width, buttons_y - gap - y, EPD_FONT_BODY);
+        iy += words_line(EPD_FONT_TITLE) + epd_ui_px(6);
+        words_label_box(page->body, ix, iy, iw, LV_MAX(line, y + card_h - pad - iy), EPD_FONT_SMALL);
         for (unsigned i = 0; i < 5; ++i)
+        {
             words_button_box(page->buttons[i], x, buttons_y + i * (height + gap), width, height);
+            lv_obj_set_style_radius(page->buttons[i], i == 0 ? LV_RADIUS_CIRCLE : epd_ui_px(18), 0);
+            if (i == 0)
+            {
+                lv_obj_set_style_bg_color(page->buttons[0], lv_color_black(), 0);
+                lv_obj_set_style_border_width(page->buttons[0], 0, 0);
+                lv_obj_set_style_text_color(lv_obj_get_child(page->buttons[0], 0), lv_color_white(), 0);
+            }
+            else
+            {
+                lv_obj_set_style_bg_color(page->buttons[i], lv_color_hex(0xEEEEEE), 0);
+                lv_obj_set_style_border_color(page->buttons[i], lv_color_hex(0x666666), 0);
+                lv_obj_set_style_border_width(page->buttons[i], 1, 0);
+                lv_obj_set_style_text_color(lv_obj_get_child(page->buttons[i], 0), lv_color_black(), 0);
+            }
+        }
     }
     else if (page->kind == PAGE_SETTINGS)
     {
@@ -77,22 +195,52 @@ static void layout(page_t *page)
     }
     else if (page->kind == PAGE_STUDY)
     {
-        int height = epd_ui_touch(76);
+        int height = epd_ui_touch(86);
         int ratings_y = bottom - small * 2 - gap - height;
-        int actions_y = ratings_y - gap - height;
-        words_label_box(page->heading, x, y, width, epd_ui_px(104), EPD_FONT_TEMPERATURE);
-        y += epd_ui_px(104) + gap;
-        words_label_box(page->phonetic, x, y, width, line * 2, EPD_FONT_BODY);
+        int actions_y = ratings_y - gap - epd_ui_touch(72);
+        int pad = epd_ui_px(20);
+        if (page->cover_btn)
+        {
+            int cw = epd_ui_touch(116), ch = epd_ui_touch(46);
+            int cy = epd_ui_px(81) + (words_line(EPD_FONT_TITLE) - ch) / 2;
+            words_button_box(page->cover_btn, area.x2 + 1 - cw, cy, cw, ch);
+            lv_obj_set_style_radius(page->cover_btn, LV_RADIUS_CIRCLE, 0);
+            lv_obj_set_style_bg_color(page->cover_btn, lv_color_hex(0xEEEEEE), 0);
+            lv_obj_set_style_border_color(page->cover_btn, lv_color_hex(0x666666), 0);
+            lv_obj_set_style_border_width(page->cover_btn, 1, 0);
+            lv_obj_t *cl = lv_obj_get_child(page->cover_btn, 0);
+            if (cl) { lv_obj_set_style_text_font(cl, epd_app_font_role(EPD_FONT_CAPTION), 0); lv_obj_center(cl); }
+        }
+        if (page->card_box)
+        {
+            lv_obj_set_pos(page->card_box, x, y);
+            lv_obj_set_size(page->card_box, width, LV_MAX(epd_ui_px(200), actions_y - gap - y));
+        }
+        int ix = x + pad, iw = width - 2 * pad, iy = y + pad;
+        words_label_box(page->heading, ix, iy, iw, epd_ui_px(104), EPD_FONT_TEMPERATURE);
+        iy += epd_ui_px(104) + gap;
+        words_label_box(page->phonetic, ix, iy, iw, line * 2, EPD_FONT_BODY);
         lv_label_set_long_mode(page->phonetic, LV_LABEL_LONG_DOT);
-        y += line * 2 + gap;
-        words_label_box(page->body, x, y, width, actions_y - gap - y, EPD_FONT_BODY);
+        iy += line * 2 + gap;
+        words_label_box(page->body, ix, iy, iw, LV_MAX(line, actions_y - gap - pad - iy), EPD_FONT_BODY);
         words_label_box(page->info, x, bottom - small * 2, width, small * 2, EPD_FONT_SMALL);
         int column = (width - gap * 3) / 4;
         for (unsigned i = 0; i < 4; ++i)
+        {
             words_button_box(page->buttons[i], x + i * (column + gap), ratings_y, column, height);
+            lv_obj_t *rl = lv_obj_get_child(page->buttons[i], 0);
+            if (rl)
+            {
+                lv_obj_set_style_text_font(rl, epd_app_font_role(EPD_FONT_SMALL), 0);
+                lv_obj_set_style_text_align(rl, LV_TEXT_ALIGN_CENTER, 0);
+                lv_obj_set_width(rl, column - epd_ui_px(10));
+                lv_obj_set_height(rl, LV_SIZE_CONTENT);
+                lv_obj_center(rl);
+            }
+        }
         words_button_box(page->buttons[4], x, ratings_y, width, height);
-        words_button_box(page->buttons[5], x, actions_y, half, height);
-        words_button_box(page->buttons[6], x + half + gap, actions_y, width - half - gap, height);
+        words_button_box(page->buttons[5], x, actions_y, half, epd_ui_touch(72));
+        words_button_box(page->buttons[6], x + half + gap, actions_y, width - half - gap, epd_ui_touch(72));
         words_button_box(page->buttons[7], x, ratings_y, width, height);
     }
     else
@@ -156,11 +304,38 @@ static bool render_study(page_t *page)
     page->text_pending = !words_ui_phonetic(page->phonetic, card ? &r->view : NULL);
     updated &= epd_app_text(page->body, card && page->answer ? r->fields[WORDS_TRANSLATION] : "");
     for (unsigned i = 0; i < 4; ++i) show(page->buttons[i], card && page->answer);
+    if (card && page->answer)
+    {
+        bool en = !strcmp(epd_locale_get(), "en_us");
+        const char *rlabels[4] = {epd_get_str(words_again), epd_get_str(words_hard),
+                                  epd_get_str(words_good), epd_get_str(words_easy)};
+        for (unsigned i = 0; i < 4; ++i)
+        {
+            char iv[24], btn_txt[64];
+            words_format_interval(r->next_interval_sec[i], en, iv, sizeof(iv));
+            snprintf(btn_txt, sizeof(btn_txt), "%s\n%s", rlabels[i], iv);
+            updated &= button_text(page->buttons[i], btn_txt);
+            lv_obj_t *rl = lv_obj_get_child(page->buttons[i], 0);
+            if (rl) lv_obj_center(rl);
+        }
+    }
     show(page->buttons[4], card && !page->answer);
     show(page->buttons[5], card && page->answer);
     show(page->buttons[6], card);
     show(page->buttons[7], !card);
     if (card) updated &= button_text(page->buttons[6], r->flags & WORDS_COLLECTED ? epd_get_str(words_uncollect) : epd_get_str(words_collect));
+    if (page->cover_btn) show(page->cover_btn, card);
+    if (card)
+    {
+        epd_widget_snapshot_t ws;
+        memset(&ws, 0, sizeof(ws));
+        ws.tpl = EPD_WIDGET_TPL_METRIC;
+        snprintf(ws.title, sizeof(ws.title), "%s", epd_get_str(words_title));
+        snprintf(ws.primary, sizeof(ws.primary), "%s", r->fields[WORDS_WORD]);
+        snprintf(ws.secondary, sizeof(ws.secondary), "%s", r->fields[WORDS_TRANSLATION] ? r->fields[WORDS_TRANSLATION] : "");
+        snprintf(ws.badge, sizeof(ws.badge), "%lu/%lu", (unsigned long)r->counts.added, (unsigned long)r->quota);
+        epd_widget_publish("words", "daily", &ws);
+    }
     char text[128];
     EPD_FMT_words_study_counts(text, sizeof(text), (unsigned long)(r ? r->counts.added : 0),
              (unsigned long)(r ? r->quota : 0), (unsigned long)(r ? r->counts.due : 0));
@@ -177,6 +352,15 @@ static bool render(page_t *page)
     if (page->kind == PAGE_STUDY) return render_study(page);
     if (page->kind == PAGE_HOME)
     {
+        bool en = !strcmp(epd_locale_get(), "en_us");
+        if (page->hero_eyebrow)
+            updated &= epd_app_text(page->hero_eyebrow, en ? "DUE FOR REVIEW TODAY" : "今日待复习");
+        if (page->hero_due)
+        {
+            char due_txt[32];
+            snprintf(due_txt, sizeof(due_txt), "%lu", (unsigned long)r->counts.due);
+            updated &= epd_app_text(page->hero_due, due_txt);
+        }
         updated &= epd_app_text(page->heading, words_scope_text(r->scope_missing ? "" : r->scope_id, r->scope_name));
         EPD_FMT_words_home_counts(text, sizeof(text),
                  (unsigned long)r->counts.due, (unsigned long)r->counts.added,
@@ -391,9 +575,22 @@ static void build(page_t *page)
     page->status = epd_app_label(page->screen, "", 32, 154, 620, epd_app_font_role(EPD_FONT_SMALL));
     if (page->kind == PAGE_HOME)
     {
-        page->heading = epd_app_label(page->screen, "", 32, 222, 620, epd_app_font_role(EPD_FONT_TITLE));
-        page->body = epd_app_label(page->screen, "", 32, 310, 620, epd_app_font());
-        lv_obj_set_height(page->body, 260); lv_label_set_long_mode(page->body, LV_LABEL_LONG_WRAP);
+        page->card_box = epd_app_panel(page->screen, 32, 200, 620, 340);
+        lv_obj_set_style_radius(page->card_box, epd_ui_px(24), 0);
+        lv_obj_set_style_bg_color(page->card_box, lv_color_hex(0xEEEEEE), 0);
+        lv_obj_set_style_bg_opa(page->card_box, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(page->card_box, lv_color_hex(0x666666), 0);
+        lv_obj_set_style_border_width(page->card_box, 1, 0);
+        lv_obj_remove_flag(page->card_box, LV_OBJ_FLAG_CLICKABLE);
+
+        page->hero_eyebrow = epd_app_label(page->screen, "", 54, 222, 576, epd_app_font_role(EPD_FONT_CAPTION));
+        lv_obj_set_style_text_color(page->hero_eyebrow, lv_color_hex(0x555555), 0);
+        page->hero_due = epd_app_label(page->screen, "0", 54, 256, 576, epd_app_font_role(EPD_FONT_TEMPERATURE));
+        lv_obj_set_style_text_color(page->hero_due, lv_color_black(), 0);
+        page->heading = epd_app_label(page->screen, "", 54, 348, 576, epd_app_font_role(EPD_FONT_TITLE));
+        page->body = epd_app_label(page->screen, "", 54, 412, 576, epd_app_font_role(EPD_FONT_SMALL));
+        lv_obj_set_style_text_color(page->body, lv_color_hex(0x444444), 0);
+        lv_obj_set_height(page->body, 120); lv_label_set_long_mode(page->body, LV_LABEL_LONG_WRAP);
         const char *labels[] = {epd_get_str(words_start_study), epd_get_str(words_lookup), epd_get_str(words_collection), epd_get_str(words_scopes), epd_get_str(words_settings)};
         for (unsigned i = 0; i < 5; ++i)
         {
@@ -413,20 +610,60 @@ static void build(page_t *page)
     }
     else if (page->kind == PAGE_STUDY)
     {
+        bool en = !strcmp(epd_locale_get(), "en_us");
+        page->cover_btn = epd_app_button(page->screen, 536, 81, 116, 46, en ? "Cover" : "设封面", study_cover_clicked, page);
+        lv_obj_set_style_radius(page->cover_btn, LV_RADIUS_CIRCLE, 0);
+        {
+            lv_obj_t *cl = lv_obj_get_child(page->cover_btn, 0);
+            if (cl)
+            {
+                lv_obj_set_style_text_font(cl, epd_app_font_role(EPD_FONT_CAPTION), 0);
+                lv_obj_set_height(cl, LV_SIZE_CONTENT);
+                lv_obj_center(cl);
+            }
+        }
+        show(page->cover_btn, false);
+        page->card_box = epd_app_panel(page->screen, 32, 230, 620, 680);
+        lv_obj_set_style_radius(page->card_box, epd_ui_px(24), 0);
+        lv_obj_set_style_bg_color(page->card_box, lv_color_hex(0xEEEEEE), 0);
+        lv_obj_set_style_bg_opa(page->card_box, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(page->card_box, lv_color_hex(0x666666), 0);
+        lv_obj_set_style_border_width(page->card_box, 1, 0);
+        lv_obj_add_flag(page->card_box, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(page->card_box, study_card_clicked, LV_EVENT_CLICKED, page);
+
         page->heading = epd_app_label(page->screen, "", 32, 248, 620, epd_app_font_role(EPD_FONT_TEMPERATURE));
         lv_obj_set_height(page->heading, 104);
+        lv_obj_remove_flag(page->heading, LV_OBJ_FLAG_CLICKABLE);
         page->phonetic = epd_app_label(page->screen, "", 32, 374, 620, epd_app_font());
+        lv_obj_remove_flag(page->phonetic, LV_OBJ_FLAG_CLICKABLE);
         page->body = epd_app_label(page->screen, "", 32, 470, 620, epd_app_font());
         lv_obj_set_height(page->body, 422); lv_label_set_long_mode(page->body, LV_LABEL_LONG_DOT);
+        lv_obj_remove_flag(page->body, LV_OBJ_FLAG_CLICKABLE);
         page->info = epd_app_label(page->screen, "", 32, 1154, 620, epd_app_font_role(EPD_FONT_SMALL));
         const char *ratings[] = {epd_get_str(words_again), epd_get_str(words_hard), epd_get_str(words_good), epd_get_str(words_easy)};
         for (unsigned i = 0; i < 4; ++i)
+        {
             page->buttons[i] = epd_app_button(page->screen, 32 + i * 158, 1040, 146, 86, ratings[i], click, page);
+            lv_obj_set_style_radius(page->buttons[i], epd_ui_px(16), 0);
+            lv_obj_t *rl = lv_obj_get_child(page->buttons[i], 0);
+            if (rl)
+            {
+                lv_obj_set_style_text_font(rl, epd_app_font_role(EPD_FONT_SMALL), 0);
+                lv_label_set_long_mode(rl, LV_LABEL_LONG_WRAP);
+                lv_obj_set_height(rl, LV_SIZE_CONTENT);
+                lv_obj_center(rl);
+            }
+        }
         page->buttons[4] = epd_app_button(page->screen, 32, 1040, 620, 86, epd_get_str(words_show_answer), click, page);
+        lv_obj_set_style_radius(page->buttons[4], LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(page->buttons[4], lv_color_black(), 0);
+        lv_obj_set_style_text_color(lv_obj_get_child(page->buttons[4], 0), lv_color_white(), 0);
         page->buttons[5] = epd_app_button(page->screen, 32, 934, 294, 80, epd_get_str(words_full_entry), click, page);
         page->buttons[6] = epd_app_button(page->screen, 358, 934, 294, 80, epd_get_str(words_collect), click, page);
         page->buttons[7] = epd_app_button(page->screen, 32, 1040, 620, 86, epd_get_str(words_continue), click, page);
         for (unsigned i = 0; i < WORDS_MATCH_MAX; ++i) show(page->buttons[i], false);
+        epd_app_input_listen(page->screen, study_key, page);
     }
     else
     {

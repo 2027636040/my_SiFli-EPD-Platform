@@ -38,7 +38,7 @@ typedef enum { A_VIEW, A_SD, A_FLASH, A_SEARCH, A_RESET, A_PAGE_PREV, A_PAGE_NEX
     A_SAVE, A_IMPORT, A_CLEAR, A_PREV, A_PLAY, A_NEXT, A_STOP, A_MODE, A_TIMER,
     A_CANCEL, A_CONFIRM, A_INSERT, A_APPEND, A_FAVORITE, A_REMOVE, A_UP, A_DOWN,
     A_SET_MODE, A_SET_TIMER, A_VOLUME_DOWN, A_VOLUME_UP,
-    A_MORE, A_DETAILS, A_VOLUME, A_ROW_MENU, A_CLEAR_CONFIRM } action_t;
+    A_MORE, A_DETAILS, A_VOLUME, A_ROW_MENU, A_CLEAR_CONFIRM, A_COVER } action_t;
 
 typedef struct music_page music_page_t;
 typedef struct {
@@ -238,10 +238,18 @@ static void button_box(button_t *item, int x, int y, int width, int height)
 {
     box(item->object, x, y, width, height);
     if (item->action == A_PLAY && item->page->view == VIEW_NOW) {
+        lv_obj_set_style_bg_color(item->object, lv_color_black(), 0);
+        lv_obj_set_style_bg_opa(item->object, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(item->object, lv_color_hex(0x222222), LV_STATE_PRESSED);
+        lv_obj_set_style_bg_opa(item->object, LV_OPA_COVER, LV_STATE_PRESSED);
         lv_obj_set_style_border_width(item->object, epd_ui_px(2), 0);
         lv_obj_set_style_border_width(item->object, epd_ui_px(2), LV_STATE_PRESSED);
         lv_obj_set_style_border_color(item->object, lv_color_black(), 0);
         lv_obj_set_style_radius(item->object, width / 2, 0);
+        if (item->icon) {
+            lv_obj_set_style_image_recolor(item->icon, lv_color_white(), 0);
+            lv_obj_set_style_image_recolor_opa(item->icon, LV_OPA_COVER, 0);
+        }
     }
     int left = epd_ui_px(8);
     if (item->icon) {
@@ -365,13 +373,16 @@ static void layout(music_page_t *page)
         label_box(page->artist, 0, y, width, line, EPD_FONT_SMALL);
         lv_obj_set_style_text_align(page->artist, LV_TEXT_ALIGN_CENTER, 0);
         y += line + gap * 2;
-        int rail = epd_ui_px(8), slider_pad = (touch - rail) / 2;
+        int rail = epd_ui_px(16), slider_pad = (touch - rail) / 2;
         box(page->progress_rail, gap, y + slider_pad, width - gap * 2, rail);
+        lv_obj_set_style_bg_color(page->progress_rail, lv_color_hex(0xDDDDDD), 0);
+        lv_obj_set_style_border_color(page->progress_rail, lv_color_hex(0x666666), 0);
+        lv_obj_set_style_border_width(page->progress_rail, 1, 0);
         box(page->progress, gap, y, width - gap * 2, touch);
         lv_obj_set_style_pad_top(page->progress, slider_pad, 0);
         lv_obj_set_style_pad_bottom(page->progress, touch - rail - slider_pad, 0);
-        lv_obj_set_style_pad_all(page->progress, (epd_ui_px(28) - touch) / 2, LV_PART_KNOB);
-        lv_obj_set_style_radius(page->progress, LV_RADIUS_CIRCLE, LV_PART_KNOB);
+        lv_obj_set_style_bg_opa(page->progress, LV_OPA_TRANSP, LV_PART_KNOB);
+        lv_obj_set_style_pad_all(page->progress, 0, LV_PART_KNOB);
         y += touch + gap;
         label_box(page->elapsed, gap, y, width / 2 - gap, line, EPD_FONT_SMALL);
         label_box(page->duration, width / 2, y, width / 2 - gap, line, EPD_FONT_SMALL);
@@ -431,13 +442,16 @@ static void layout(music_page_t *page)
                 label_box(page->volume_label, pad, y, inner, line, EPD_FONT_BODY);
                 lv_obj_set_style_text_align(page->volume_label, LV_TEXT_ALIGN_CENTER, 0);
                 y += line + gap * 2;
-                int rail = epd_ui_px(10), slider_pad = (touch - rail) / 2;
+                int rail = epd_ui_px(18), slider_pad = (touch - rail) / 2;
                 box(page->volume_rail, pad + gap, y + slider_pad, inner - gap * 2, rail);
+                lv_obj_set_style_bg_color(page->volume_rail, lv_color_hex(0xDDDDDD), 0);
+                lv_obj_set_style_border_color(page->volume_rail, lv_color_hex(0x666666), 0);
+                lv_obj_set_style_border_width(page->volume_rail, 1, 0);
                 box(page->volume_slider, pad + gap, y, inner - gap * 2, touch);
                 lv_obj_set_style_pad_top(page->volume_slider, slider_pad, 0);
                 lv_obj_set_style_pad_bottom(page->volume_slider, touch - rail - slider_pad, 0);
-                lv_obj_set_style_pad_all(page->volume_slider, (epd_ui_px(28) - touch) / 2, LV_PART_KNOB);
-                lv_obj_set_style_radius(page->volume_slider, LV_RADIUS_CIRCLE, LV_PART_KNOB);
+                lv_obj_set_style_bg_opa(page->volume_slider, LV_OPA_TRANSP, LV_PART_KNOB);
+                lv_obj_set_style_pad_all(page->volume_slider, 0, LV_PART_KNOB);
                 y += touch;
             }
             if (page->dialog_hint) {
@@ -651,12 +665,12 @@ static void cover_update(music_page_t *page)
         } else {
             lv_image_dsc_t *image = &page->cover_descriptor;
             image->header.magic = LV_IMAGE_HEADER_MAGIC;
-            image->header.cf = LV_COLOR_FORMAT_RGB565;
+            image->header.cf = LV_COLOR_FORMAT_L8;
             image->header.w = width;
             image->header.h = height;
-            image->header.stride = width * 2;
-            image->data = (const uint8_t *)page->cover_image.pixels;
-            image->data_size = width * height * 2;
+            image->header.stride = width;
+            image->data = page->cover_image.pixels;
+            image->data_size = width * height;
             lv_draw_buf_t buffer = {.data = (uint8_t *)image->data, .data_size = image->data_size};
             epd_app_clean_draw_buffer(&buffer);
             lv_image_set_src(page->cover, image);
@@ -733,6 +747,7 @@ static void dialog_open(music_page_t *page, dialog_kind_t kind)
         if (page->view != VIEW_QUEUE && !page->picking_playlist)
             menu_item(page, T_queue, A_VIEW, VIEW_QUEUE, MUSIC_ICON_QUEUE);
         if (page->view == VIEW_NOW) {
+            menu_item(page, T_none, A_COVER, 0, MUSIC_ICON_MUSIC);
             menu_item(page, T_details, A_DETAILS, 0, MUSIC_ICON_INFO);
             menu_item(page, T_stop, A_STOP, 0, MUSIC_ICON_STOP);
         }
@@ -873,17 +888,21 @@ static void volume_event(lv_event_t *event)
     music_page_t *page = lv_event_get_user_data(event);
     if (!page->foreground || page->stopped || !page->snapshot.volume_available) return;
     lv_event_code_t code = lv_event_get_code(event);
-    if (code == LV_EVENT_PRESSED) page->volume_dragging = true;
-    else if (code == LV_EVENT_VALUE_CHANGED && page->volume_dragging) {
+    if (code == LV_EVENT_PRESSED) {
+        page->volume_dragging = true;
+        epd_app_animation_begin(page->screen);
+    } else if (code == LV_EVENT_VALUE_CHANGED && page->volume_dragging) {
         char value[32];
         snprintf(value, sizeof(value), "%d%%", (int)lv_slider_get_value(page->volume_slider));
         set_text(page, page->volume_label, value);
     } else if (code == LV_EVENT_RELEASED && page->volume_dragging) {
         page->volume_dragging = false;
+        epd_app_animation_end(page->screen);
         music_command_t command = {.kind = MUSIC_CMD_VOLUME, .value = lv_slider_get_value(page->volume_slider)};
         submit(page, &command);
-    } else if (code == LV_EVENT_PRESS_LOST) {
+    } else if (code == LV_EVENT_PRESS_LOST && page->volume_dragging) {
         page->volume_dragging = false;
+        epd_app_animation_end(page->screen);
         page->force = true;
     }
 }
@@ -897,12 +916,14 @@ static void slider_event(lv_event_t *event)
     bool *dragging = &page->seek_dragging;
     if (code == LV_EVENT_PRESSED) {
         *dragging = true;
+        epd_app_animation_begin(page->screen);
         page->seek_id = page->snapshot.current_id;
         page->seek_duration = page->snapshot.duration_seconds;
     } else if (code == LV_EVENT_VALUE_CHANGED && *dragging) {
         progress_text(page, (uint32_t)((uint64_t)page->seek_duration * lv_slider_get_value(object) / 1000));
     } else if (code == LV_EVENT_RELEASED && *dragging) {
         *dragging = false;
+        epd_app_animation_end(page->screen);
         music_command_t command = {.kind = MUSIC_CMD_SEEK};
         uint64_t target = (uint64_t)page->seek_duration * lv_slider_get_value(object) / 1000;
         music_snapshot_read(&page->snapshot);
@@ -915,8 +936,9 @@ static void slider_event(lv_event_t *event)
         command.value = (int32_t)target;
         submit(page, &command);
         render(page);
-    } else if (code == LV_EVENT_PRESS_LOST) {
+    } else if (code == LV_EVENT_PRESS_LOST && *dragging) {
         *dragging = false;
+        epd_app_animation_end(page->screen);
         page->force = true;
         render(page);
     }
@@ -1124,6 +1146,18 @@ static void action_event(lv_event_t *event)
     case A_IMPORT:
         page->picking_playlist = true; show_view(page, VIEW_FILES); break;
     case A_MORE: dialog_open(page, DIALOG_MORE); break;
+    case A_COVER: {
+        bool en = !strcmp(epd_locale_get(), "en_us");
+        const char *trk = page->snapshot.title[0] ? page->snapshot.title :
+                          page->snapshot.current_path[0] ? basename_of(page->snapshot.current_path) : text(T_no_track);
+        const char *art = page->snapshot.artist[0] ? page->snapshot.artist : (en ? "Bloom Audio Player" : "正在播放");
+        const char *alb = page->snapshot.album[0] ? page->snapshot.album : (en ? "Music Sleep Cover" : "音乐播放休眠封面");
+        bool ok = epd_app_publish_cover_poster("music", en ? "NOW PLAYING" : "正在播放", trk, art, alb);
+        dialog_close(page);
+        epd_app_toast(ok ? (en ? "Music set as sleep cover" : "已设为音乐休眠封面")
+                         : (en ? "Cover update failed" : "休眠封面设置失败"), 2000);
+        break;
+    }
     case A_DETAILS: dialog_open(page, DIALOG_DETAILS); break;
     case A_VOLUME: dialog_open(page, DIALOG_VOLUME); break;
     case A_ROW_MENU:
@@ -1251,7 +1285,10 @@ static void render(music_page_t *page)
                 title = timer_text(snapshot->timer_minutes);
                 visible(item->marker, snapshot->timer_minutes != 0);
             }
-            const char *caption = item->action == A_VOLUME_DOWN ? "− 5%" : item->action == A_VOLUME_UP ? "+ 5%" : text(title);
+            const char *caption = item->action == A_VOLUME_DOWN ? "− 5%" :
+                                  item->action == A_VOLUME_UP ? "+ 5%" :
+                                  item->action == A_COVER ? (!strcmp(epd_locale_get(), "en_us") ? "Set as sleep cover" : "设为休眠封面") :
+                                  text(title);
             set_text(page, item->label, caption);
             if (item->action == A_PAGE_PREV) available &= !page->list_pending && page->query.first > 0;
             if (item->action == A_PAGE_NEXT) available &= !page->list_pending && page->query.first < page->total &&
@@ -1274,6 +1311,19 @@ static void render(music_page_t *page)
         }
         const char *track = snapshot->title[0] ? snapshot->title :
                             snapshot->current_path[0] ? basename_of(snapshot->current_path) : text(T_no_track);
+        {
+            epd_widget_snapshot_t ws;
+            memset(&ws, 0, sizeof(ws));
+            ws.tpl = EPD_WIDGET_TPL_MEDIA;
+            ws.flags = snapshot->playing ? EPD_WIDGET_FLAG_PLAYING : 0;
+            if (snapshot->duration_seconds)
+                ws.progress = (uint8_t)LV_MIN(100u, (unsigned)((uint64_t)snapshot->position_seconds * 100u / snapshot->duration_seconds));
+            snprintf(ws.title, sizeof(ws.title), "%.63s", text(T_title));
+            snprintf(ws.primary, sizeof(ws.primary), "%.47s", track);
+            snprintf(ws.secondary, sizeof(ws.secondary), "%.79s", snapshot->artist[0] ? snapshot->artist : "");
+            snprintf(ws.badge, sizeof(ws.badge), "%.31s", snapshot->playing ? text(T_play) : text(T_pause));
+            epd_widget_publish("music", "player", &ws);
+        }
         if (is_list(page->view)) {
             render_breadcrumb(page);
             for (unsigned i = 0; i < MUSIC_PAGE_ROWS; ++i) {

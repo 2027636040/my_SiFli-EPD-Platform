@@ -1,7 +1,7 @@
 {
   "abi": 2,
   "id": "calendr",
-  "version": 12,
+  "version": 16,
   "data_version": 1,
   "name": "日历",
   "default_locale": "zh_cn",
@@ -9,5 +9,9 @@
     "zh_cn": "日历",
     "en_us": "Calendar"
   },
-  "background": false
+  "background": false,
+  "sleep_cover": true,
+  "widgets": [
+    {"id": "today", "title": "今日日程", "template": "list", "sizes": ["2x1", "2x2", "4x2"]}
+  ]
 }

@@ -1,10 +1,14 @@
 {
   "abi": 2,
   "id": "words",
-  "version": 5,
+  "version": 8,
   "data_version": 1,
   "name": "单词",
   "default_locale": "zh_cn",
   "localized_names": {"zh_cn": "单词", "en_us": "Words"},
-  "settings": true
+  "settings": true,
+  "sleep_cover": true,
+  "widgets": [
+    {"id": "daily", "title": "每日一词", "template": "metric", "sizes": ["2x1", "4x1"]}
+  ]
 }

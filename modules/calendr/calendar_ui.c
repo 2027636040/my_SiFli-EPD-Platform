@@ -45,6 +45,7 @@ typedef struct {
     int width,height,content_bottom;
     size_t offset;
     bool dirty,instance,waiting,retired,need_build,prefs_loaded,draft_saved,draft_waiting,draft_failed;uint32_t draft_completed,edit_revision,draft_revision;
+    bool swipe_active, scroll_anim;int32_t swipe_x,swipe_y;
     char query[241],message[192];
     binding_t bindings[420];size_t bindings_used;
 } page_t;
@@ -81,9 +82,11 @@ static void bind(lv_obj_t *o,action_t a,int32_t value)
 }
 static lv_obj_t *button(lv_obj_t *p,const char *s,int x,int y,int w,int h,action_t a,int32_t v,bool selected)
 {
-    lv_obj_t *o=epd_app_button(p,x,y,w,h,s,NULL,NULL);lv_obj_set_style_radius(o,px(24),0);lv_obj_set_style_border_width(o,0,0);
-    lv_obj_set_style_bg_color(o,lv_color_hex(selected?0x242424:0xffffff),0);lv_obj_set_style_bg_opa(o,255,0);
-    if(s){lv_obj_t *label=lv_obj_get_child(o,0);lv_obj_set_style_text_font(label,font(EPD_FONT_SMALL),0);lv_obj_set_style_text_color(label,lv_color_hex(selected?0xffffff:0x222222),0);lv_obj_set_width(label,w-px(16));lv_obj_center(label);}
+    lv_obj_t *o=epd_app_button(p,x,y,w,h,s,NULL,NULL);lv_obj_set_style_radius(o,px(20),0);
+    lv_obj_set_style_border_width(o,(!selected&&s)?1:0,0);
+    lv_obj_set_style_border_color(o,lv_color_hex(0x666666),0);
+    lv_obj_set_style_bg_color(o,lv_color_hex(selected?0x000000:(s?0xeeeeee:0xffffff)),0);lv_obj_set_style_bg_opa(o,255,0);
+    if(s){lv_obj_t *label=lv_obj_get_child(o,0);lv_obj_set_style_text_font(label,font(EPD_FONT_SMALL),0);lv_obj_set_style_text_color(label,lv_color_hex(selected?0xffffff:0x000000),0);lv_obj_set_width(label,w-px(16));lv_obj_set_height(label,LV_SIZE_CONTENT);lv_obj_center(label);}
     bind(o,a,v);return o;
 }
 static void points_free(lv_event_t *e){cal_free(lv_event_get_user_data(e));}
@@ -104,7 +107,7 @@ static void icon(lv_obj_t *p,const char *name,int x,int y,unsigned color)
     else {lv_obj_t *o=box(p,x+px(3),y+px(6),px(34),px(31),5,0xffffff);lv_obj_set_style_border_width(o,px(2),0);lv_obj_set_style_border_color(o,lv_color_hex(color),0);int a[]={3,15,37,15};line(p,a,2,x,y,color);if(!strcmp(name,"year"))for(int r=0;r<2;++r)for(int c=0;c<3;++c)box(p,x+px(9+c*9),y+px(20+r*8),px(4),px(4),1,color);else{int b[]={10,24,30,24};line(p,b,2,x,y,color);}}
 }
 static lv_obj_t *icon_button(lv_obj_t *p,const char *name,int x,int y,action_t a,int32_t value)
-{int size=epd_ui_touch(56);lv_obj_t *o=button(p,NULL,x,y,size,size,a,value,false);if(a==BACK)lv_obj_set_ext_click_area(o,px(18));lv_obj_set_style_bg_opa(o,0,0);icon(o,name,(size-px(40))/2,(size-px(40))/2,0x222222);return o;}
+{int size=epd_ui_touch(56);lv_obj_t *o=button(p,NULL,x,y,size,size,a,value,false);if(a==BACK)lv_obj_set_ext_click_area(o,px(18));lv_obj_set_style_bg_opa(o,0,0);lv_obj_set_style_radius(o,LV_RADIUS_CIRCLE,0);icon(o,name,(size-px(40))/2,(size-px(40))/2,0x222222);return o;}
 static void format_date(epd_date_t d,char *out,size_t n){snprintf(out,n,"%04d/%02u/%02u",d.year,d.month,d.day);}
 static int timezone(void){system_time_settings_t s;system_time_get_settings(&s);return s.timezone_minutes;}
 static void format_time(int64_t utc,bool with_date,char *out,size_t capacity)
@@ -126,11 +129,11 @@ static void modal_close(void)
 static lv_obj_t *modal(const char *title,int h)
 {
     modal_close();page->modal_bindings=page->bindings_used;int w=page->width-px(40);h=LV_MIN(h,page->height-px(20));
-    page->shade=box(page->screen,0,0,page->width,lv_obj_get_height(page->screen),0,0x000000);lv_obj_set_style_bg_opa(page->shade,60,0);lv_obj_add_flag(page->shade,LV_OBJ_FLAG_CLICKABLE);
-    page->modal=box(page->shade,px(20),px(180),w,h,30,0xffffff);lv_obj_set_style_border_width(page->modal,1,0);lv_obj_set_style_border_color(page->modal,lv_color_hex(0x555555),0);
+    page->shade=box(page->screen,0,0,page->width,lv_obj_get_height(page->screen),0,0x000000);lv_obj_set_style_bg_opa(page->shade,0,0);lv_obj_add_flag(page->shade,LV_OBJ_FLAG_CLICKABLE);
+    page->modal=box(page->shade,px(20),px(180),w,h,28,0xffffff);lv_obj_set_style_border_width(page->modal,2,0);lv_obj_set_style_border_color(page->modal,lv_color_hex(0x000000),0);
     epd_app_input_group(page->modal);
     lv_obj_t *back=icon_button(page->modal,"back",px(12),px(10),BACK,0);epd_app_input_back(page->modal,back);
-    text(page->modal,title,px(78),px(22),w-px(100),EPD_FONT_BODY,0x111111);return page->modal;
+    text(page->modal,title,px(78),px(22),w-px(100),EPD_FONT_BODY,0x000000);return page->modal;
 }
 static void choice(const char *title,const char *const *items,int count,action_t a,int selected)
 {
@@ -346,7 +349,8 @@ static int month_grid(int y,bool week)
         lv_obj_t *b=button(card,NULL,(i%7)*cell+px(3),px(45)+(i/7)*rh,cell-px(6),rh-px(6),DAY,day,style&GRID_SELECTED);
         page->grid_cells[i]=b;page->grid_date[i]=d.day;page->grid_style[i]=style;
         page->grid_lunar[i]=epd_date_label(d,page->status.preferences.festivals,page->status.preferences.lunar);
-        lv_obj_set_style_border_color(b,lv_color_hex(0x333333),0);
+        lv_obj_set_style_radius(b,LV_RADIUS_CIRCLE,0);
+        lv_obj_set_style_border_color(b,lv_color_hex(0x000000),0);
         if(style&GRID_TODAY)lv_obj_set_style_border_width(b,px(2),0);
         lv_obj_add_event_cb(b,grid_cell_draw,LV_EVENT_DRAW_MAIN,(void *)(uintptr_t)i);
     }
@@ -378,6 +382,95 @@ static void render_list(int y,bool all)
     page->list=box(page->body,0,y,page->width,px(80),0,0xffffff);
     lv_obj_set_height(page->list,agenda(0,all));page->bindings_used=outer;
 }
+static void cal_publish_widget(void)
+{
+    if(!page)return;
+    epd_date_t d=page->selected;
+    if(!epd_date_valid(d))return;
+    epd_widget_snapshot_t snap;
+    memset(&snap,0,sizeof(snap));
+    snap.tpl=EPD_WIDGET_TPL_LIST;
+    snprintf(snap.title,sizeof(snap.title),"%04d/%02u/%02u",d.year,d.month,d.day);
+    char lunar[64]={0};
+    if(page->status.preferences.lunar)epd_date_lunar_text(d,lunar,sizeof(lunar));
+    snprintf(snap.primary,sizeof(snap.primary),"%u",d.day);
+    snprintf(snap.secondary,sizeof(snap.secondary),"%s",lunar[0]?lunar:weekday(epd_date_weekday(epd_date_day(d)),false));
+    int32_t sel=epd_date_day(d);
+    if(rows_ready()){
+        for(size_t i=0;i<page->status.count&&snap.item_count<EPD_WIDGET_ITEM_COUNT;++i){
+            cal_row_t *r=&page->status.rows[i];
+            int64_t begin=(int64_t)sel*86400-(r->occurrence.all_day?0:timezone()*60);
+            int64_t start=r->occurrence.all_day?(int64_t)r->occurrence.day*86400:r->occurrence.utc;
+            if(start>=begin+86400||start+r->duration*INT64_C(60)<=begin)continue;
+            snprintf(snap.items[snap.item_count],sizeof(snap.items[0]),"%s",r->title);
+            if(r->occurrence.all_day)snprintf(snap.item_tags[snap.item_count],sizeof(snap.item_tags[0]),"%s",tr("全天","All"));
+            else format_time(r->occurrence.utc,false,snap.item_tags[snap.item_count],sizeof(snap.item_tags[0]));
+            ++snap.item_count;
+        }
+    }
+    if(snap.item_count==0)snprintf(snap.badge,sizeof(snap.badge),"%s",tr("无日程","Free"));
+    else snprintf(snap.badge,sizeof(snap.badge),tr("%u 项","%u"),(unsigned)snap.item_count);
+    epd_widget_publish("calendr","today",&snap);
+}
+static void cal_publish_sleep_cover(void)
+{
+    epd_date_t d=page?page->selected:today();
+    if(!epd_date_valid(d))return;
+    char eyebrow[48],headline[32],body[220]={0},footer[96]={0};
+    snprintf(eyebrow,sizeof(eyebrow),"%04d · %02u · %s",d.year,d.month,weekday(epd_date_weekday(epd_date_day(d)),false));
+    snprintf(headline,sizeof(headline),"%02u",d.day);
+    char lunar[96]={0};
+    epd_date_lunar_text(d,lunar,sizeof(lunar));
+    size_t pos=0;
+    if(lunar[0])pos+=(size_t)snprintf(body,sizeof(body),"%s",lunar);
+    int32_t sel=epd_date_day(d);
+    unsigned shown=0;
+    if(page&&rows_ready()){
+        for(size_t i=0;i<page->status.count&&shown<3;++i){
+            cal_row_t *r=&page->status.rows[i];
+            int64_t begin=(int64_t)sel*86400-(r->occurrence.all_day?0:timezone()*60);
+            int64_t start=r->occurrence.all_day?(int64_t)r->occurrence.day*86400:r->occurrence.utc;
+            if(start>=begin+86400||start+r->duration*INT64_C(60)<=begin)continue;
+            if(pos+4<sizeof(body))pos+=(size_t)snprintf(body+pos,sizeof(body)-pos,"%s%s",pos?"\n":"",r->title);
+            ++shown;
+        }
+    }
+    if(!shown&&!lunar[0])snprintf(body,sizeof(body),"%s",tr("今日暂无安排","No scheduled events today"));
+    snprintf(footer,sizeof(footer),"%s",tr("Bloom 日历桌历封面","Bloom Daily Desk Calendar"));
+    if(epd_app_publish_cover_poster("calendr",eyebrow,headline,body,footer))
+        epd_app_toast(tr("已设为休眠日历封面","Calendar set as sleep cover"),2000);
+    else epd_app_toast(tr("休眠封面设置失败","Cover update failed"),2000);
+}
+static void body_scroll_anim_end(void)
+{
+    if(page&&page->scroll_anim){page->scroll_anim=false;epd_app_animation_end(page->screen);}
+}
+static void body_scroll_cb(lv_event_t *event)
+{
+    if(!page||page->retired)return;
+    lv_event_code_t code=lv_event_get_code(event);
+    if(code==LV_EVENT_SCROLL_BEGIN&&!page->scroll_anim)page->scroll_anim=epd_app_animation_begin(page->screen);
+    else if(code==LV_EVENT_SCROLL_END)body_scroll_anim_end();
+}
+static void body_swipe_cb(lv_event_t *event)
+{
+    if(!page||page->retired||page->modal||page->mode!=HOME)return;
+    lv_indev_t *indev=lv_indev_active();if(!indev)return;
+    lv_point_t pt;lv_indev_get_point(indev,&pt);
+    lv_event_code_t code=lv_event_get_code(event);
+    if(code==LV_EVENT_PRESSED){page->swipe_active=true;page->swipe_x=pt.x;page->swipe_y=pt.y;}
+    else if(code==LV_EVENT_RELEASED&&page->swipe_active){
+        page->swipe_active=false;
+        int32_t dx=pt.x-page->swipe_x,dy=pt.y-page->swipe_y;
+        int32_t adx=dx<0?-dx:dx,ady=dy<0?-dy:dy;
+        if(adx>=px(80)&&adx>ady){
+            int sign=dx<0?1:-1;
+            if(page->view<=1)navigate_month(sign*(page->view==0?6:1));
+            else{epd_date_t d=epd_date_from_day(epd_date_day(page->selected)+sign*(page->view==2?7:1));if(epd_date_valid(d))page->selected=d;}
+            page->offset=0;request_rows();page->need_build=true;cal_runtime_ui_request();
+        }
+    }
+}
 static void update_grid(void)
 {
     int32_t now=epd_date_day(today()),selected=epd_date_day(page->selected);
@@ -389,7 +482,7 @@ static void update_grid(void)
         uint8_t style=grid_cell_style(page->grid_start+i,selected,now)|(old&GRID_ADJACENT);
         if(style==old)continue;
         page->grid_style[i]=style;
-        if((style^old)&GRID_SELECTED)lv_obj_set_style_bg_color(b,lv_color_hex((style&GRID_SELECTED)?0x242424:0xffffff),0);
+        if((style^old)&GRID_SELECTED)lv_obj_set_style_bg_color(b,lv_color_hex((style&GRID_SELECTED)?0x000000:0xffffff),0);
         if((style^old)&GRID_TODAY)lv_obj_set_style_border_width(b,(style&GRID_TODAY)?px(2):0,0);
         lv_obj_invalidate(b);
     }
@@ -495,17 +588,18 @@ static void rebuild(void)
     bool reuse=page->root&&page->mode==HOME&&page->built_mode==HOME&&page->width==lv_obj_get_width(page->screen)&&
         page->scale==epd_ui_scale_revision()&&page->locale==epd_locale_revision()&&page->content_bottom==area.y2+1&&
         !strcmp(page->message,page->built_message);
-    if(page->list_only&&reuse&&page->list&&page->built_view==page->view){page->list_only=false;update_grid();lv_obj_clean(page->list);size_t saved=page->bindings_used;page->bindings_used=page->list_bindings;lv_obj_set_height(page->list,agenda(0,page->view==2));page->bindings_used=saved;return;}
+    if(page->list_only&&reuse&&page->list&&page->built_view==page->view){page->list_only=false;update_grid();lv_obj_clean(page->list);size_t saved=page->bindings_used;page->bindings_used=page->list_bindings;lv_obj_set_height(page->list,agenda(0,page->view==2));page->bindings_used=saved;cal_publish_widget();return;}
     page->list_only=false;page->inline_picker=NULL;page->date_error=NULL;memset(page->date_labels,0,sizeof(page->date_labels));memset(page->time_labels,0,sizeof(page->time_labels));page->list=NULL;page->lunar_title=NULL;memset(page->grid_cells,0,sizeof(page->grid_cells));
     if(reuse){
         lv_obj_clean(page->body);page->bindings_used=page->home_bindings;home();
         for(int i=0;i<4;++i)if(i==page->built_view||i==page->view){lv_obj_t *tab=page->view_tabs[i];
-            lv_obj_set_style_bg_color(tab,lv_color_hex(i==page->view?0x242424:0xffffff),0);
-            lv_obj_set_style_text_color(lv_obj_get_child(tab,0),lv_color_hex(i==page->view?0xffffff:0x222222),0);}
-        lv_obj_update_layout(page->body);lv_obj_scroll_to_y(page->body,page->scroll[HOME],LV_ANIM_OFF);page->built_view=page->view;return;
+            lv_obj_set_style_bg_color(tab,lv_color_hex(i==page->view?0x000000:0xeeeeee),0);
+            lv_obj_set_style_border_width(tab,i==page->view?0:1,0);
+            lv_obj_set_style_text_color(lv_obj_get_child(tab,0),lv_color_hex(i==page->view?0xffffff:0x000000),0);}
+        lv_obj_update_layout(page->body);lv_obj_scroll_to_y(page->body,page->scroll[HOME],LV_ANIM_OFF);page->built_view=page->view;cal_publish_widget();return;
     }
     page->bindings_used=0;memset(page->view_tabs,0,sizeof(page->view_tabs));
-    if(page->root){page->scroll[page->built_mode]=lv_obj_get_scroll_y(page->body);lv_obj_delete(page->root);}
+    if(page->root){body_scroll_anim_end();page->scroll[page->built_mode]=lv_obj_get_scroll_y(page->body);lv_obj_delete(page->root);}
     page->width=lv_obj_get_width(page->screen);page->height=area.y2-area.y1+1;page->content_bottom=area.y2+1;
     int header_height=epd_ui_touch(56)+px(16),tab_height=epd_ui_touch(64)+px(8);
     int root_height=page->content_bottom-px(64);
@@ -518,11 +612,16 @@ static void rebuild(void)
     int top=header_height,bh=root_height-top-(page->mode==HOME?tab_height+px(8):0);
     if(*page->message){text(page->root,page->message,px(28),top,page->width-px(56),EPD_FONT_SMALL,0x333333);top+=px(66);bh-=px(66);}
     page->body=box(page->root,0,top,page->width,bh,0,0xffffff);lv_obj_add_flag(page->body,LV_OBJ_FLAG_SCROLLABLE);lv_obj_set_scroll_dir(page->body,LV_DIR_VER);lv_obj_set_scrollbar_mode(page->body,LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_add_event_cb(page->body,body_swipe_cb,LV_EVENT_PRESSED,NULL);
+    lv_obj_add_event_cb(page->body,body_swipe_cb,LV_EVENT_RELEASED,NULL);
+    lv_obj_add_event_cb(page->body,body_scroll_cb,LV_EVENT_SCROLL_BEGIN,NULL);
+    lv_obj_add_event_cb(page->body,body_scroll_cb,LV_EVENT_SCROLL_END,NULL);
     if(page->mode==HOME){int w=page->width-px(56);lv_obj_t *bar=box(page->root,px(28),root_height-tab_height,w,tab_height,36,0xffffff);outline(bar);const char *names[]={tr("年","Year"),tr("月","Month"),tr("周","Week"),tr("日","Day")};for(int i=0;i<4;++i)page->view_tabs[i]=button(bar,names[i],px(6)+i*(w-px(12))/4,px(4),(w-px(12))/4-px(4),epd_ui_touch(64),VIEW,i,page->view==i);page->home_bindings=page->bindings_used;}
     if(page->mode==HOME)home();else if(page->mode==DETAIL)detail();else if(page->mode==EDIT)editor();else if(page->mode==SEARCH)search();else if(page->mode==SETTINGS)settings();else calculate();
     lv_obj_update_layout(page->body);lv_obj_scroll_to_y(page->body,page->scroll[page->mode],LV_ANIM_OFF);page->built_mode=page->mode;page->built_view=page->view;
     page->scale=epd_ui_scale_revision();page->locale=epd_locale_revision();
     strcpy(page->built_message,page->message);
+    if(page->mode==HOME)cal_publish_widget();
 }
 static bool field_apply(void)
 {const char *s=page->input?lv_textarea_get_text(page->input):"";size_t n=strlen(s);if(page->field==0&&n<sizeof(page->draft.title))strcpy(page->draft.title,s);else if(page->field==1&&n<sizeof(page->draft.place))strcpy(page->draft.place,s);else if(page->field==2&&n<=CAL_TEXT_BYTES){char *copy=cal_alloc(n+1);if(!copy)return false;strcpy(copy,s);cal_free(page->draft.notes);page->draft.notes=copy;}else if(page->field==3&&n<sizeof(page->query)){strcpy(page->query,s);page->offset=0;request_rows();}else if(page->field==4){char *end;long v=strtol(s,&end,10);if(*end||v<0||v>73000){notify(tr("天数应为 0 至 73000","Days must be 0–73000"));return false;}page->calc_days=(int)v;}else {notify(tr("文字超过容量限制","Text exceeds capacity"));return false;}if(page->field<3)page->dirty=true;return true;}
@@ -562,8 +661,8 @@ static void action(lv_event_t *event)
     case DAY:page->list_only=page->mode==HOME&&(page->view==1||page->view==2)&&epd_date_from_day(b.value).month==page->selected.month;page->selected=epd_date_from_day(b.value);if(page->mode==CALCULATE){page->mode=HOME;page->view=3;}page->offset=0;request_rows();break;
     case NEW:if(!page->status.ready){rt_kprintf("calendr: new blocked ready=0 busy=0\n");break;}rt_kprintf("calendr: new editor open\n");new_event();break;
     case OPEN:{if(!rows_ready()||page->list_revision!=page->status.data_revision||b.value<0||((b.value<CAL_ROWS)&&(size_t)b.value>=page->status.count)||((b.value>=CAL_ROWS)&&(size_t)(b.value-CAL_ROWS)>=page->status.upcoming_count))break;cal_row_t *r=b.value<CAL_ROWS?&page->status.rows[b.value]:&page->status.upcoming[b.value-CAL_ROWS];if(cal_runtime_event(r->occurrence.id,&page->draft)){page->occurrence=r->occurrence.original_day;page->source=page->mode;page->scroll[DETAIL]=0;page->mode=DETAIL;}break;}
-    case MORE:{const char *items[]={tr("搜索日程","Search events"),tr("日期跳转","Go to date"),tr("日期推算","Date calculation"),tr("导入日历","Import calendar"),tr("导出日历","Export calendar"),tr("设置","Settings")};choice(tr("日历","Calendar"),items,6,MENU,-1);return;}
-    case MENU:modal_close();if(b.value==0){page->mode=SEARCH;page->offset=0;request_rows();}else if(b.value==1){date_picker(0);return;}else if(b.value==2){page->mode=CALCULATE;page->calc_date=page->selected;}else if(b.value==3){epd_file_picker_open(page->screen,".ics;.calbak",file_selected,NULL);}else if(b.value==4){const char *items[]={tr("完整备份 · 内部存储","Full backup · Internal"),tr("ICS · 内部存储","ICS · Internal"),tr("完整备份 · TF 卡","Full backup · TF card"),tr("ICS · TF 卡","ICS · TF card")};choice(tr("导出日历","Export calendar"),items,4,EXPORT,-1);return;}else page->mode=SETTINGS;break;
+    case MORE:{const char *items[]={tr("搜索日程","Search events"),tr("日期跳转","Go to date"),tr("日期推算","Date calculation"),tr("设为休眠日历","Set as sleep cover"),tr("导入日历","Import calendar"),tr("导出日历","Export calendar"),tr("设置","Settings")};choice(tr("日历","Calendar"),items,7,MENU,-1);return;}
+    case MENU:modal_close();if(b.value==0){page->mode=SEARCH;page->offset=0;request_rows();}else if(b.value==1){date_picker(0);return;}else if(b.value==2){page->mode=CALCULATE;page->calc_date=page->selected;}else if(b.value==3){cal_publish_sleep_cover();return;}else if(b.value==4){epd_file_picker_open(page->screen,".ics;.calbak",file_selected,NULL);}else if(b.value==5){const char *items[]={tr("完整备份 · 内部存储","Full backup · Internal"),tr("ICS · 内部存储","ICS · Internal"),tr("完整备份 · TF 卡","Full backup · TF card"),tr("ICS · TF 卡","ICS · TF card")};choice(tr("导出日历","Export calendar"),items,4,EXPORT,-1);return;}else page->mode=SETTINGS;break;
     case IMPORT:modal_close();if(cal_runtime_submit(b.value==2?CAL_CANCEL_IMPORT:CAL_IMPORT,NULL,0,0,b.value==1,NULL,NULL)){page->waiting=true;page->completed=page->status.completed;}break;
     case EXPORT:{char path[128];snprintf(path,sizeof(path),"%s/Exports/calendar-%ld.%s",b.value>=2?"/sdcard":"/flash/data/calendr",(long)system_time_get_utc(),b.value%2?"ics":"calbak");modal_close();if(cal_runtime_submit(CAL_EXPORT,NULL,0,0,false,path,NULL)){page->waiting=true;page->completed=page->status.completed;}break;}
     case EDIT_EVENT:if(page->draft.rule.repeat){const char *items[]={tr("仅本次","This occurrence"),tr("整个系列","Entire series")};choice(tr("编辑日程","Edit event"),items,2,EDIT_SCOPE,-1);return;}b.value=1;/* fall through */
@@ -671,8 +770,8 @@ static void message(gui_app_msg_type_t msg,void *parameter)
         page->selected=today();if(!epd_date_valid(page->selected))page->selected=(epd_date_t){2026,1,1};page->calc_date=page->selected;page->calc_days=30;page->view=page->status.ready?page->status.preferences.default_view:1;page->filter=-1;page->pending_id=intent_id;page->minute=-1;
         request_rows();rebuild();page->timer=lv_timer_create(minute_due,60000,NULL);if(page->timer)lv_timer_pause(page->timer);
     }else{page=*slot;if(!page)return;if(msg==GUI_APP_MSG_ONRESUME){epd_app_header_refresh(page->screen);if(page->timer){lv_timer_resume(page->timer);minute_due(page->timer);}else cal_ui_update();}
-        else if(msg==GUI_APP_MSG_ONPAUSE){cal_ui_flush();if(page->timer)lv_timer_pause(page->timer);}
-        else if(msg==GUI_APP_MSG_ONSTOP){bool saved=cal_ui_flush();if(page->input&&!page->retired)field_close();cal_runtime_ui_closed(!page->retired&&!page->waiting&&page->mode==EDIT&&page->dirty&&!saved?&page->draft:NULL,page->occurrence,page->instance);epd_file_picker_cancel(page->screen);modal_close();if(page->timer)lv_timer_delete(page->timer);cal_event_clear(&page->draft);cal_event_clear(&page->original);cal_free(page);*slot=NULL;page=NULL;}}
+        else if(msg==GUI_APP_MSG_ONPAUSE){body_scroll_anim_end();cal_ui_flush();if(page->timer)lv_timer_pause(page->timer);}
+        else if(msg==GUI_APP_MSG_ONSTOP){body_scroll_anim_end();bool saved=cal_ui_flush();if(page->input&&!page->retired)field_close();cal_runtime_ui_closed(!page->retired&&!page->waiting&&page->mode==EDIT&&page->dirty&&!saved?&page->draft:NULL,page->occurrence,page->instance);epd_file_picker_cancel(page->screen);modal_close();if(page->timer)lv_timer_delete(page->timer);cal_event_clear(&page->draft);cal_event_clear(&page->original);cal_free(page);*slot=NULL;page=NULL;}}
 }
 int app_main(intent_t intent)
 {

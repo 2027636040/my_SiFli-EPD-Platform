@@ -74,6 +74,7 @@ typedef struct
     uint32_t content_size;
     words_entry_t view;
     const char *fields[WORDS_FIELD_COUNT];
+    int32_t next_interval_sec[4];
 } words_result_t;
 
 bool words_result_reserve(words_result_t *result, uint32_t size);

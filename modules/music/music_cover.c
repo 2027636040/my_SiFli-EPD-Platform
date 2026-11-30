@@ -119,9 +119,8 @@ static bool decode_image(cover_job_t *job, const char *path,
             unsigned sy = (uint64_t)y * decoder.height / image->height;
             for (unsigned x = 0; x < image->width; ++x) {
                 unsigned sx = (uint64_t)x * decoder.width / image->width;
-                uint8_t gray = decoder.gray[(size_t)sy * decoder.width + sx];
                 image->pixels[(size_t)y * image->width + x] =
-                    (uint16_t)((gray >> 3) << 11 | (gray >> 2) << 5 | (gray >> 3));
+                    decoder.gray[(size_t)sy * decoder.width + sx];
             }
         }
     } else ok = false;

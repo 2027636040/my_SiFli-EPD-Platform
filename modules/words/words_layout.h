@@ -28,7 +28,7 @@ static inline void words_button_box(lv_obj_t *object, int x, int y, int width, i
     lv_obj_set_style_text_font(label, epd_app_font_role(EPD_FONT_BODY), 0);
     lv_obj_set_width(label, width - epd_ui_px(24));
     lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
-    lv_obj_set_height(label, LV_MIN(height - epd_ui_px(8), words_line(EPD_FONT_BODY) * 2));
+    lv_obj_set_height(label, LV_SIZE_CONTENT);
     lv_obj_center(label);
 }
 

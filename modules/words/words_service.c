@@ -227,7 +227,7 @@ static int collection_new(void)
     return -1;
 }
 
-static bool next_card(input_t *input, words_result_t *result, int64_t now)
+static bool next_card(input_t *input, words_result_t *result, int64_t now, int32_t day)
 {
     words_config_t *config = words_store_config();
     const words_index_t *index = words_store_index();
@@ -276,6 +276,24 @@ static bool next_card(input_t *input, words_result_t *result, int64_t now)
     if (config->pending != (uint32_t)selected + 1)
     { config->pending = selected + 1; words_store_config_changed(); }
     if (!saved_entry(input, result, selected)) return false;
+    {
+        words_record_t cur, pred;
+        if (words_store_get((uint32_t)selected, &cur))
+        {
+            for (unsigned r = 0; r < 4; ++r)
+            {
+                if (words_record_rate(&cur, (words_rating_t)(r + 1), now, day, &pred) && pred.card.due > now)
+                {
+                    int64_t delta = pred.card.due - now;
+                    result->next_interval_sec[r] = delta > INT32_MAX ? INT32_MAX : (int32_t)delta;
+                }
+                else
+                {
+                    result->next_interval_sec[r] = 0;
+                }
+            }
+        }
+    }
     if (active_slot != (uint32_t)selected + 1 || !card_token) ++card_token;
     if (!card_token) ++card_token;
     active_slot = selected + 1; result->token = card_token;
@@ -355,7 +373,7 @@ static bool execute(input_t *input, words_result_t *result, bool ready)
     }
     case WORDS_DETAIL: ok = read_entry(input, result); break;
     case WORDS_HOME: home_scope(input, result); break;
-    case WORDS_NEXT: ok = next_card(input, result, now); break;
+    case WORDS_NEXT: ok = next_card(input, result, now, day); break;
     case WORDS_RATE:
     {
         if (!job->slot || job->slot != active_slot || job->token != card_token)
@@ -368,7 +386,7 @@ static bool execute(input_t *input, words_result_t *result, bool ready)
         if (!put_record(job->slot - 1, &old, &value, day)) return false;
         ++card_token; active_slot = 0;
         words_store_config()->pending = 0; words_store_config_changed(); result->accepted = true;
-        if (!stale(job)) ok = next_card(input, result, now);
+        if (!stale(job)) ok = next_card(input, result, now, day);
         break;
     }
     case WORDS_COLLECT:
@@ -390,7 +408,7 @@ static bool execute(input_t *input, words_result_t *result, bool ready)
             /* Re-evaluate scope membership after removing an unseen collection card. */
             words_store_config()->pending = words_store_config()->cursor = 0;
             words_store_config_changed(); active_slot = 0;
-            if (job->token) ok = next_card(input, result, now);
+            if (job->token) ok = next_card(input, result, now, day);
         }
         break;
     }
