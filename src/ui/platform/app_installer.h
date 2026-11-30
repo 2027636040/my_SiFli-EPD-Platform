@@ -31,6 +31,8 @@ typedef enum
     APP_JOB_MESSAGE_INSTALLED,
     APP_JOB_MESSAGE_INSTALL_FAILED,
     APP_JOB_MESSAGE_COMMITTED_CLEANUP_FAILED,
+    APP_JOB_MESSAGE_WRONG_TARGET,
+    APP_JOB_MESSAGE_MISSING_IMPORT,
 } app_job_message_t;
 typedef enum
 {
@@ -45,8 +47,13 @@ typedef struct
     app_job_message_t message;
     app_job_phase_t phase;
     uint64_t completed_bytes, total_bytes;
+    bool code_committed;
+    bool data_pending_recovery;
 } app_job_result_t;
 const char *app_installer_phase_name(app_job_phase_t phase);
+/* Stable ASCII protocol reason code for Portal/CLI callers. */
+const char *app_installer_reason_code(app_job_message_t message);
+void app_installer_missing_symbol(char *out, size_t capacity);
 /* UI-thread translation of the worker's semantic result. */
 const char *app_installer_message(app_job_message_t message);
 bool app_installer_start_uninstall(const char *id, storage_volume_t volume, uint32_t *ticket);

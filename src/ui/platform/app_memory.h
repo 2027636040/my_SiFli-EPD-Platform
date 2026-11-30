@@ -24,5 +24,6 @@ void app_memory_load_begin(app_memory_load_watch_t *watch);
 void app_memory_load_end(app_memory_load_watch_t *watch);
 app_memory_load_watch_t *app_memory_load_current(void);
 void app_memory_load_failed(size_t physical);
+void app_memory_load_busy(void);
 
 #endif

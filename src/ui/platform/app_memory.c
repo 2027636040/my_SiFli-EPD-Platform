@@ -43,6 +43,12 @@ void app_memory_load_failed(size_t physical)
     if (watch && physical > watch->contiguous) watch->contiguous = physical;
 }
 
+void app_memory_load_busy(void)
+{
+    app_memory_load_watch_t *watch = app_memory_load_current();
+    if (watch) watch->busy = true;
+}
+
 void gui_app_context_start_failed(const char *app_id, int error)
 {
     app_memory_load_watch_t *watch = app_memory_load_current();
@@ -58,6 +64,11 @@ L2_RET_BSS_SECT_END
 static void *font_pixels_alloc(size_t size, lv_color_format_t format)
 {
     LV_UNUSED(format);
+#if defined(LV_DRAW_BUF_ALIGN) && (LV_DRAW_BUF_ALIGN > 1)
+    if (size > SIZE_MAX - 2u * (size_t)LV_DRAW_BUF_ALIGN) return NULL;
+    size = ((size + (size_t)LV_DRAW_BUF_ALIGN - 1u) / (size_t)LV_DRAW_BUF_ALIGN) *
+           (size_t)LV_DRAW_BUF_ALIGN + (size_t)LV_DRAW_BUF_ALIGN - 1u;
+#endif
     return epd_app_alloc(size, EPD_APP_PSRAM);
 }
 #endif

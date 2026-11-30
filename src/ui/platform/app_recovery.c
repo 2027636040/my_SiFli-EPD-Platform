@@ -4,7 +4,7 @@
 #include <dfs_posix.h>
 #include <rthw.h>
 #include <string.h>
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
 #include <finsh.h>
 #endif
 
@@ -105,7 +105,7 @@ rt_err_t app_recovery_set_next_boot(bool enabled)
     return saved ? RT_EOK : -RT_EIO;
 }
 
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
 static int recovery(int argc, char **argv)
 {
     rt_err_t result = RT_EOK;

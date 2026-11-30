@@ -56,8 +56,8 @@ void ui_scale_apply(unsigned index)
 
 const lv_font_t *epd_ui_font_at(unsigned index, epd_font_role_t role)
 {
-    static const unsigned roles[] = {1, 0, 2, 3, 4};
-    if (index >= 5 || (unsigned)role >= 5 || !ui_scale_ready(index)) return NULL;
+    static const unsigned roles[] = {1, 0, 2, 3, 4, 5, 6};
+    if (index >= 5 || (unsigned)role >= 7 || !ui_scale_ready(index)) return NULL;
     return ui_font_at(index, roles[role]);
 }
 

@@ -15,7 +15,7 @@ typedef struct shared_image {
     epd_resource_t resource;
     uint64_t key;
     lv_image_dsc_t image;
-    uint32_t revision, volume_revision, session;
+    uint32_t revision, session;
     size_t source_bytes, allocation;
     time_t modified;
     char path[256];
@@ -123,6 +123,28 @@ void epd_app_image_release(lv_obj_t *image)
 }
 RTM_EXPORT(epd_app_image_release);
 
+static bool image_invalidate_resource(epd_resource_t resource)
+{
+    epd_memory_owner_t previous = epd_memory_owner_enter_trusted(EPD_MEMORY_OWNER_SYSTEM);
+    if (previous == EPD_MEMORY_OWNER_INVALID) return false;
+    int result = epd_resource_invalidate(resource);
+    epd_memory_owner_leave_trusted(previous);
+    return result == EPD_RESOURCE_OK;
+}
+
+static bool image_reclaim_unreferenced(void)
+{
+    bool invalidated = false;
+    for (shared_image_t *p = images; p; p = p->next) {
+        epd_resource_snapshot_t snapshot;
+        if (epd_resource_get(p->resource, &snapshot) == EPD_RESOURCE_OK &&
+            !snapshot.invalidated && !snapshot.references && !snapshot.pins)
+            invalidated |= image_invalidate_resource(p->resource);
+    }
+    if (invalidated) epd_resource_runtime_ui(32);
+    return invalidated;
+}
+
 bool epd_app_image_set(lv_obj_t *image, const char *path, const lv_image_dsc_t *fallback)
 {
     if (!image) return false;
@@ -139,16 +161,24 @@ bool epd_app_image_set(lv_obj_t *image, const char *path, const lv_image_dsc_t *
     struct stat st;
     bool valid = storage_path_available(path) && !storage_file_writers(path) && stat(path, &st) == 0 &&
         S_ISREG(st.st_mode) && st.st_size > sizeof(lv_image_header_t) && st.st_size <= 256 * 1024;
-    uint32_t revision = storage_path_revision(path), volume_revision = storage_volume_revision(volume), session = storage_card_session();
+    uint32_t revision = storage_path_revision(path);
+    uint32_t session = volume == STORAGE_SD ? storage_card_session() : 0;
     storage_unlock();
     if (!valid) goto failed;
     shared_image_t *shared = NULL;
+    bool stale_invalidated = false;
     for (shared_image_t *p = images; p; p = p->next) {
+        if (strcmp(p->path, path)) continue;
         epd_resource_snapshot_t snapshot;
-        if (p->revision == revision && p->volume_revision == volume_revision && p->session == session &&
-            p->source_bytes == (size_t)st.st_size && p->modified == st.st_mtime && !strcmp(p->path, path) &&
-            epd_resource_get(p->resource, &snapshot) == EPD_RESOURCE_OK && !snapshot.invalidated) { shared = p; break; }
+        bool alive = epd_resource_get(p->resource, &snapshot) == EPD_RESOURCE_OK && !snapshot.invalidated;
+        if (!shared && alive && p->revision == revision && p->session == session &&
+            p->source_bytes == (size_t)st.st_size && p->modified == st.st_mtime) {
+            shared = p;
+        } else if (alive) {
+            stale_invalidated |= image_invalidate_resource(p->resource);
+        }
     }
+    if (stale_invalidated) epd_resource_runtime_ui(16);
     if (item && item->shared == shared && shared) return true;
     epd_app_image_release(image);
     if (!item) {
@@ -163,8 +193,9 @@ bool epd_app_image_set(lv_obj_t *image, const char *path, const lv_image_dsc_t *
         epd_memory_owner_t previous = epd_memory_owner_enter_trusted(EPD_MEMORY_OWNER_SYSTEM);
         if (previous == EPD_MEMORY_OWNER_INVALID) goto failed;
         storage_lock();
-        valid = storage_path_available(path) && storage_session_valid(volume, session) &&
-            revision == storage_path_revision(path) && volume_revision == storage_volume_revision(volume) &&
+        valid = storage_path_available(path) &&
+            (volume != STORAGE_SD || storage_session_valid(volume, session)) &&
+            revision == storage_path_revision(path) &&
             !storage_file_writers(path) && lv_image_decoder_get_info(path, &header) == LV_RESULT_OK &&
             (header.flags & LV_IMAGE_FLAGS_EZIP) && header.w && header.h && header.w <= 2048 && header.h <= 2048;
         lv_image_decoder_args_t args = {.no_cache = true};
@@ -181,7 +212,7 @@ bool epd_app_image_set(lv_obj_t *image, const char *path, const lv_image_dsc_t *
                 memcpy(pixels, buffer->data, buffer->data_size);
                 shared->image.data = pixels; shared->image.data_size = buffer->data_size;
                 strcpy(shared->path, path); shared->source_bytes = (size_t)st.st_size; shared->modified = st.st_mtime;
-                shared->revision = revision; shared->volume_revision = volume_revision; shared->session = session;
+                shared->revision = revision; shared->session = session;
                 shared->key = ++image_serial;
 #ifdef PSRAM_CACHE_WB
                 mpu_dcache_clean(pixels, buffer->data_size);
@@ -203,6 +234,12 @@ bool epd_app_image_set(lv_obj_t *image, const char *path, const lv_image_dsc_t *
         epd_resource_adopt(item->activity, image_provider, &descriptor, shared, shared->allocation, &item->reference) :
         epd_resource_acquire(item->activity, image_provider, &descriptor, NULL, NULL, EPD_RESOURCE_UI, &item->reference);
     if (previous != EPD_MEMORY_OWNER_INVALID) epd_memory_owner_leave_trusted(previous);
+    if (fresh && result == EPD_RESOURCE_CAPACITY && image_reclaim_unreferenced()) {
+        previous = epd_memory_owner_enter_trusted(activity.owner);
+        result = previous == EPD_MEMORY_OWNER_INVALID ? EPD_RESOURCE_STOPPED :
+            epd_resource_adopt(item->activity, image_provider, &descriptor, shared, shared->allocation, &item->reference);
+        if (previous != EPD_MEMORY_OWNER_INVALID) epd_memory_owner_leave_trusted(previous);
+    }
     if (result != EPD_RESOURCE_ACCEPTED) { if (fresh) epd_app_free(shared); goto failed; }
     if (fresh) {
         epd_resource_ref_get(item->reference, &shared->resource);

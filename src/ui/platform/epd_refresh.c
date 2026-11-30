@@ -18,10 +18,13 @@
 #include "src/core/lv_refr_private.h"
 #include "src/misc/lv_area_private.h"
 #include "src/widgets/image/lv_image_private.h"
+#if defined(DRV_EPIC_NEW_API) && defined(EPD_DISPLAY_CHUNKS)
+#include "lv_draw_epic.h"
+#endif
 #include <string.h>
 #include <rthw.h>
 #include <rtm.h>
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
 #include <finsh.h>
 #endif
 
@@ -35,15 +38,15 @@ static lv_obj_t *landscape_screen;
 #ifdef EPD_LCD_COMPLETION_EVENT
 typedef rt_err_t (*lcd_tx_complete_t)(rt_device_t device, void *buffer);
 L2_RET_BSS_SECT_BEGIN(lcd_completion)
-static struct rt_work lcd_completion_work L2_RET_BSS_SECT(lcd_completion);
+static rt_device_t lcd_completion_dev L2_RET_BSS_SECT(lcd_completion);
 static lcd_tx_complete_t lcd_tx_complete L2_RET_BSS_SECT(lcd_completion);
 static volatile bool lcd_completion_pending L2_RET_BSS_SECT(lcd_completion);
 L2_RET_BSS_SECT_END
 
-static void notify_lcd_completion(struct rt_work *work, void *data)
+static void drain_lcd_completion(void)
 {
-    (void)work;
-    rt_device_t lcd = data;
+    rt_device_t lcd = lcd_completion_dev;
+    if (!lcd) return;
     bool busy = false;
     rt_device_control(lcd, RTGRAPHIC_CTRL_GET_BUSY, &busy);
     if (busy)
@@ -53,14 +56,15 @@ static void notify_lcd_completion(struct rt_work *work, void *data)
         struct rt_device_graphic_info info;
         rt_device_control(lcd, RTGRAPHIC_CTRL_GET_INFO, &info);
     }
-    lcd_completion_pending = true;
-    epd_power_notify();
 }
 
 static rt_err_t display_tx_complete(rt_device_t lcd, void *buffer)
 {
     rt_err_t result = lcd_tx_complete(lcd, buffer);
-    rt_work_submit(&lcd_completion_work, 0);
+    /* Wake the UI thread directly instead of hopping through the low-priority
+     * (prio 25) system workqueue, eliminating inter-frame scheduling jitter. */
+    lcd_completion_pending = true;
+    epd_power_notify();
     return result;
 }
 
@@ -69,7 +73,7 @@ rt_err_t __real_rt_device_set_tx_complete(rt_device_t device, lcd_tx_complete_t 
 rt_err_t __wrap_rt_device_set_tx_complete(rt_device_t device, lcd_tx_complete_t callback)
 {
     /* Keep the SDK's LVGL callback and the board's prepared-frame callback. */
-    if (refresh_display && callback && device == lcd_completion_work.work_data)
+    if (refresh_display && callback && device == lcd_completion_dev)
     {
         lcd_tx_complete = callback;
         callback = display_tx_complete;
@@ -80,8 +84,8 @@ rt_err_t __wrap_rt_device_set_tx_complete(rt_device_t device, lcd_tx_complete_t 
 
 typedef enum
 {
-    CHANGE_NONE, CHANGE_STATUS, CHANGE_INPUT, CHANGE_INPUT_STATUS, CHANGE_CONTENT,
-    CHANGE_FULL, CHANGE_APP_FULL, CHANGE_CLEAN_FULL
+    CHANGE_NONE, CHANGE_STATUS, CHANGE_A2, CHANGE_FAST, CHANGE_INPUT,
+    CHANGE_INPUT_STATUS, CHANGE_CONTENT, CHANGE_FULL, CHANGE_APP_FULL, CHANGE_CLEAN_FULL
 } change_t;
 
 #ifdef EPD_DISPLAY_CHUNKS
@@ -102,6 +106,7 @@ typedef struct screen_region
     lv_obj_t *screen;
     lv_area_t area;
     bool has_status;
+    uint16_t anim_depth;
 #ifdef EPD_DISPLAY_CHUNKS
     screen_lut_t *lut;
 #endif
@@ -112,6 +117,8 @@ static lv_timer_t *handoff_timer;
 static screen_region_t *screen_regions;
 static lv_obj_t *foreground_screen;
 static char foreground_app[GUI_APP_ID_MAX_LEN], submitted_app[GUI_APP_ID_MAX_LEN];
+#define EPD_APP_SWITCH_FULL_PERIOD 3u
+static unsigned app_switch_since_full;
 static lv_obj_t *current_screen;
 static uint32_t page_generation;
 static change_t pending_change, submitted_change;
@@ -125,6 +132,14 @@ static uint32_t completed_at;
 static uint32_t submission;
 static bool synthetic_invalidate;
 static unsigned status_update_depth;
+#define UNLOCK_SETTLE_DELAY_MS 350u
+#define UNLOCK_SETTLE_RETRY_MS 100u
+static lv_timer_t *unlock_settle_timer;
+static lv_obj_t *unlock_settle_screen;
+static change_t unlock_settle_change = CHANGE_CONTENT;
+static bool unlock_fast_pending, unlock_frame_fast, unlock_prepared_fast, unlock_submitted_fast;
+static bool unlock_settle_pending, unlock_settling, unlock_frame_settle, unlock_prepared_settle;
+static uint32_t last_input_at;
 #ifdef EPD_DISPLAY_CHUNKS
 #define L8_BURST_IDLE_GAP_MS 1150u
 #define L8_CRISP_SETTLE_MS 1150u
@@ -143,6 +158,38 @@ static bool l8_pending_crisp, l8_crisp_settling, l8_crisp_armed;
 static uint32_t l8_stat_du_turns, l8_stat_gl_turns;
 static uint32_t l8_stat_crisp_armed, l8_stat_crisp_fired, l8_stat_crisp_done;
 static uint32_t l8_stat_crisp_deferred, l8_stat_crisp_retry, l8_stat_crisp_cancelled;
+#if defined(DRV_EPIC_NEW_API)
+static struct rt_semaphore rl_done_sem;
+static volatile uint32_t rl_inflight;
+static lv_display_rotation_t rl_frame_rot;
+static bool rl_frame_piped;
+static bool rl_band_enabled;
+
+static void epd_rl_band_cb(const EPIC_LayerConfigTypeDef *p_dst, lv_display_t *disp, uint32_t last)
+{
+    (void)disp;
+    if (p_dst && p_dst->data && p_dst->width > 0 && p_dst->height > 0)
+    {
+        uint16_t x0 = (uint16_t)p_dst->x_offset;
+        uint16_t y0 = (uint16_t)p_dst->y_offset;
+        uint16_t x1 = (uint16_t)(p_dst->x_offset + p_dst->width - 1);
+        uint16_t y1 = (uint16_t)(p_dst->y_offset + p_dst->height - 1);
+        if (rl_frame_piped)
+        {
+            if (rl_frame_rot == LV_DISPLAY_ROTATION_270)
+                epd_display_pipe_l8_landscape(p_dst->data, p_dst->total_width, x0, y0, x1, y1);
+            else
+                epd_display_pipe_l8_portrait(p_dst->data, p_dst->total_width, x0, y0, x1, y1);
+        }
+        else if (rl_frame_rot == LV_DISPLAY_ROTATION_270)
+            epd_display_prepare_l8_landscape(p_dst->data, p_dst->total_width, x0, y0, x1, y1);
+        else
+            epd_display_prepare_l8_portrait(p_dst->data, p_dst->total_width, x0, y0, x1, y1);
+    }
+    if (last)
+        rt_sem_release(&rl_done_sem);
+}
+#endif
 #endif
 typedef struct input_region {
     struct input_region *next;
@@ -191,9 +238,12 @@ static bool first_frame_waiting;
 /* Intermediate native-slider values share one display budget. Input, hardware
  * preview and release callbacks still run at their normal rate. */
 #define SLIDER_FRAME_INTERVAL_MS 100u
-static bool slider_dragging, slider_submitted;
+static bool slider_dragging, slider_submitted, slider_a2_used, slider_pipe_want, slider_pipe_active;
+static unsigned animation_depth;
+static bool animation_a2_used, animation_pipe_used, pipe_aborting;
 static uint32_t slider_submitted_at;
 static lv_indev_t *slider_pointer;
+static lv_obj_t *slider_obj;
 
 /* Only synchronous refreshes consume LVGL's dirty list while submission is
  * blocked. Keep their joined regions until LVGL can take them back. */
@@ -212,9 +262,138 @@ static struct
     bool allowed;
     bool interaction;
     bool first_chunk;
+    bool piped;
 } frame;
 
 static void schedule_handoff(void);
+static void arm_refresh_timer(void);
+static void select_screen(void);
+static void observe_completion(void);
+
+static bool pipe_wanted(void)
+{
+    return animation_depth > 0u || slider_pipe_want || slider_pipe_active;
+}
+
+static void sync_refr_timer_period(void)
+{
+    if (!refresh_display) return;
+    bool fast = animation_depth > 0u || slider_pipe_active;
+    lv_timer_set_period(lv_display_get_refr_timer(refresh_display), fast ? 22u : 100u);
+}
+
+static bool try_start_pipe(bool in_flush)
+{
+#ifdef EPD_DISPLAY_CHUNKS
+    if (!prepare_enabled || (locked && !lock_hold) || maintenance) return false;
+    if (epd_display_pipe_active())
+    {
+        if (animation_depth > 0u) animation_pipe_used = true;
+        if (slider_pipe_want && !slider_pipe_active)
+        {
+            slider_pipe_active = true;
+            sync_refr_timer_period();
+        }
+        return true;
+    }
+    if (in_flush)
+    {
+        observe_completion();
+        if (completion_pending || (retry_pending && !maintenance) ||
+            prepared || !lv_refreshing_done())
+            return false;
+    }
+    else if (!epd_refresh_idle()) return false;
+    epd_display_set_rail_keepalive_ms(1250u);
+    epd_display_set_vcom_keepalive_ms(150u);
+    /* Use DU_FAST-strength strictly zero-DC bipolar drive (12B / 2B+14W) so
+     * GL16-drawn controls erase cleanly in-flight without leaving heavy ghosts. */
+    if (epd_display_pipe_begin(12u, 14u, 2u))
+    {
+        pipe_aborting = false;
+        if (animation_depth > 0u) animation_pipe_used = true;
+        if (slider_pipe_want)
+        {
+            slider_pipe_active = true;
+            sync_refr_timer_period();
+        }
+        return true;
+    }
+#else
+    (void)in_flush;
+#endif
+    return false;
+}
+
+static void cancel_animation(void)
+{
+#ifdef EPD_DISPLAY_CHUNKS
+    if (epd_display_pipe_active())
+    {
+        if (!pipe_aborting)
+            epd_display_pipe_end(false);
+    }
+    else
+        pipe_aborting = false;
+#endif
+    bool had_fast = animation_depth > 0u || slider_pipe_active;
+    animation_depth = 0u;
+    animation_a2_used = false;
+    animation_pipe_used = false;
+    slider_pipe_want = false;
+    slider_pipe_active = false;
+    for (screen_region_t *r = screen_regions; r; r = r->next)
+        r->anim_depth = 0u;
+    if (had_fast) sync_refr_timer_period();
+}
+
+void epd_refresh_abort_animation(void)
+{
+    lock_hold = false;
+#ifdef EPD_DISPLAY_CHUNKS
+    if (epd_display_pipe_active())
+    {
+        pipe_aborting = true;
+        epd_display_pipe_abort();
+    }
+    else
+        pipe_aborting = false;
+#endif
+    bool had_fast = animation_depth > 0u || slider_pipe_active;
+    animation_depth = 0u;
+    animation_a2_used = false;
+    animation_pipe_used = false;
+    slider_pipe_want = false;
+    slider_pipe_active = false;
+    for (screen_region_t *r = screen_regions; r; r = r->next)
+        r->anim_depth = 0u;
+    if (had_fast) sync_refr_timer_period();
+    schedule_handoff();
+}
+
+static void finish_slider_drag(bool allow_settle)
+{
+    lv_obj_t *released_slider = slider_obj;
+    bool was_slider_pipe = slider_pipe_active;
+    bool settle = allow_settle && (slider_a2_used || was_slider_pipe) && released_slider &&
+                  lv_obj_is_valid(released_slider) &&
+                  lv_obj_get_screen(released_slider) == current_screen;
+    slider_dragging = false;
+    slider_a2_used = false;
+    slider_pipe_want = false;
+    slider_pipe_active = false;
+    slider_obj = NULL;
+    slider_pointer = NULL;
+    if (was_slider_pipe && animation_depth == 0u)
+    {
+        sync_refr_timer_period();
+#ifdef EPD_DISPLAY_CHUNKS
+        if (epd_display_pipe_active())
+            epd_display_pipe_end(settle && !locked && !maintenance);
+#endif
+    }
+    if (settle && !locked && !maintenance) lv_obj_invalidate(released_slider);
+}
 
 static uint32_t first_frame_delay(void)
 {
@@ -238,18 +417,20 @@ static void pointer_event(lv_event_t *event)
         first_frame_waiting = false;
         lv_obj_t *object = lv_event_get_param(event);
         slider_dragging = object && lv_obj_check_type(object, &lv_slider_class);
+        slider_obj = slider_dragging ? object : NULL;
         slider_pointer = slider_dragging ? lv_event_get_target(event) : NULL;
         slider_submitted = false;
+        slider_a2_used = false;
+        slider_pipe_want = slider_dragging && !locked && !maintenance;
+        slider_pipe_active = false;
+        if (slider_pipe_want) (void)try_start_pipe(false);
     }
     else if (code == LV_EVENT_RELEASED || code == LV_EVENT_INDEV_RESET ||
              code == LV_EVENT_DELETE)
     {
         if (code == LV_EVENT_RELEASED) epd_refresh_note_activity();
         if (slider_pointer == lv_event_get_target(event))
-        {
-            slider_dragging = false;
-            slider_pointer = NULL;
-        }
+            finish_slider_drag(true);
     }
     else return;
     schedule_handoff();
@@ -261,10 +442,10 @@ static uint32_t slider_delay(void)
      * The input state still reports the physical release. */
     if (slider_dragging && (!slider_pointer ||
         lv_indev_get_state(slider_pointer) != LV_INDEV_STATE_PRESSED))
-    {
-        slider_dragging = false;
-        slider_pointer = NULL;
-    }
+        finish_slider_drag(true);
+#ifdef EPD_DISPLAY_CHUNKS
+    if (slider_pipe_active && epd_display_pipe_active()) return 0;
+#endif
     if (locked || !slider_dragging || !slider_submitted || pending_change >= CHANGE_FULL ||
         lv_display_get_screen_active(refresh_display) != current_screen) return 0;
     uint32_t elapsed = lv_tick_elaps(slider_submitted_at);
@@ -273,8 +454,9 @@ static uint32_t slider_delay(void)
 
 static change_t merge_change(change_t left, change_t right)
 {
-    if ((left == CHANGE_INPUT && right == CHANGE_STATUS) ||
-        (left == CHANGE_STATUS && right == CHANGE_INPUT))
+    bool l_bin = (left == CHANGE_INPUT || left == CHANGE_FAST || left == CHANGE_A2);
+    bool r_bin = (right == CHANGE_INPUT || right == CHANGE_FAST || right == CHANGE_A2);
+    if ((l_bin && right == CHANGE_STATUS) || (left == CHANGE_STATUS && r_bin))
         return CHANGE_INPUT_STATUS;
     return left > right ? left : right;
 }
@@ -315,11 +497,30 @@ static void discard_prepared(bool redraw)
     l8_prepared_flags = 0;
     if (redraw)
     {
+        if (unlock_prepared_fast) unlock_fast_pending = true;
+        if (unlock_prepared_settle) unlock_settling = true;
         pending_change = merge_change(pending_change, prepared_change);
         redraw_pending = true;
     }
+    unlock_prepared_fast = false;
+    unlock_prepared_settle = false;
 }
 #endif
+
+static void unlock_settle_cancel(void)
+{
+    if (unlock_settle_timer) lv_timer_pause(unlock_settle_timer);
+    unlock_fast_pending = false;
+    unlock_frame_fast = false;
+    unlock_prepared_fast = false;
+    unlock_submitted_fast = false;
+    unlock_settle_pending = false;
+    unlock_settling = false;
+    unlock_frame_settle = false;
+    unlock_prepared_settle = false;
+    unlock_settle_screen = NULL;
+    unlock_settle_change = CHANGE_CONTENT;
+}
 
 static void forget_screen(lv_obj_t *screen)
 {
@@ -327,6 +528,8 @@ static void forget_screen(lv_obj_t *screen)
     if (landscape_screen == screen) landscape_screen = NULL;
     if (l8_burst_screen == screen) l8_burst_reset();
 #endif
+    if (unlock_settle_screen == screen || current_screen == screen)
+        unlock_settle_cancel();
     if (first_frame_screen == screen) {
         first_frame_screen = NULL;
         first_frame_waiting = false;
@@ -334,10 +537,15 @@ static void forget_screen(lv_obj_t *screen)
     if (foreground_screen == screen) foreground_screen = NULL;
     if (current_screen == screen)
     {
+        cancel_animation();
 #ifdef EPD_DISPLAY_CHUNKS
         discard_prepared(false);
 #endif
         current_screen = NULL;
+        slider_dragging = false;
+        slider_a2_used = false;
+        slider_obj = NULL;
+        slider_pointer = NULL;
         ++page_generation;
         ++dirty_generation;
         retry_pending = false;
@@ -354,6 +562,10 @@ static void screen_deleted(lv_event_t *event)
     screen_region_t **link = &screen_regions;
     while (*link && *link != region) link = &(*link)->next;
     if (*link) *link = region->next;
+    uint16_t held = region->anim_depth;
+    region->anim_depth = 0u;
+    if (region->screen != current_screen)
+        while (held--) epd_refresh_set_animation(false);
     forget_screen(region->screen);
 #ifdef EPD_DISPLAY_CHUNKS
     lut_release(region->lut);
@@ -441,10 +653,90 @@ void epd_refresh_status_area(lv_obj_t *screen, const lv_area_t *area)
 void epd_refresh_status_begin(void) { ++status_update_depth; }
 void epd_refresh_status_end(void) { --status_update_depth; }
 
+void epd_refresh_set_animation(bool enabled)
+{
+    if (enabled)
+    {
+        if (animation_depth == 0u)
+        {
+            animation_a2_used = false;
+            animation_pipe_used = false;
+        }
+        ++animation_depth;
+        sync_refr_timer_period();
+        (void)try_start_pipe(false);
+        return;
+    }
+    if (animation_depth == 0u) return;
+    --animation_depth;
+    if (animation_depth > 0u) return;
+    sync_refr_timer_period();
+#ifdef EPD_DISPLAY_CHUNKS
+    bool was_piped = epd_display_pipe_active();
+    if (was_piped && !slider_pipe_active) epd_display_pipe_end(true);
+#else
+    bool was_piped = false;
+#endif
+    bool settle = (animation_a2_used || animation_pipe_used || was_piped) &&
+                  current_screen && (!locked || lock_hold) && !maintenance;
+    animation_a2_used = false;
+    animation_pipe_used = false;
+    if (settle)
+    {
+        if (locked && lock_hold) interaction = true;
+        pending_change = merge_change(pending_change, CHANGE_CONTENT);
+        redraw_pending = true;
+        if (epd_refresh_can_prepare()) arm_refresh_timer();
+    }
+    schedule_handoff();
+}
+
+bool epd_app_animation_begin(lv_obj_t *screen)
+{
+    if (!refresh_display || !screen || screen != lv_display_get_screen_active(refresh_display))
+        return false;
+    select_screen();
+    screen_region_t *region = screen_region(screen);
+    if (!region || region->anim_depth == UINT16_MAX) return false;
+    ++region->anim_depth;
+    epd_refresh_set_animation(true);
+    return true;
+}
+RTM_EXPORT(epd_app_animation_begin);
+
+void epd_app_animation_end(lv_obj_t *screen)
+{
+    if (!screen) return;
+    for (screen_region_t *region = screen_regions; region; region = region->next)
+    {
+        if (region->screen == screen)
+        {
+            if (region->anim_depth > 0u)
+            {
+                --region->anim_depth;
+                epd_refresh_set_animation(false);
+            }
+            return;
+        }
+    }
+}
+RTM_EXPORT(epd_app_animation_end);
+
+bool epd_app_animation_ready(void)
+{
+#ifdef EPD_DISPLAY_CHUNKS
+    if (prepare_enabled) return animation_depth > 0u && epd_display_pipe_active();
+#endif
+    return animation_depth > 0u && epd_refresh_idle();
+}
+RTM_EXPORT(epd_app_animation_ready);
+
 static void select_screen(void)
 {
     lv_obj_t *screen = lv_display_get_screen_active(refresh_display);
     if (screen == current_screen) return;
+    cancel_animation();
+    unlock_settle_cancel();
 #ifdef EPD_DISPLAY_CHUNKS
     discard_prepared(false);
     l8_burst_reset();
@@ -452,6 +744,8 @@ static void select_screen(void)
     screen_region(screen);
     current_screen = screen;
     slider_dragging = false;
+    slider_a2_used = false;
+    slider_obj = NULL;
     slider_pointer = NULL;
     ++page_generation;
     ++dirty_generation;
@@ -536,6 +830,8 @@ static void observe_completion(void)
         l8_submitted_flags = 0;
 #endif
         const bool succeeded = panel_frame_succeeded();
+        bool was_unlock_fast = unlock_submitted_fast;
+        unlock_submitted_fast = false;
         app_service_ui_signal(EPD_SERVICE_UI_DISPLAY);
 #if defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED
         if (reader_timing_active() && reader_timing.submitted &&
@@ -549,6 +845,14 @@ static void observe_completion(void)
         {
             completed_once = true;
             completed_at = lv_tick_get();
+            if (was_unlock_fast && !locked && !maintenance && current_screen && unlock_settle_timer)
+            {
+                unlock_settle_screen = current_screen;
+                unlock_settle_pending = true;
+                lv_timer_set_period(unlock_settle_timer, UNLOCK_SETTLE_DELAY_MS);
+                lv_timer_reset(unlock_settle_timer);
+                lv_timer_resume(unlock_settle_timer);
+            }
 #ifdef EPD_DISPLAY_CHUNKS
             if (l8_flags & L8_FLAG_TURN)
             {
@@ -566,6 +870,11 @@ static void observe_completion(void)
                 current_screen == l8_burst_screen && ((l8_flags & L8_FLAG_DU) || !l8_crisp_armed))
             {
                 l8_arm_crisp_timer(L8_CRISP_SETTLE_MS);
+            }
+            if (pipe_wanted() && !prepared && pending_change < CHANGE_FULL &&
+                (!locked || lock_hold) && !maintenance && current_screen)
+            {
+                (void)try_start_pipe(false);
             }
 #endif
         }
@@ -599,12 +908,21 @@ bool epd_refresh_update_due(void)
     if (!refresh_display || maintenance ||
         !lv_display_get_screen_active(refresh_display)) return TRACE_GATE(false, "display");
     observe_completion();
-    /* Physical submission waits for the preceding panel refresh. */
+    /* Physical submission waits for the preceding panel refresh or aborting pipe. */
     if (completion_pending) return TRACE_GATE(false, "panel_pending");
+#ifdef EPD_DISPLAY_CHUNKS
+    if (epd_display_pipe_active())
+    {
+        if (!(animation_depth > 0u || slider_pipe_active))
+            return TRACE_GATE(false, "pipe_pending");
+    }
+    else
+        pipe_aborting = false;
+#endif
     if (lock_status_deferred()) return TRACE_GATE(false, "status_hold");
     if (first_frame_delay()) return TRACE_GATE(false, "first_frame");
     if (slider_delay()) return TRACE_GATE(false, "slider");
-    if (!locked) return TRACE_GATE(true, "allow");
+    if (!locked || (lock_hold && animation_depth > 0u)) return TRACE_GATE(true, "allow");
     if (lv_display_get_screen_active(refresh_display) != foreground_screen) return TRACE_GATE(false, "foreground_screen");
     return TRACE_GATE(retry_pending || interaction || !completed_once ||
                       lv_tick_elaps(completed_at) >= EPD_REFRESH_LOCK_INTERVAL_MS, "lock_interval");
@@ -615,10 +933,14 @@ static bool refresh_can_prepare(void)
 #ifdef EPD_DISPLAY_CHUNKS
     if (prepare_enabled)
     {
+        if ((animation_depth > 0u || slider_pipe_active) && epd_display_pipe_active() &&
+            (!locked || lock_hold) && !maintenance && current_screen)
+            return TRACE_GATE(true, "pipe");
         observe_completion();
         if (prepared) return TRACE_GATE(false, "prepared");
         if (!epd_display_can_prepare()) return TRACE_GATE(false, "display_prepare");
-        if (completion_pending) {
+        if (completion_pending || epd_display_pipe_active()) {
+            if (pipe_wanted()) return TRACE_GATE(false, "wait_pipe");
             if (locked) return TRACE_GATE(false, "locked");
             if (maintenance || !current_screen) return TRACE_GATE(false, "display");
             if (first_frame_delay()) return TRACE_GATE(false, "first_frame");
@@ -647,9 +969,13 @@ bool epd_refresh_can_prepare(void)
 static EpdDrawMode draw_mode(change_t change)
 {
     if (change >= CHANGE_FULL) return EPD_DRAW_MODE_FULL;
+    if (change == CHANGE_A2) return EPD_DRAW_MODE_A2;
+    if (change == CHANGE_FAST) return EPD_DRAW_MODE_FAST;
     if (change == CHANGE_INPUT) return EPD_DRAW_MODE_INPUT;
-    /* INPUT quantizes every dirty span. Mixed status/input frames retain gray
-     * targets with PARTIAL while remaining outside the AUTO full cadence. */
+    if (animation_depth > 0u && (change == CHANGE_INPUT_STATUS || change == CHANGE_STATUS))
+        return EPD_DRAW_MODE_A2;
+    /* INPUT/FAST/A2 quantize every dirty span. Mixed status/input frames retain
+     * gray targets with PARTIAL while remaining outside the AUTO full cadence. */
     return change == CHANGE_STATUS || change == CHANGE_INPUT_STATUS ?
            EPD_DRAW_MODE_PARTIAL : EPD_DRAW_MODE_AUTO;
 }
@@ -671,8 +997,15 @@ static void record_submission(bool used_interaction, uint32_t generation, change
     epd_display_stage_frame(submitted_lut ? submitted_lut->phases : NULL,
                             submitted_lut ? submitted_lut->count : 0, transition);
 #endif
+    if (change >= CHANGE_FULL)
+        app_switch_since_full = 0u;
     if (current_screen == foreground_screen && foreground_app[0])
+    {
+        bool switched = submitted_app[0] && strcmp(submitted_app, foreground_app) != 0;
         memcpy(submitted_app, foreground_app, sizeof(submitted_app));
+        if (switched && change < CHANGE_FULL)
+            ++app_switch_since_full;
+    }
     if (used_interaction) interaction = false;
     completion_pending = true;
     submitted_generation = generation;
@@ -701,11 +1034,20 @@ static void submit_prepared(void)
     prepared = false;
     uint8_t flags = l8_prepared_flags;
     l8_prepared_flags = 0;
-    uint32_t keepalive_ms = (flags & L8_FLAG_DU) ? 1250u :
-        ((flags & L8_FLAG_CRISP) || prepared_change >= CHANGE_FULL || locked || maintenance) ? 0u : 250u;
+    bool is_unlock_fast = unlock_prepared_fast;
+    bool is_unlock_settle = unlock_prepared_settle;
+    unlock_prepared_fast = false;
+    unlock_prepared_settle = false;
+    bool fast_burst = (flags & L8_FLAG_DU) || prepared_change == CHANGE_FAST ||
+                      prepared_change == CHANGE_A2 || prepared_change == CHANGE_INPUT;
+    uint32_t keepalive_ms = fast_burst ? 1250u :
+        ((flags & L8_FLAG_CRISP) || is_unlock_settle || prepared_change >= CHANGE_FULL || locked || maintenance) ? 0u : 250u;
+    uint32_t vcom_keepalive_ms = fast_burst && !locked && !maintenance ? 150u : 0u;
     epd_display_set_rail_keepalive_ms(keepalive_ms);
+    epd_display_set_vcom_keepalive_ms(vcom_keepalive_ms);
     record_submission(prepared_interaction, prepared_generation, prepared_change);
     l8_submitted_flags = flags;
+    unlock_submitted_fast = is_unlock_fast;
     epd_display_submit_prepared(draw_mode(prepared_change));
 }
 #endif
@@ -718,7 +1060,11 @@ bool epd_refresh_completed_once(void)
     bool completed = lcd_completion_pending;
     lcd_completion_pending = false;
     rt_hw_interrupt_enable(level);
-    if (completed) epd_refresh_process();
+    if (completed)
+    {
+        drain_lcd_completion();
+        epd_refresh_process();
+    }
     else
 #endif
         observe_completion();
@@ -733,7 +1079,7 @@ bool epd_refresh_idle(void)
     observe_completion();
     return !completion_pending && (!retry_pending || maintenance) && !refresh_display->flushing &&
 #ifdef EPD_DISPLAY_CHUNKS
-           !prepared &&
+           !prepared && !epd_display_pipe_active() &&
 #endif
            lv_refreshing_done();
 }
@@ -751,7 +1097,7 @@ static void schedule_handoff(void)
     uint32_t delay;
     if (completion_pending) {
 #ifdef EPD_LCD_COMPLETION_EVENT
-        if (lcd_completion_work.work_data)
+        if (lcd_completion_dev)
         {
             lv_timer_pause(handoff_timer);
             return;
@@ -771,6 +1117,9 @@ static void schedule_handoff(void)
         return;
     }
     else if (first_frame_delay()) delay = first_frame_delay();
+#ifdef EPD_DISPLAY_CHUNKS
+    else if (epd_display_pipe_active() && !pipe_wanted()) delay = 1;
+#endif
     else if (epd_refresh_update_due()) delay = 1;
     else if (!locked && slider_delay()) delay = slider_delay();
     else delay = EPD_REFRESH_LOCK_INTERVAL_MS - lv_tick_elaps(completed_at);
@@ -885,6 +1234,11 @@ void epd_refresh_set_locked(bool enabled)
 {
     locked = enabled;
     if (!enabled) lock_hold = false;
+    if (enabled)
+    {
+        cancel_animation();
+        unlock_settle_cancel();
+    }
 #ifdef EPD_DISPLAY_CHUNKS
     if (enabled) { discard_prepared(true); l8_burst_reset(); }
 #endif
@@ -895,6 +1249,7 @@ void epd_refresh_set_locked(bool enabled)
 void epd_refresh_set_lock_hold(bool enabled)
 {
     lock_hold = enabled;
+    if (!enabled && locked && animation_depth > 0u) cancel_animation();
     schedule_handoff();
 }
 
@@ -904,6 +1259,9 @@ void epd_refresh_set_maintenance(bool enabled)
     if (enabled)
     {
         interaction = false;
+        pipe_aborting = false;
+        cancel_animation();
+        unlock_settle_cancel();
 #ifdef EPD_DISPLAY_CHUNKS
         discard_prepared(true);
         l8_burst_reset();
@@ -915,9 +1273,10 @@ void epd_refresh_set_maintenance(bool enabled)
 
 void epd_refresh_note_activity(void)
 {
-#ifdef EPD_DISPLAY_CHUNKS
     uint32_t now = lv_tick_get();
-    l8_last_input_at = now ? now : 1u;
+    last_input_at = now ? now : 1u;
+#ifdef EPD_DISPLAY_CHUNKS
+    l8_last_input_at = last_input_at;
 #endif
 }
 
@@ -933,6 +1292,8 @@ static void request_full(change_t change)
 {
     if (!refresh_display) return;
     select_screen();
+    cancel_animation();
+    if (change >= CHANGE_FULL) unlock_settle_cancel();
 #ifdef EPD_DISPLAY_CHUNKS
     discard_prepared(true);
     l8_burst_pause_crisp();
@@ -947,6 +1308,26 @@ static void request_full(change_t change)
 void epd_refresh_request_full(void) { request_full(CHANGE_FULL); }
 void epd_refresh_request_clean_full(void) { request_full(CHANGE_CLEAN_FULL); }
 
+void epd_refresh_request_unlock_fast(void)
+{
+    if (!refresh_display || locked || maintenance) return;
+    select_screen();
+    if (!current_screen || pending_change == CHANGE_CLEAN_FULL) return;
+    change_t saved = pending_change >= CHANGE_FULL ? pending_change : CHANGE_CONTENT;
+    unlock_settle_cancel();
+#ifdef EPD_DISPLAY_CHUNKS
+    discard_prepared(false);
+    l8_burst_pause_crisp();
+#endif
+    unlock_settle_change = saved;
+    unlock_fast_pending = true;
+    pending_change = CHANGE_FAST;
+    redraw_pending = true;
+    ++dirty_generation;
+    retry_pending = false;
+    schedule_handoff();
+}
+
 void epd_refresh_update_orientation(void)
 {
 #ifdef EPD_DISPLAY_CHUNKS
@@ -959,10 +1340,13 @@ void epd_refresh_update_orientation(void)
     if (before == after) return;
 
     lv_draw_wait_for_finish();
+    cancel_animation();
     discard_prepared(false);
     l8_burst_reset();
     deferred.count = 0;
     slider_dragging = false;
+    slider_a2_used = false;
+    slider_obj = NULL;
     slider_pointer = NULL;
     ++page_generation;
     for (lv_indev_t *indev = lv_indev_get_next(NULL); indev; indev = lv_indev_get_next(indev))
@@ -1011,10 +1395,17 @@ static void page_lifecycle(const screen_t screen, gui_app_msg_type_t message)
             strncpy(foreground_app, app->id, sizeof(foreground_app) - 1);
             foreground_app[sizeof(foreground_app) - 1] = 0;
         }
-        /* A transient screen can resume during a switch without reaching the panel. */
+        /* A transient screen can resume during a switch without reaching the panel.
+         * Use flashless AUTO/GL by default and periodically schedule a single GC
+         * app-switch frame to prevent cross-app ghosting buildup. */
         if (object == lv_display_get_screen_active(refresh_display) &&
             submitted_app[0] && foreground_app[0] && strcmp(submitted_app, foreground_app))
-            request_full(CHANGE_APP_FULL);
+        {
+            if (app_switch_since_full + 1u >= EPD_APP_SWITCH_FULL_PERIOD)
+                request_full(CHANGE_APP_FULL);
+            else
+                request_full(CHANGE_CONTENT);
+        }
         else
             schedule_handoff();
     }
@@ -1040,12 +1431,33 @@ static void invalidated(lv_event_t *event)
     ++dirty_generation;
     screen_region_t *region = screen_region(current_screen);
     change_t change = input_area(area) ? CHANGE_INPUT : CHANGE_CONTENT;
+    if (change == CHANGE_CONTENT && slider_dragging && slider_obj &&
+        lv_obj_is_valid(slider_obj) && lv_obj_is_visible(slider_obj))
+    {
+        lv_area_t sb;
+        lv_obj_get_coords(slider_obj, &sb);
+        lv_area_increase(&sb, 16, 16);
+        if (area->x1 >= sb.x1 && area->y1 >= sb.y1 &&
+            area->x2 <= sb.x2 && area->y2 <= sb.y2)
+        {
+            change = CHANGE_A2;
+            slider_a2_used = true;
+        }
+    }
     if (status_update_depth ||
         (current_screen == foreground_screen && region && region->has_status &&
         area->x1 >= region->area.x1 && area->y1 >= region->area.y1 &&
          area->x2 <= region->area.x2 && area->y2 <= region->area.y2))
         change = CHANGE_STATUS;
-    pending_change = merge_change(pending_change, change);
+    if (animation_depth > 0u && change < CHANGE_FULL)
+    {
+        change = CHANGE_A2;
+        animation_a2_used = true;
+    }
+    if (unlock_fast_pending && change < CHANGE_FULL)
+        pending_change = CHANGE_FAST;
+    else
+        pending_change = merge_change(pending_change, change);
 }
 
 #ifdef EPD_DISPLAY_CHUNKS
@@ -1170,7 +1582,8 @@ static void l8_crisp_timer_cb(lv_timer_t *timer)
         l8_pending_crisp = false;
         return;
     }
-    if (!epd_refresh_idle() || !lv_display_is_invalidation_enabled(refresh_display))
+    if (!epd_refresh_idle() || animation_depth > 0u || slider_pipe_active ||
+        !lv_display_is_invalidation_enabled(refresh_display))
     {
         ++l8_stat_crisp_retry;
         l8_arm_crisp_timer(L8_CRISP_RETRY_MS);
@@ -1203,11 +1616,14 @@ static void l8_crisp_timer_cb(lv_timer_t *timer)
     schedule_handoff();
 }
 
-/* Bypass LVGL L8->RGB565->4bit round-trip for large unobscured L8 images (e.g. reader body). */
+/* Bypass LVGL composition for large unobscured L8 images (e.g. reader body). */
 static void try_prepare_l8_bypass(lv_display_t *display)
 {
     if (!prepare_enabled || !frame.allowed || !display || !display->act_scr ||
-        display->prev_scr || display->render_mode != LV_DISPLAY_RENDER_MODE_PARTIAL ||
+        display->prev_scr || (epd_display_pipe_active() && pipe_wanted()) || animation_depth > 0u ||
+        slider_pipe_active ||
+        (display->render_mode != LV_DISPLAY_RENDER_MODE_PARTIAL &&
+         display->render_mode != LV_DISPLAY_RENDER_MODE_DIRECT) ||
         !display->inv_p || !epd_display_can_prepare())
         return;
     lv_display_rotation_t rot = lv_display_get_rotation(display);
@@ -1247,13 +1663,18 @@ static void try_prepare_l8_bypass(lv_display_t *display)
         frame.page_generation = page_generation;
         frame.dirty_generation = dirty_generation;
         frame.change = pending_change;
+        frame.piped = false;
         pending_change = CHANGE_NONE;
+        unlock_frame_fast = unlock_fast_pending && frame.change == CHANGE_FAST;
+        unlock_fast_pending = false;
+        unlock_frame_settle = unlock_settling && frame.change >= CHANGE_CONTENT;
+        unlock_settling = false;
     }
 
     if (frame.change == CHANGE_CONTENT && !locked && !maintenance &&
         !ui_shell_modal_visible() && !app_card_prompt_visible())
     {
-        bool is_crisp = l8_crisp_settling;
+        bool is_crisp = l8_crisp_settling || unlock_frame_settle;
         l8_crisp_settling = false;
         if (l8_crisp_timer) lv_timer_pause(l8_crisp_timer);
         l8_crisp_armed = false;
@@ -1269,7 +1690,7 @@ static void try_prepare_l8_bypass(lv_display_t *display)
                 (in_flight || (l8_last_done_at && lv_tick_elaps(l8_last_done_at) <= L8_BURST_IDLE_GAP_MS));
             l8_burst_screen = current_screen;
             l8_frame_flags = rapid ? (L8_FLAG_TURN | L8_FLAG_DU) : L8_FLAG_TURN;
-            if (rapid) frame.change = CHANGE_INPUT;
+            if (rapid) frame.change = CHANGE_FAST;
         }
     }
     else if (frame.change >= CHANGE_FULL)
@@ -1314,11 +1735,56 @@ static void try_prepare_l8_bypass(lv_display_t *display)
             prepared_generation = frame.dirty_generation;
             prepared_interaction = frame.interaction;
             l8_prepared_flags = l8_frame_flags;
+            unlock_prepared_fast = unlock_frame_fast;
+            unlock_prepared_settle = unlock_frame_settle;
+            unlock_frame_fast = false;
+            unlock_frame_settle = false;
             submit_prepared();
         }
     }
 }
 #endif
+
+static void unlock_settle_timer_cb(lv_timer_t *timer)
+{
+    lv_timer_pause(timer);
+    if (!unlock_settle_pending || locked || maintenance || !refresh_display ||
+        current_screen != unlock_settle_screen ||
+        lv_display_get_screen_active(refresh_display) != current_screen ||
+        ui_shell_modal_visible() || app_card_prompt_visible())
+    {
+        unlock_settle_pending = false;
+        unlock_settle_screen = NULL;
+        return;
+    }
+    if (!epd_refresh_idle() || animation_depth > 0u || slider_pipe_active ||
+        !lv_display_is_invalidation_enabled(refresh_display))
+    {
+        lv_timer_set_period(timer, UNLOCK_SETTLE_RETRY_MS);
+        lv_timer_reset(timer);
+        lv_timer_resume(timer);
+        return;
+    }
+    if (last_input_at)
+    {
+        uint32_t since_input = lv_tick_elaps(last_input_at);
+        if (since_input < UNLOCK_SETTLE_DELAY_MS)
+        {
+            uint32_t remain = UNLOCK_SETTLE_DELAY_MS - since_input;
+            lv_timer_set_period(timer, remain ? remain : 1u);
+            lv_timer_reset(timer);
+            lv_timer_resume(timer);
+            return;
+        }
+    }
+    unlock_settle_pending = false;
+    unlock_settle_screen = NULL;
+    unlock_settling = true;
+    pending_change = merge_change(pending_change, unlock_settle_change);
+    unlock_settle_change = CHANGE_CONTENT;
+    redraw_pending = true;
+    epd_refresh_process();
+}
 
 static void display_event(lv_event_t *event)
 {
@@ -1340,6 +1806,7 @@ static void display_event(lv_event_t *event)
         frame.allowed = epd_refresh_can_prepare();
         frame.interaction = interaction;
         frame.first_chunk = true;
+        frame.piped = false;
 #ifdef EPD_DISPLAY_CHUNKS
         l8_frame_flags = 0;
 #endif
@@ -1381,6 +1848,7 @@ static void display_flush(lv_display_t *display, const lv_area_t *area, uint8_t 
         frame.page_generation = page_generation;
         frame.dirty_generation = dirty_generation;
         frame.change = pending_change;
+        frame.piped = false;
         pending_change = CHANGE_NONE;
         if (!frame.allowed)
         {
@@ -1390,6 +1858,32 @@ static void display_flush(lv_display_t *display, const lv_area_t *area, uint8_t 
                 if (!display->inv_area_joined[i])
                     deferred.areas[deferred.count++] = display->inv_areas[i];
         }
+        else
+        {
+            unlock_frame_fast = unlock_fast_pending && frame.change == CHANGE_FAST;
+            unlock_fast_pending = false;
+            unlock_frame_settle = unlock_settling && frame.change >= CHANGE_CONTENT;
+            unlock_settling = false;
+#ifdef EPD_DISPLAY_CHUNKS
+            if (prepare_enabled)
+            {
+                if (pipe_wanted() && !epd_display_pipe_active() &&
+                    frame.change < CHANGE_FULL)
+                    (void)try_start_pipe(true);
+                frame.piped = pipe_wanted() && epd_display_pipe_active();
+                if (frame.piped)
+                {
+                    if (animation_depth > 0u) animation_pipe_used = true;
+                    if (slider_dragging)
+                    {
+                        slider_submitted = true;
+                        slider_submitted_at = lv_tick_get();
+                        slider_a2_used = true;
+                    }
+                }
+            }
+#endif
+        }
     }
     if (!frame.allowed)
     {
@@ -1397,6 +1891,10 @@ static void display_flush(lv_display_t *display, const lv_area_t *area, uint8_t 
         {
             pending_change = merge_change(pending_change, frame.change);
         }
+#if defined(DRV_EPIC_NEW_API) && defined(EPD_DISPLAY_CHUNKS)
+        if (rl_band_enabled)
+            render_list_discard_main_frame();
+#endif
         /* Nothing was sent: release each LVGL chunk exactly once, including
          * the last chunk. Never retain a draw buffer or touch the mode queue. */
         lv_display_flush_ready(display);
@@ -1405,15 +1903,79 @@ static void display_flush(lv_display_t *display, const lv_area_t *area, uint8_t 
 #ifdef EPD_DISPLAY_CHUNKS
     if (prepare_enabled)
     {
+        bool piped = frame.piped;
+#if defined(DRV_EPIC_NEW_API)
+        if (render_list_get_current_frame_handle() != NULL)
+        {
+            rl_frame_rot = lv_display_get_rotation(display);
+            rl_frame_piped = piped;
+            ++rl_inflight;
+            if (render_list_submit_main_frame_area(area) != 0)
+                --rl_inflight;
+        }
+        lv_display_flush_ready(display);
+        if (last)
+        {
+            while (rl_inflight > 0u)
+            {
+                rt_err_t wait_err = rt_sem_take(&rl_done_sem, rt_tick_from_millisecond(5000));
+                RT_ASSERT(wait_err == RT_EOK);
+                (void)wait_err;
+                --rl_inflight;
+            }
+            lv_draw_epic_release_deferred_resources();
+            if (piped)
+            {
+                epd_display_pipe_commit();
+                ++submission;
+            }
+            else if (frame.page_generation != page_generation)
+                epd_display_discard_prepared();
+            else
+            {
+                if (!l8_frame_flags && frame.change >= CHANGE_CONTENT)
+                {
+                    l8_bypass_scan_t s = {0};
+                    if (frame.change >= CHANGE_FULL || !l8_find_bypass(display, &s))
+                        l8_burst_pause_crisp();
+                }
+                prepared = true;
+                prepared_change = frame.change;
+                prepared_generation = frame.dirty_generation;
+                prepared_interaction = frame.interaction;
+                l8_prepared_flags = l8_frame_flags;
+                unlock_prepared_fast = unlock_frame_fast;
+                unlock_prepared_settle = unlock_frame_settle;
+                unlock_frame_fast = false;
+                unlock_frame_settle = false;
+                submit_prepared();
+            }
+        }
+        return;
+#else
         const lv_layer_t *layer = display->layer_head;
         uint32_t stride = layer->draw_buf->header.stride;
         unsigned x = area->x1 - display->offset_x - layer->buf_area.x1;
         unsigned y = area->y1 - display->offset_y - layer->buf_area.y1;
-        const uint8_t *source = pixels + y * stride + x * 2u;
+        const uint8_t *source = pixels + y * stride + x;
+        if (piped)
+        {
+            if (lv_display_get_rotation(display) == LV_DISPLAY_ROTATION_270)
+                epd_display_pipe_l8_landscape(source, stride, area->x1, area->y1, area->x2, area->y2);
+            else
+                epd_display_pipe_l8_portrait(source, stride, area->x1, area->y1, area->x2, area->y2);
+            lv_display_flush_ready(display);
+            if (last)
+            {
+                epd_display_pipe_commit();
+                ++submission;
+            }
+            return;
+        }
         if (lv_display_get_rotation(display) == LV_DISPLAY_ROTATION_270)
-            epd_display_prepare_landscape(source, stride, area->x1, area->y1, area->x2, area->y2);
+            epd_display_prepare_l8_landscape(source, stride, area->x1, area->y1, area->x2, area->y2);
         else
-            epd_display_prepare_chunk(source, stride, area->x1, area->y1, area->x2, area->y2);
+            epd_display_prepare_l8_portrait(source, stride, area->x1, area->y1, area->x2, area->y2);
         lv_display_flush_ready(display);
         if (last && frame.page_generation != page_generation)
             epd_display_discard_prepared();
@@ -1430,15 +1992,23 @@ static void display_flush(lv_display_t *display, const lv_area_t *area, uint8_t 
             prepared_generation = frame.dirty_generation;
             prepared_interaction = frame.interaction;
             l8_prepared_flags = l8_frame_flags;
+            unlock_prepared_fast = unlock_frame_fast;
+            unlock_prepared_settle = unlock_frame_settle;
+            unlock_frame_fast = false;
+            unlock_frame_settle = false;
             submit_prepared();
         }
         return;
+#endif
     }
 #endif
     if (last)
     {
         epd_wave_submit_frame(draw_mode(frame.change));
         record_submission(frame.interaction, frame.dirty_generation, frame.change);
+        unlock_submitted_fast = unlock_frame_fast;
+        unlock_frame_fast = false;
+        unlock_frame_settle = false;
     }
 #ifdef EPD_DISPLAY_CHUNKS
     epd_display_queue_chunk(pixels, display->layer_head->draw_buf->header.stride,
@@ -1459,18 +2029,28 @@ void epd_refresh_init(void)
     handoff_timer = lv_timer_create(handoff_timer_cb, 1, NULL);
     if (!handoff_timer) return;
     lv_timer_pause(handoff_timer);
+    unlock_settle_timer = lv_timer_create(unlock_settle_timer_cb, UNLOCK_SETTLE_DELAY_MS, NULL);
+    if (unlock_settle_timer) lv_timer_pause(unlock_settle_timer);
 #ifdef EPD_DISPLAY_CHUNKS
     l8_crisp_timer = lv_timer_create(l8_crisp_timer_cb, L8_CRISP_SETTLE_MS, NULL);
     if (l8_crisp_timer) lv_timer_pause(l8_crisp_timer);
 #endif
 #ifdef EPD_LCD_COMPLETION_EVENT
-    if (rt_workqueue_sysq())
-        rt_work_init(&lcd_completion_work, notify_lcd_completion, rt_device_find("lcd"));
+    lcd_completion_dev = rt_device_find("lcd");
 #endif
     refresh_display = display;
 #ifdef EPD_DISPLAY_CHUNKS
-    if (lv_display_get_color_format(display) == LV_COLOR_FORMAT_RGB565)
+    if (lv_display_get_color_format(display) == LV_COLOR_FORMAT_L8)
         prepare_enabled = epd_display_prepare_init();
+#if defined(DRV_EPIC_NEW_API)
+    if (prepare_enabled)
+    {
+        rt_sem_init(&rl_done_sem, "epd_rl", 0, RT_IPC_FLAG_FIFO);
+        rl_inflight = 0;
+        rl_band_enabled = true;
+        lv_lcd_set_render_band_cb(epd_rl_band_cb);
+    }
+#endif
 #endif
     for (lv_indev_t *indev = lv_indev_get_next(NULL); indev; indev = lv_indev_get_next(indev))
         if (lv_indev_get_type(indev) == LV_INDEV_TYPE_POINTER && lv_indev_get_display(indev) == display)
@@ -1492,7 +2072,7 @@ void epd_refresh_init(void)
     lv_display_add_event_cb(display, display_event, LV_EVENT_REFR_READY, NULL);
 }
 
-#if defined(EPD_DISPLAY_CHUNKS) && defined(RT_USING_FINSH)
+#if defined(EPD_DISPLAY_CHUNKS) && defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
 static void epd_l8_stats(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "reset"))

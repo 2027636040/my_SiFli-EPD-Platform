@@ -16,7 +16,9 @@ typedef enum
     APP_PACKAGE_IO_ERROR,
     APP_PACKAGE_INTEGRITY_ERROR,
     APP_PACKAGE_NO_MEMORY,
-    APP_PACKAGE_MISSING
+    APP_PACKAGE_MISSING,
+    APP_PACKAGE_WRONG_TARGET,
+    APP_PACKAGE_MISSING_IMPORT
 } app_package_status_t;
 
 /* In-memory identity only: never persist these counters as a content digest. */
@@ -38,6 +40,10 @@ typedef struct
 } app_package_record_t;
 app_package_status_t app_package_verify_extracted(const char *root, const char *id,
                                                   const app_package_record_t *records, uint32_t count);
+/* Streaming low-memory ELF32 import & entry preflight (aligned with dlelf.c,
+ * including STB_WEAK). Runs on staged packages before stopping the old app. */
+app_package_status_t app_package_check_imports(const char *root, const char *id,
+                                               char *missing, size_t missing_capacity);
 
 /* These functions never load or execute a module. Individual I/O calls take
  * storage_lock; avoid an outer lock around verification or metadata parsing.

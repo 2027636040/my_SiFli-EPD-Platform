@@ -45,6 +45,7 @@ static const install_paths_t paths[STORAGE_COUNT] = {
 #define PREPARE_TIMEOUT_MS 35000
 
 static app_job_result_t result;
+static char last_missing_symbol[48];
 static sleep_guard_owner_t install_hold = {.id = "app-installer"};
 static sleep_guard_owner_t cleanup_hold = {.id = "app-cleanup"};
 
@@ -61,6 +62,8 @@ const char *app_installer_message(app_job_message_t message)
     case APP_JOB_MESSAGE_INSERT_CARD: return epd_get_str(platform_install_insert_card);
     case APP_JOB_MESSAGE_BAD_PACKAGE: return epd_get_str(platform_install_bad_package);
     case APP_JOB_MESSAGE_INCOMPATIBLE: return epd_get_str(platform_install_incompatible);
+    case APP_JOB_MESSAGE_WRONG_TARGET: return epd_get_str(platform_install_wrong_target);
+    case APP_JOB_MESSAGE_MISSING_IMPORT: return epd_get_str(platform_install_missing_import);
     case APP_JOB_MESSAGE_VERIFY_FAILED: return epd_get_str(platform_install_verify_failed);
     case APP_JOB_MESSAGE_KIND_CHANGED: return epd_get_str(platform_install_kind_changed);
     case APP_JOB_MESSAGE_ALREADY_INSTALLED: return epd_get_str(platform_install_already_installed);
@@ -75,6 +78,37 @@ const char *app_installer_message(app_job_message_t message)
     case APP_JOB_MESSAGE_INSTALL_FAILED: return epd_get_str(platform_install_install_failed);
     case APP_JOB_MESSAGE_COMMITTED_CLEANUP_FAILED: return epd_get_str(platform_install_committed_cleanup_failed);
     default: return "";
+    }
+}
+const char *app_installer_reason_code(app_job_message_t message)
+{
+    switch (message)
+    {
+    case APP_JOB_MESSAGE_NONE: return "";
+    case APP_JOB_MESSAGE_INSTALLED: return "installed";
+    case APP_JOB_MESSAGE_UPDATED: return "updated";
+    case APP_JOB_MESSAGE_REMOVED: return "removed";
+    case APP_JOB_MESSAGE_BUSY: return "busy";
+    case APP_JOB_MESSAGE_CARD_CHANGED: return "card_changed";
+    case APP_JOB_MESSAGE_CLEANUP_FAILED: return "cleanup_failed";
+    case APP_JOB_MESSAGE_REMOVE_FAILED: return "remove_failed";
+    case APP_JOB_MESSAGE_INSERT_CARD: return "insert_card";
+    case APP_JOB_MESSAGE_BAD_PACKAGE: return "bad_package";
+    case APP_JOB_MESSAGE_INCOMPATIBLE: return "incompatible_abi";
+    case APP_JOB_MESSAGE_WRONG_TARGET: return "wrong_target";
+    case APP_JOB_MESSAGE_MISSING_IMPORT: return "missing_import";
+    case APP_JOB_MESSAGE_VERIFY_FAILED: return "verify_failed";
+    case APP_JOB_MESSAGE_KIND_CHANGED: return "kind_changed";
+    case APP_JOB_MESSAGE_ALREADY_INSTALLED: return "already_installed";
+    case APP_JOB_MESSAGE_DATA_INCOMPATIBLE: return "data_incompatible";
+    case APP_JOB_MESSAGE_READ_FAILED: return "read_failed";
+    case APP_JOB_MESSAGE_CARD_FULL: return "card_full";
+    case APP_JOB_MESSAGE_FLASH_FULL: return "flash_full";
+    case APP_JOB_MESSAGE_NO_MEMORY: return "no_memory";
+    case APP_JOB_MESSAGE_MIGRATION_FAILED: return "migration_failed";
+    case APP_JOB_MESSAGE_INSTALL_FAILED: return "install_failed";
+    case APP_JOB_MESSAGE_COMMITTED_CLEANUP_FAILED: return "committed_cleanup_failed";
+    default: return "failed";
     }
 }
 const char *app_installer_phase_name(app_job_phase_t phase)
@@ -130,6 +164,13 @@ void app_installer_result(app_job_result_t *out)
 {
     rt_base_t level = rt_hw_interrupt_disable();
     *out = result;
+    rt_hw_interrupt_enable(level);
+}
+void app_installer_missing_symbol(char *out, size_t capacity)
+{
+    if (!out || !capacity) return;
+    rt_base_t level = rt_hw_interrupt_disable();
+    snprintf(out, capacity, "%s", last_missing_symbol);
     rt_hw_interrupt_enable(level);
 }
 bool app_installer_busy(void)
@@ -645,9 +686,40 @@ static bool prepare_application(void)
     return prepared_resources || app_service_terminate(job_id) == EPD_MEMORY_OK;
 }
 
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE
+static volatile bool dbg_install_req;
+static char dbg_install_path[APP_SAP_PATH_MAX];
+static storage_volume_t dbg_install_vol;
+static uint32_t dbg_install_ticket;
+static bool dbg_install_watch;
+#endif
+
 void app_installer_process(void)
 {
     start_card_prepare();
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE
+    if (dbg_install_req && !app_installer_busy())
+    {
+        dbg_install_req = false;
+        uint32_t t = 0;
+        bool ok = app_installer_start_package(dbg_install_path, dbg_install_vol, &t);
+        if (ok) { dbg_install_ticket = t; dbg_install_watch = true; rt_kprintf("sap_install: started ticket=%u path=%s\n", (unsigned)t, dbg_install_path); }
+        else { rt_kprintf("sap_install: rejected path=%s vol=%u\n", dbg_install_path, (unsigned)dbg_install_vol); }
+    }
+    if (dbg_install_watch)
+    {
+        app_job_result_t r;
+        app_installer_result(&r);
+        if (r.ticket == dbg_install_ticket && r.state != APP_JOB_RUNNING)
+        {
+            dbg_install_watch = false;
+            char sym[48] = {0};
+            app_installer_missing_symbol(sym, sizeof(sym));
+            rt_kprintf("sap_install: state=%d reason=%s sym=%s\n",
+                       (int)r.state, app_installer_reason_code(r.message), sym);
+        }
+    }
+#endif
     if (!needs_prepare) return;
     bool cancelled = board_power_pending() || storage_release_requested() || storage_changing();
     bool ready = !cancelled && prepare_application();
@@ -677,6 +749,8 @@ static app_job_message_t package_message(app_package_status_t status)
     case APP_PACKAGE_MISSING:
     case APP_PACKAGE_IO_ERROR: return APP_JOB_MESSAGE_READ_FAILED;
     case APP_PACKAGE_INCOMPATIBLE: return APP_JOB_MESSAGE_INCOMPATIBLE;
+    case APP_PACKAGE_WRONG_TARGET: return APP_JOB_MESSAGE_WRONG_TARGET;
+    case APP_PACKAGE_MISSING_IMPORT: return APP_JOB_MESSAGE_MISSING_IMPORT;
     case APP_PACKAGE_INTEGRITY_ERROR: return APP_JOB_MESSAGE_VERIFY_FAILED;
     default: return APP_JOB_MESSAGE_BAD_PACKAGE;
     }
@@ -688,7 +762,8 @@ static void worker(void *parameter)
     const install_paths_t *p = &paths[job_volume];
     char source[APP_SAP_PATH_MAX], destination[96], cache[96];
     app_job_message_t message = APP_JOB_MESSAGE_FAILED;
-    bool committed = false, updating = false, publishing = false, staging_owned = false;
+    bool committed = false, data_committed = true, updating = false, publishing = false, staging_owned = false;
+    char missing_symbol[48] = {0};
     char manifest_path[128];
     epd_app_entry_t old = {0};
     data_migration_t migration = {0};
@@ -774,6 +849,18 @@ static void worker(void *parameter)
         !storage_session_valid(p->volume, job_session) || storage_release_requested())
     { message = APP_JOB_MESSAGE_CARD_CHANGED; goto finish; }
     if (board_power_pending()) { message = APP_JOB_MESSAGE_BUSY; goto finish; }
+    /* Stage B: verify ELF32 imports & entry symbols before interrupting the old app. */
+    progress_set(APP_JOB_PHASE_VERIFYING, 0, 0);
+    package_status = app_package_check_imports(p->staging, job_id, missing_symbol, sizeof(missing_symbol));
+    if (package_status != APP_PACKAGE_OK)
+    {
+        message = package_message(package_status);
+        goto finish;
+    }
+    if (!storage_session_valid(job_source_volume, job_session) ||
+        !storage_session_valid(p->volume, job_session) || storage_release_requested())
+    { message = APP_JOB_MESSAGE_CARD_CHANGED; goto finish; }
+    if (board_power_pending()) { message = APP_JOB_MESSAGE_BUSY; goto finish; }
     /* Only a complete, verified staged package can interrupt the old app. */
     request_prepare();
     if (rt_sem_take(&prepared, RT_WAITING_FOREVER) != RT_EOK || !prepare_ok)
@@ -828,7 +915,7 @@ static void worker(void *parameter)
         goto finish;
     }
     committed = true;
-    bool data_committed = publish_data(&migration);
+    data_committed = publish_data(&migration);
     storage_unlock();
     publishing = false;
     progress_set(APP_JOB_PHASE_CLEANUP, 0, 0);
@@ -848,6 +935,9 @@ finish_unlocked:
     rt_base_t level = rt_hw_interrupt_disable();
     result.message = message;
     result.state = committed ? APP_JOB_DONE : APP_JOB_FAILED;
+    result.code_committed = committed;
+    result.data_pending_recovery = committed && !data_committed;
+    snprintf(last_missing_symbol, sizeof(last_missing_symbol), "%s", missing_symbol);
     sleep_guard_release(&install_hold);
     rt_hw_interrupt_enable(level);
     epd_power_notify();
@@ -864,6 +954,9 @@ static bool start_package_failure(app_package_status_t status, uint32_t *ticket)
     result.message = package_message(status);
     result.phase = APP_JOB_PHASE_CHECKING;
     result.completed_bytes = result.total_bytes = 0;
+    result.code_committed = false;
+    result.data_pending_recovery = false;
+    last_missing_symbol[0] = '\0';
     *ticket = ++result.ticket;
     rt_hw_interrupt_enable(level);
     sleep_guard_release(&install_hold);
@@ -912,6 +1005,9 @@ static bool start(const char *id, const char *source, bool uninstall, storage_vo
     result.message = APP_JOB_MESSAGE_NONE;
     result.phase = APP_JOB_PHASE_CHECKING;
     result.completed_bytes = result.total_bytes = 0;
+    result.code_committed = false;
+    result.data_pending_recovery = false;
+    last_missing_symbol[0] = '\0';
     *ticket = ++result.ticket;
     rt_hw_interrupt_enable(level);
     if (uninstall) request_prepare();
@@ -973,3 +1069,77 @@ bool app_installer_start_package(const char *path, storage_volume_t volume, uint
     }
     return start(NULL, path, false, volume, ticket);
 }
+
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE
+#include <finsh.h>
+#ifdef RT_USING_RYM
+#include <ymodem.h>
+static struct { int fd; size_t remain; bool sized; char dest[160]; } sap_rym;
+
+static enum rym_code sap_rym_begin(struct rym_ctx *ctx, rt_uint8_t *buf, rt_size_t len)
+{
+    (void)ctx;
+    sap_rym.fd = open(sap_rym.dest, O_WRONLY | O_CREAT | O_TRUNC, 0);
+    if (sap_rym.fd < 0) return RYM_CODE_CAN;
+    sap_rym.sized = false;
+    sap_rym.remain = 0;
+    /* YMODEM packet 0: filename\0filesize ... */
+    rt_size_t i = 0;
+    while (i < len && buf[i]) ++i;
+    if (i + 1 < len)
+    {
+        unsigned long sz = 0;
+        const char *p = (const char *)&buf[i + 1];
+        while (*p >= '0' && *p <= '9') { sz = sz * 10ul + (unsigned long)(*p - '0'); ++p; }
+        if (sz > 0) { sap_rym.remain = (size_t)sz; sap_rym.sized = true; }
+    }
+    return RYM_CODE_ACK;
+}
+
+static enum rym_code sap_rym_data(struct rym_ctx *ctx, rt_uint8_t *buf, rt_size_t len)
+{
+    (void)ctx;
+    if (sap_rym.fd < 0) return RYM_CODE_CAN;
+    rt_size_t wlen = len;
+    if (sap_rym.sized)
+    {
+        if (sap_rym.remain == 0) return RYM_CODE_ACK;
+        if (wlen > sap_rym.remain) wlen = sap_rym.remain;
+        sap_rym.remain -= wlen;
+    }
+    return write(sap_rym.fd, buf, wlen) == (int)wlen ? RYM_CODE_ACK : RYM_CODE_CAN;
+}
+
+static enum rym_code sap_rym_end(struct rym_ctx *ctx, rt_uint8_t *buf, rt_size_t len)
+{
+    (void)ctx; (void)buf; (void)len;
+    if (sap_rym.fd >= 0) { close(sap_rym.fd); sap_rym.fd = -1; }
+    return RYM_CODE_ACK;
+}
+
+static int sap_recv_cmd(int argc, char **argv)
+{
+    if (argc < 2) { rt_kprintf("usage: sap_recv <dest_path>\n"); return 0; }
+    snprintf(sap_rym.dest, sizeof(sap_rym.dest), "%s", argv[1]);
+    sap_rym.fd = -1;
+    struct rym_ctx rctx;
+    rt_err_t res = rym_recv_on_device(&rctx, rt_console_get_device(), RT_DEVICE_OFLAG_RDWR | RT_DEVICE_FLAG_INT_RX,
+                                      sap_rym_begin, sap_rym_data, sap_rym_end, 1000);
+    if (sap_rym.fd >= 0) { close(sap_rym.fd); sap_rym.fd = -1; }
+    rt_kprintf("sap_recv: res=%d dest=%s\n", (int)res, sap_rym.dest);
+    return 0;
+}
+MSH_CMD_EXPORT_ALIAS(sap_recv_cmd, sap_recv, Receive file via YMODEM);
+#endif
+
+static int sap_install_cmd(int argc, char **argv)
+{
+    if (argc < 3) { rt_kprintf("usage: sap_install <path.sap> <flash|sd>\n"); return 0; }
+    snprintf(dbg_install_path, sizeof(dbg_install_path), "%s", argv[1]);
+    dbg_install_vol = !strcmp(argv[2], "flash") ? STORAGE_FLASH : STORAGE_SD;
+    dbg_install_req = true;
+    epd_power_notify();
+    return 0;
+}
+MSH_CMD_EXPORT_ALIAS(sap_install_cmd, sap_install, Install .sap package via official installer);
+#endif

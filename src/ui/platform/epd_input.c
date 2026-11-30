@@ -1,6 +1,7 @@
 #include "epd_input.h"
 #include "epd_keyboard_internal.h"
 #include "epd_app.h"
+#include "epd_i18n.h"
 #include "epd_refresh.h"
 #include "boards/controls/buttons.h"
 #include "ui_shell.h"
@@ -18,6 +19,7 @@
 
 #define KEY_QUEUE_CAPACITY 32
 #define KEY_HOLD_MS 3000
+#define TOUCH_RESCUE_HOLD_MS 1500
 #define WAKE_RELEASE_MS 100
 #define POINTER_HOLD_MS 8u
 
@@ -505,11 +507,30 @@ static void dispatch_application(epd_app_key_event_t event)
     publish_scope();
 }
 
+static bool touch_rescue_active(void)
+{
+    return held && held_key == BUTTONS_KEY2 && !ui_settings_enabled(UI_SETTING_TOUCH);
+}
+
+static int active_hold_ms(void)
+{
+    return touch_rescue_active() ? TOUCH_RESCUE_HOLD_MS : KEY_HOLD_MS;
+}
+
 static void dispatch_long(void)
 {
     if (long_sent) return;
     long_sent = true;
     if (held_key == BUTTONS_KEY1) ui_shell_power_menu();
+    else if (held_key == BUTTONS_KEY2 && !ui_settings_enabled(UI_SETTING_TOUCH))
+    {
+        if (ui_settings_set(UI_SETTING_TOUCH, 1))
+        {
+            epd_input_read();
+            epd_app_toast(epd_get_str(shell_touch_unlocked), 2000);
+            epd_refresh_request_interaction();
+        }
+    }
     else dispatch_application(EPD_APP_KEY_LONG_PRESSED);
 }
 
@@ -626,7 +647,7 @@ static void process_keys(bool power_only)
         else if (held && held_key == event.key)
         {
             if (!long_sent && (rt_tick_t)(event.tick - pressed_at) >=
-                (rt_tick_t)rt_tick_from_millisecond(KEY_HOLD_MS)) dispatch_long();
+                (rt_tick_t)rt_tick_from_millisecond(active_hold_ms())) dispatch_long();
             dispatch_application(EPD_APP_KEY_RELEASED);
             if (!long_sent)
             {
@@ -641,7 +662,7 @@ static void process_keys(bool power_only)
         }
     }
     wake_release_process();
-    if (held && !long_sent && !remaining_ms(pressed_at, KEY_HOLD_MS) && buttons_pressed())
+    if (held && !long_sent && !remaining_ms(pressed_at, active_hold_ms()) && buttons_pressed())
         dispatch_long();
 }
 
@@ -668,7 +689,7 @@ uint32_t epd_input_next_delay(uint32_t default_ms)
     rt_hw_interrupt_enable(level);
     if (held && !long_sent)
     {
-        uint32_t delay = remaining_ms(pressed_at, KEY_HOLD_MS);
+        uint32_t delay = remaining_ms(pressed_at, active_hold_ms());
         /* A raw release may precede SDK's debounced edge. */
         if (!delay && !buttons_pressed()) delay = 20;
         if (delay < default_ms) default_ms = delay;

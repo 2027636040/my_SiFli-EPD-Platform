@@ -40,6 +40,14 @@
       "zh_cn": "应用与当前固件不兼容",
       "en_us": "The app is incompatible with this firmware."
     },
+    "platform_install_wrong_target": {
+      "zh_cn": "应用不适用于当前设备",
+      "en_us": "This app is built for a different device."
+    },
+    "platform_install_missing_import": {
+      "zh_cn": "当前固件缺少应用所需接口",
+      "en_us": "This firmware is missing an API required by the app."
+    },
     "platform_install_verify_failed": {
       "zh_cn": "应用包校验失败",
       "en_us": "App package verification failed."

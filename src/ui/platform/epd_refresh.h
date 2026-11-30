@@ -18,6 +18,21 @@ void epd_refresh_status_area(lv_obj_t *screen, const lv_area_t *area);
 void epd_refresh_status_begin(void);
 void epd_refresh_status_end(void);
 
+/* Scope short interactive animations (e.g. Control Center slide) to the 42 Hz
+ * zero-DC pipeline (or A2_ULTRA fallback), followed by an automatic crisp
+ * landing settle frame when the last holder ends. Reference-counted and
+ * automatically cancelled on lock, maintenance, full refresh, rotation or
+ * screen change. UI thread only. */
+void epd_refresh_set_animation(bool enabled);
+/* Non-blocking fast abort of an active 42 Hz pipe animation when leaving the
+ * screen (e.g. unlock): stops after the current 12 ms subframe while keeping
+ * EPD rails/VCOM hot so the incoming screen starts rendering immediately. */
+void epd_refresh_abort_animation(void);
+/* Request a two-stage fast unlock reveal: renders the incoming screen with
+ * zero-DC DU_FAST immediately (overlapping any aborting pipe teardown), then
+ * schedules a silent flashless 16-gray crisp settle after brief idle. */
+void epd_refresh_request_unlock_fast(void);
+
 /* Keyboard and editor rectangles use monochrome DU without advancing the
  * ordinary full-refresh cycle. Unregister before deleting either owner. */
 void epd_refresh_input_objects(lv_obj_t *keyboard, lv_obj_t *editor, bool enabled);

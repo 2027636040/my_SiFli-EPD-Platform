@@ -20,6 +20,7 @@ extern "C" {
 #include "platform/epd_cold_state.h"
 #include "platform/epd_cold_budget.h"
 #include "platform/epd_cold_runtime.h"
+#include "epd_widget.h"
 #ifdef __cplusplus
 }
 #endif
@@ -125,12 +126,36 @@ void epd_app_set_immersive(lv_obj_t *screen, bool immersive);
 /* UI thread. Landscape belongs to the active reading screen; system overlays
  * temporarily stay portrait. False reports an unsupported request. */
 bool epd_app_reader_landscape(lv_obj_t *screen, bool enabled);
+/* UI thread. Scope short interactive animations on the active screen to the
+ * 42 Hz zero-DC pipeline with automatic crisp landing settle when the last
+ * holder ends. Reference-counted per screen and automatically released on
+ * screen switch, deletion, lock, maintenance, rotation or full refresh. */
+bool epd_app_animation_begin(lv_obj_t *screen);
+void epd_app_animation_end(lv_obj_t *screen);
+bool epd_app_animation_ready(void);
+/* UI thread. Show a brief non-blocking floating pill toast near the bottom of
+ * the display on the top layer. Replaces any active toast; duration_ms == 0
+ * defaults to 2000 ms. */
+void epd_app_toast(const char *text, uint32_t duration_ms);
+
+/* Open .sap sleep-cover publication protocol. Any app declaring
+ * "sleep_cover": true in app.json can publish an image file, pre-rendered L8
+ * grayscale buffer, or a Bloom editorial typography poster without loading .so. */
+bool epd_app_publish_cover_file(const char *app_id, const char *path);
+bool epd_app_publish_cover_l8(const char *app_id, const uint8_t *pixels,
+                              uint16_t width, uint16_t height);
+bool epd_app_publish_cover_poster(const char *app_id, const char *eyebrow,
+                                  const char *headline, const char *body,
+                                  const char *footer);
+bool epd_app_clear_cover(const char *app_id);
+bool epd_app_set_lock_wallpaper(const char *path);
+
 bool epd_app_refresh_done(void);
 bool epd_app_refresh_can_prepare(void);
 #if defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED
 void epd_reader_timing_wait_page(lv_obj_t *screen);
 #endif
-/* UI thread. Hold the active screen's first frame for at most 1000 ms without
+/* UI thread. Hold the active screen's first frame for at most 100 ms without
  * blocking input or UI timers. Repeated requests do not extend the deadline.
  * Release after preparing content/error feedback, or when leaving the page. */
 void epd_app_defer_first_frame(lv_obj_t *screen, bool defer);

@@ -69,6 +69,7 @@ static bool builtin_enter(void)
     epd_refresh_request_interaction();
     bool ready = ui_navigation_open(UI_PAGE_LOCK) && epd_lock_builtin_ready();
     epd_lock_builtin_cancel();
+    if (ready) epd_refresh_request_full();
     return ready;
 }
 
@@ -102,6 +103,7 @@ bool epd_lock_enter(void)
             {
                 catalog_revision = app_catalog_revision();
                 volume_revision = storage_revision();
+                epd_refresh_request_full();
                 return true;
             }
         }
@@ -120,6 +122,7 @@ bool epd_lock_unlock(void)
 {
     if (!locked || epd_power_transitioning()) return false;
     unlock_requested = true;
+    epd_power_notify();
     return true;
 }
 RTM_EXPORT(epd_lock_unlock);
@@ -138,6 +141,7 @@ void epd_lock_process(void)
         active_id[0] = 0;
         locked = unlock_requested = false;
         epd_refresh_set_locked(false);
+        epd_refresh_request_unlock_fast();
         frontlight_set_locked(false);
         lv_display_trigger_activity(NULL);
         epd_refresh_request_interaction();

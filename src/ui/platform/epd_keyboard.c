@@ -11,10 +11,12 @@
 #include <rtm.h>
 #include <string.h>
 
-#define CANDIDATES 4
+#define CANDIDATES 6
 #define KEY_MAP_SIZE 48
+#define KEY_CANVAS_BACKGROUND 0xeeeeee
 #define KEY_BACKGROUND 0xffffff
-#define FUNCTION_BACKGROUND 0x444444
+#define FUNCTION_BACKGROUND 0xdddddd
+enum { SHIFT_OFF = 0, SHIFT_ONCE = 1, SHIFT_LOCK = 2 };
 typedef enum { KEYS_LETTERS, KEYS_SYMBOLS, KEYS_SYMBOLS_MORE, KEYS_NUMBERS } key_page_t;
 typedef struct
 {
@@ -29,7 +31,8 @@ typedef struct
     size_t offset, count;
     uint32_t identity;
     bool layout_busy;
-    bool uppercase;
+    uint8_t shift_state;
+    uint32_t shift_tick;
     key_page_t page;
     lv_font_t key_fonts[2];
     const char *key_map[KEY_MAP_SIZE];
@@ -273,7 +276,7 @@ static void configure_map(keyboard_t *kb)
 {
     bool cn = chinese(kb), language = language_allowed(kb);
     bool number_only = kb->config.mode == EPD_KEYBOARD_NUMBER;
-    unsigned signature = 1 + kb->page + 4 * cn + 8 * kb->uppercase +
+    unsigned signature = 1 + kb->page + 4 * cn + 8 * (kb->shift_state != SHIFT_OFF) +
                          16 * language + 32 * number_only;
     if (kb->map_signature == signature) return;
     kb->map_signature = signature;
@@ -293,7 +296,7 @@ static void configure_map(keyboard_t *kb)
                 "A","S","D","F","G","H","J","K","L","Z","X","C","V","B","N","M"};
             static const char * const lower[] = {"q","w","e","r","t","y","u","i","o","p",
                 "a","s","d","f","g","h","j","k","l","z","x","c","v","b","n","m"};
-            const char * const *letters = cn || kb->uppercase ? upper : lower;
+            const char * const *letters = cn || kb->shift_state != SHIFT_OFF ? upper : lower;
             for (unsigned i = 0; i < 10; ++i) KEY(letters[i], 4, false);
             ROW(); KEY("\1", 2, false);
             for (unsigned i = 10; i < 19; ++i) KEY(letters[i], 4, false);
@@ -337,7 +340,7 @@ static void switch_language(keyboard_t *kb)
     if (!language_allowed(kb) || !insert_composition(kb)) return;
     kb->config.chinese = !kb->config.chinese;
     kb->page = KEYS_LETTERS;
-    kb->uppercase = false;
+    kb->shift_state = SHIFT_OFF;
     render(kb);
 }
 
@@ -367,8 +370,7 @@ static void feedback_draw(lv_event_t *event)
     if (!feedback_area(kb, kb->feedback_button, &area)) return;
     lv_draw_rect_dsc_t rect;
     lv_draw_rect_dsc_init(&rect);
-    rect.bg_color = lv_buttonmatrix_has_button_ctrl(kb->keys, kb->feedback_button,
-        LV_BUTTONMATRIX_CTRL_CHECKED) ? lv_color_white() : lv_color_black();
+    rect.bg_color = lv_color_black();
     rect.bg_opa = LV_OPA_COVER;
     lv_draw_rect(lv_event_get_layer(event), &rect, &area);
 }
@@ -401,7 +403,17 @@ static void keys_event(lv_event_t *event)
         kb->page = kb->page == KEYS_SYMBOLS ? KEYS_SYMBOLS_MORE : KEYS_SYMBOLS;
         render(kb); return;
     }
-    if (!strcmp(text, LV_SYMBOL_UP)) { kb->uppercase = !kb->uppercase; render(kb); return; }
+    if (!strcmp(text, LV_SYMBOL_UP)) {
+        uint32_t now = lv_tick_get();
+        if (kb->shift_state == SHIFT_OFF) kb->shift_state = SHIFT_ONCE;
+        else if (kb->shift_state == SHIFT_ONCE && lv_tick_elaps(kb->shift_tick) <= 450)
+            kb->shift_state = SHIFT_LOCK;
+        else kb->shift_state = SHIFT_OFF;
+        kb->shift_tick = now;
+        render(kb);
+        lv_obj_invalidate(kb->keys);
+        return;
+    }
     if (!strcmp(text, "分词")) text = "'";
     if (!strcmp(text, "空格") || !strcmp(text, "space")) text = " ";
     if (chinese(kb)) {
@@ -453,7 +465,27 @@ static void keys_event(lv_event_t *event)
         insert(kb, first == '-' ? "+" : "-");
         if (!alive(root, id) || kb->target != target) return;
         lv_textarea_set_cursor_pos(target, cursor + (sign ? 0 : 1));
-    } else insert(kb, text);
+    } else {
+        insert(kb, text);
+        if (alive(root, id) && kb->shift_state == SHIFT_ONCE && kb->page == KEYS_LETTERS &&
+            !text[1] && text[0] >= 'A' && text[0] <= 'Z') {
+            kb->shift_state = SHIFT_OFF;
+            render(kb);
+        }
+    }
+}
+
+static void keys_long_press(lv_event_t *event)
+{
+    keyboard_t *kb = lv_event_get_user_data(event);
+    uint32_t index = lv_buttonmatrix_get_selected_button(kb->keys);
+    if (index == LV_BUTTONMATRIX_BUTTON_NONE) return;
+    const char *text = lv_buttonmatrix_get_button_text(kb->keys, index);
+    if (text && !strcmp(text, LV_SYMBOL_BACKSPACE) && kb->pinyin.text[0]) {
+        epd_pinyin_reset(&kb->pinyin);
+        kb->offset = 0;
+        render(kb);
+    }
 }
 
 static void button_event(lv_event_t *event)
@@ -489,16 +521,17 @@ static void flat(lv_obj_t *obj, lv_style_selector_t part)
     for (unsigned i = 0; i < sizeof(states) / sizeof(states[0]); ++i) {
         lv_style_selector_t selector = part | states[i];
         lv_obj_set_style_bg_color(obj,
-            lv_color_hex(states[i] & LV_STATE_CHECKED ? FUNCTION_BACKGROUND : 0xffffff), selector);
+            lv_color_hex(states[i] & LV_STATE_CHECKED ? FUNCTION_BACKGROUND : KEY_BACKGROUND), selector);
         lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, selector);
-        lv_obj_set_style_text_color(obj, lv_color_hex(states[i] & LV_STATE_DISABLED ? 0x666666 :
-            states[i] & LV_STATE_CHECKED ? 0xffffff : 0x000000), selector);
+        lv_obj_set_style_text_color(obj, lv_color_hex(states[i] & LV_STATE_DISABLED ? 0x666666 : 0x000000), selector);
         lv_obj_set_style_border_width(obj, part == LV_PART_ITEMS ? 1 : 0, selector);
         lv_obj_set_style_border_color(obj, lv_color_hex(0x666666), selector);
         lv_obj_set_style_shadow_width(obj, 0, selector);
         lv_obj_set_style_outline_width(obj, 0, selector);
     }
-    lv_obj_set_style_radius(obj, epd_ui_px(10), part);
+    lv_obj_set_style_bg_color(obj, lv_color_hex(0xcccccc), part | LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, part | LV_STATE_PRESSED);
+    lv_obj_set_style_radius(obj, epd_ui_px(12), part);
 }
 
 static void icon_draw(lv_event_t *event)
@@ -581,7 +614,7 @@ static void key_icons_draw(lv_event_t *event)
         lv_draw_line_dsc_init(&line);
         line.width = LV_MAX(2, epd_ui_px(2));
         line.round_start = line.round_end = true;
-        line.color = lv_buttonmatrix_has_button_ctrl(kb->keys, i, LV_BUTTONMATRIX_CTRL_CHECKED) ? lv_color_white() : lv_color_black();
+        line.color = lv_color_black();
 #define SEGMENT(ax, ay, bx, by) do { \
         line.p1 = (lv_point_precise_t){x + (ax), y + (ay)}; \
         line.p2 = (lv_point_precise_t){x + (bx), y + (by)}; \
@@ -606,7 +639,8 @@ static void key_icons_draw(lv_event_t *event)
             SEGMENT(-s / 2, s * 2 / 3, s / 2, s * 2 / 3);
             SEGMENT(s / 2, s * 2 / 3, s / 2, 0); SEGMENT(s / 2, 0, s, 0);
             SEGMENT(s, 0, 0, -s);
-            if (kb->uppercase) SEGMENT(-s / 2, s, s / 2, s);
+            if (kb->shift_state >= SHIFT_ONCE) SEGMENT(-s / 2, s, s / 2, s);
+            if (kb->shift_state == SHIFT_LOCK) SEGMENT(-s * 2 / 3, s + epd_ui_px(4), s * 2 / 3, s + epd_ui_px(4));
         }
 #undef SEGMENT
     }
@@ -617,7 +651,7 @@ static lv_obj_t *button(keyboard_t *kb, const char *text)
     lv_obj_t *obj = lv_button_create(&kb->obj);
     epd_app_object_init(obj);
     flat(obj, 0);
-    lv_obj_set_style_bg_color(obj, lv_color_hex(KEY_BACKGROUND), 0);
+    lv_obj_set_style_bg_color(obj, lv_color_hex(KEY_CANVAS_BACKGROUND), 0);
     lv_obj_set_style_pad_all(obj, 0, 0);
     lv_obj_remove_flag(obj, LV_OBJ_FLAG_CLICK_FOCUSABLE);
     lv_obj_add_event_cb(obj, button_event, LV_EVENT_CLICKED, kb);
@@ -745,7 +779,7 @@ static void render(keyboard_t *kb)
     key_font_set(kb->keys, &kb->key_fonts[1], small, LV_PART_ITEMS | LV_STATE_CHECKED);
     number_if_changed(kb->keys, LV_STYLE_PAD_ROW, gap, 0);
     number_if_changed(kb->keys, LV_STYLE_PAD_COLUMN, gap, 0);
-    number_if_changed(kb->keys, LV_STYLE_RADIUS, epd_ui_px(10), LV_PART_ITEMS);
+    number_if_changed(kb->keys, LV_STYLE_RADIUS, epd_ui_px(12), LV_PART_ITEMS);
     lv_obj_set_pos(kb->keys, inset, headroom + bar);
     lv_obj_set_size(kb->keys, LV_MAX(1, w - inset * 2), LV_MAX(1, h - headroom - bar - inset));
     configure_map(kb);
@@ -767,7 +801,7 @@ static void render(keyboard_t *kb)
     enable(kb->cursor_left, kb->target != NULL); enable(kb->cursor_right, kb->target != NULL);
     set_label(kb->language, kb->page == KEYS_NUMBERS || kb->config.mode == EPD_KEYBOARD_NUMBER ?
               epd_get_str(keyboard_numbers) : use_pinyin ? epd_get_str(keyboard_chinese) :
-              kb->uppercase ? "ABC" : "English");
+              kb->shift_state == SHIFT_LOCK ? "CAPS" : kb->shift_state == SHIFT_ONCE ? "ABC" : "English");
     font_if_changed(kb->language, small, 0);
     lv_obj_set_pos(kb->language, epd_ui_px(24), headroom + (bar - lv_font_get_line_height(small)) / 2);
     lv_obj_set_size(kb->language, LV_MAX(1, x - epd_ui_px(28)), lv_font_get_line_height(small));
@@ -828,7 +862,7 @@ static void root_event(lv_event_t *event)
         area.y1 += preedit_height(kb);
         lv_draw_rect_dsc_t background;
         lv_draw_rect_dsc_init(&background);
-        background.bg_color = lv_color_hex(KEY_BACKGROUND);
+        background.bg_color = lv_color_hex(KEY_CANVAS_BACKGROUND);
         background.bg_opa = LV_OPA_COVER;
         lv_draw_rect(lv_event_get_layer(event), &background, &area);
         area.y2 = area.y1;
@@ -891,6 +925,7 @@ lv_obj_t *epd_keyboard_create(lv_obj_t *parent, lv_obj_t *textarea, const epd_ke
     lv_keyboard_set_popovers(kb->keys, false);
     lv_obj_remove_event_cb(kb->keys, lv_keyboard_def_event_cb);
     lv_obj_add_event_cb(kb->keys, keys_event, LV_EVENT_VALUE_CHANGED, kb);
+    lv_obj_add_event_cb(kb->keys, keys_long_press, LV_EVENT_LONG_PRESSED, kb);
     lv_obj_add_flag(kb->keys, LV_OBJ_FLAG_SEND_DRAW_TASK_EVENTS);
     lv_obj_add_event_cb(kb->keys, key_icons_draw, LV_EVENT_DRAW_TASK_ADDED, kb);
     lv_obj_add_event_cb(kb->keys, key_icons_draw, LV_EVENT_DRAW_MAIN_END, kb);
@@ -961,7 +996,7 @@ void epd_keyboard_set_mode(lv_obj_t *root, const epd_keyboard_config_t *config)
     kb->config = config ? *config : (epd_keyboard_config_t){EPD_KEYBOARD_TEXT, true, true};
     epd_pinyin_reset(&kb->pinyin); kb->offset = 0;
     kb->page = kb->config.mode == EPD_KEYBOARD_NUMBER ? KEYS_NUMBERS : KEYS_LETTERS;
-    kb->uppercase = false;
+    kb->shift_state = SHIFT_OFF;
     render(kb);
     lv_obj_invalidate(root);
 }

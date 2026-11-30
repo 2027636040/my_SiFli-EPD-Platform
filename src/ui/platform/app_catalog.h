@@ -6,6 +6,15 @@
 #include "storage_file.h"
 
 #define EPD_APP_DIRECTORY STORAGE_FLASH_APPS
+#define EPD_APP_MAX_WIDGETS 2u
+
+typedef struct
+{
+    char id[24];
+    char title[32];
+    uint8_t tpl;
+    uint8_t size_mask;
+} epd_app_widget_decl_t;
 
 typedef struct
 {
@@ -18,6 +27,9 @@ typedef struct
     bool background;
     bool handles_content;
     bool lockscreen;
+    bool sleep_cover;
+    uint8_t widget_count;
+    epd_app_widget_decl_t widgets[EPD_APP_MAX_WIDGETS];
     uint32_t version, data_version;
     char build_id[65];
     storage_volume_t volume;

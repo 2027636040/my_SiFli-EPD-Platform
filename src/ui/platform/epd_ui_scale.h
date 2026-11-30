@@ -4,7 +4,8 @@
 #include "lvgl.h"
 
 typedef enum { EPD_FONT_BODY, EPD_FONT_SMALL, EPD_FONT_TITLE, EPD_FONT_CAPTION,
-               EPD_FONT_TEMPERATURE } epd_font_role_t;
+               EPD_FONT_TEMPERATURE, EPD_FONT_HEADLINE, EPD_FONT_SUBTITLE,
+               EPD_FONT_DISPLAY = EPD_FONT_TEMPERATURE } epd_font_role_t;
 
 /* UI-thread metrics. Coordinates are physical pixels; only design dimensions
  * are scaled. Reader text and image source dimensions remain caller-owned. */

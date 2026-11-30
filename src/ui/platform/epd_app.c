@@ -10,9 +10,12 @@
 #include "ui_reader_font_remote.h"
 #include "reading_font.h"
 #include "frontlight.h"
+#include "wallpaper.h"
 #include "apps/reading_fonts.h"
 #include <rtdevice.h>
 #include "ui_internal.h"
+#include "ui_shell.h"
+#include "bloom_style.h"
 #include "icons/ui_icons.h"
 #include <rtm.h>
 #include "mem_section.h"
@@ -166,6 +169,8 @@ const lv_font_t *epd_app_font_role(epd_font_role_t role)
     case EPD_FONT_TITLE: return ui_font_title();
     case EPD_FONT_CAPTION: return ui_font_caption();
     case EPD_FONT_TEMPERATURE: return ui_font_temperature();
+    case EPD_FONT_HEADLINE: return ui_font_settings_title();
+    case EPD_FONT_SUBTITLE: return ui_font_settings_value();
     default: return ui_font_body();
     }
 }
@@ -193,6 +198,252 @@ bool epd_app_status_text(lv_obj_t *label, const char *text)
     epd_refresh_status_end();
     return ok;
 }
+static lv_obj_t *toast_obj;
+static lv_timer_t *toast_timer;
+
+static void toast_dismiss(void)
+{
+    if (toast_timer) { lv_timer_delete(toast_timer); toast_timer = NULL; }
+    if (toast_obj) { lv_obj_delete(toast_obj); toast_obj = NULL; }
+}
+
+static void toast_timer_cb(lv_timer_t *timer)
+{
+    (void)timer;
+    toast_dismiss();
+}
+
+void epd_app_toast(const char *text, uint32_t duration_ms)
+{
+    if (!text || !text[0]) { toast_dismiss(); return; }
+    toast_dismiss();
+    lv_obj_t *layer = lv_layer_top();
+    if (!layer) return;
+    const lv_font_t *font = ui_font_small();
+    int32_t max_w = lv_display_get_horizontal_resolution(NULL) - epd_ui_px(64);
+    int32_t pad_x = epd_ui_px(24), pad_y = epd_ui_px(12);
+    lv_point_t sz = {0};
+    lv_text_get_size(&sz, text, font, 0, 0, LV_MAX(1, max_w - 2 * pad_x), LV_TEXT_FLAG_NONE);
+    int32_t w = LV_MIN(max_w, sz.x + 2 * pad_x);
+    int32_t h = LV_MAX(epd_ui_px(48), sz.y + 2 * pad_y);
+    int32_t bottom = ui_shell_content_bottom();
+    int32_t y = LV_MAX(epd_ui_px(64), bottom - h - epd_ui_px(28));
+    lv_obj_t *pill = lv_obj_create(layer);
+    epd_obj_init(pill);
+    lv_obj_remove_flag(pill, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(pill, w, h);
+    lv_obj_set_pos(pill, (lv_display_get_horizontal_resolution(NULL) - w) / 2, y);
+    lv_obj_set_style_radius(pill, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(pill, BLOOM_COLOR_INK, 0);
+    lv_obj_set_style_bg_opa(pill, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(pill, 0, 0);
+    lv_obj_t *lbl = lv_label_create(pill);
+    epd_obj_init(lbl);
+    lv_obj_set_style_text_font(lbl, font, 0);
+    lv_obj_set_style_text_color(lbl, BLOOM_COLOR_PAPER, 0);
+    lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_width(lbl, w - 2 * pad_x);
+    lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT);
+    lv_label_set_text(lbl, text);
+    lv_obj_center(lbl);
+    toast_obj = pill;
+    toast_timer = lv_timer_create(toast_timer_cb, duration_ms ? duration_ms : 2000u, NULL);
+    if (toast_timer) lv_timer_set_repeat_count(toast_timer, 1);
+}
+RTM_EXPORT(epd_app_toast);
+
+bool epd_app_publish_cover_file(const char *app_id, const char *path)
+{
+    return wallpaper_publish_app_cover(app_id, path) == RT_EOK;
+}
+RTM_EXPORT(epd_app_publish_cover_file);
+
+bool epd_app_publish_cover_l8(const char *app_id, const uint8_t *pixels,
+                              uint16_t width, uint16_t height)
+{
+    return wallpaper_publish_app_cover_l8(app_id, pixels, width, height) == RT_EOK;
+}
+RTM_EXPORT(epd_app_publish_cover_l8);
+
+static void poster_fill_rect(uint8_t *buf, int w, int h, int x, int y, int rw, int rh, uint8_t val)
+{
+    int x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y;
+    int x1 = x + rw > w ? w : x + rw, y1 = y + rh > h ? h : y + rh;
+    for (int row = y0; row < y1; ++row)
+        memset(buf + row * w + x0, val, (size_t)(x1 - x0));
+}
+
+static void poster_stroke_rect(uint8_t *buf, int w, int h, int x, int y, int rw, int rh, int t, uint8_t val)
+{
+    poster_fill_rect(buf, w, h, x, y, rw, t, val);
+    poster_fill_rect(buf, w, h, x, y + rh - t, rw, t, val);
+    poster_fill_rect(buf, w, h, x, y, t, rh, val);
+    poster_fill_rect(buf, w, h, x + rw - t, y, t, rh, val);
+}
+
+static int poster_measure_line(const lv_font_t *font, const char *text, uint32_t len)
+{
+    int width = 0;
+    uint32_t i = 0;
+    while (i < len && text[i])
+    {
+        uint32_t code = lv_text_encoded_next(text, &i);
+        uint32_t next_i = i;
+        uint32_t next_code = next_i < len && text[next_i] ? lv_text_encoded_next(text, &next_i) : 0;
+        lv_font_glyph_dsc_t g;
+        if (lv_font_get_glyph_dsc(font, &g, code, next_code))
+            width += (int)g.adv_w;
+    }
+    return width;
+}
+
+static void poster_draw_line_centered(uint8_t *buf, int w, int h, int y,
+                                      const lv_font_t *font, const char *text, uint32_t len, uint8_t ink)
+{
+    if (!font || !text || !len) return;
+    int line_w = poster_measure_line(font, text, len);
+    int pen_x = (w - line_w) / 2;
+    uint32_t i = 0;
+    while (i < len && text[i])
+    {
+        uint32_t code = lv_text_encoded_next(text, &i);
+        uint32_t next_i = i;
+        uint32_t next_code = next_i < len && text[next_i] ? lv_text_encoded_next(text, &next_i) : 0;
+        lv_font_glyph_dsc_t g;
+        if (!lv_font_get_glyph_dsc(font, &g, code, next_code)) continue;
+        if (g.box_w > 0 && g.box_h > 0)
+        {
+            const lv_draw_buf_t *bmp = lv_font_get_glyph_bitmap(&g, NULL);
+            if (bmp && bmp->data)
+            {
+                int gx0 = pen_x + g.ofs_x;
+                int gy0 = y + (int)font->line_height - (int)font->base_line - (int)g.box_h - g.ofs_y;
+                for (unsigned r = 0; r < g.box_h; ++r)
+                {
+                    int py = gy0 + (int)r;
+                    if (py < 0 || py >= h) continue;
+                    const uint8_t *src = bmp->data + r * bmp->header.stride;
+                    uint8_t *dst = buf + py * w;
+                    for (unsigned c = 0; c < g.box_w; ++c)
+                    {
+                        int px = gx0 + (int)c;
+                        if (px < 0 || px >= w) continue;
+                        uint8_t alpha = g.format == LV_FONT_GLYPH_FORMAT_A8 ? src[c] :
+                                        g.format == LV_FONT_GLYPH_FORMAT_A4 ?
+                                            (uint8_t)(((src[c >> 1] >> ((c & 1u) ? 0u : 4u)) & 0xFu) * 17u) :
+                                            ((src[c >> 3] & (0x80u >> (c & 7u))) ? 255u : 0u);
+                        if (!alpha) continue;
+                        unsigned bg = dst[px];
+                        dst[px] = (uint8_t)((bg * (255u - alpha) + (unsigned)ink * alpha) / 255u);
+                    }
+                }
+            }
+            lv_font_glyph_release_draw_data(&g);
+        }
+        pen_x += (int)g.adv_w;
+    }
+}
+
+static int poster_draw_wrapped(uint8_t *buf, int w, int h, int y, int max_w, int max_lines,
+                               int line_gap, const lv_font_t *font, const char *text, uint8_t ink)
+{
+    if (!font || !text || !text[0]) return y;
+    uint32_t total = (uint32_t)strlen(text);
+    uint32_t off = 0;
+    int drawn = 0;
+    lv_text_attributes_t attr;
+    lv_text_attributes_init(&attr);
+    attr.max_width = max_w;
+    while (off < total && drawn < max_lines)
+    {
+        uint32_t step = lv_text_get_next_line(text + off, total - off, font, NULL, &attr);
+        if (!step) break;
+        uint32_t vis = step;
+        while (vis > 0 && (text[off + vis - 1] == '\n' || text[off + vis - 1] == '\r' || text[off + vis - 1] == ' '))
+            --vis;
+        if (vis > 0)
+        {
+            poster_draw_line_centered(buf, w, h, y, font, text + off, vis, ink);
+            y += (int)font->line_height + line_gap;
+            ++drawn;
+        }
+        off += step;
+    }
+    return y;
+}
+
+bool epd_app_publish_cover_poster(const char *app_id, const char *eyebrow,
+                                  const char *headline, const char *body,
+                                  const char *footer)
+{
+    if (!app_id || !app_id[0] || !headline || !headline[0]) return false;
+    const int pw = WIDTH, ph = HEIGHT;
+    size_t bytes = (size_t)pw * (size_t)ph;
+    uint8_t *buf = epd_app_alloc(bytes, EPD_APP_PSRAM);
+    if (!buf) return false;
+    memset(buf, 0xFF, bytes);
+
+    /* Bloom editorial double hairline frame */
+    poster_stroke_rect(buf, pw, ph, 40, 56, pw - 80, ph - 112, 2, 0x10);
+    poster_stroke_rect(buf, pw, ph, 52, 68, pw - 104, ph - 136, 1, 0x78);
+
+    /* Top eyebrow & hairline rule */
+    const lv_font_t *cap_f = ui_font_caption();
+    const lv_font_t *head_f = ui_font_settings_title();
+    const lv_font_t *body_f = ui_font_body();
+    const lv_font_t *small_f = ui_font_small();
+    if (eyebrow && eyebrow[0])
+    {
+        poster_draw_wrapped(buf, pw, ph, 112, pw - 160, 1, 0, cap_f, eyebrow, 0x48);
+        poster_fill_rect(buf, pw, ph, 96, 168, pw - 192, 1, 0x90);
+    }
+
+    /* Main editorial headline (multi-line centered in upper-middle golden zone) */
+    int y = poster_draw_wrapped(buf, pw, ph, 360, pw - 168, 4, 22, head_f, headline, 0x00);
+
+    /* Centered ornamental ink rule + diamond accent */
+    int rule_y = y + 36;
+    if (rule_y < ph - 260)
+    {
+        poster_fill_rect(buf, pw, ph, (pw - 112) / 2, rule_y, 112, 2, 0x20);
+        for (int dy = -5; dy <= 5; ++dy)
+        {
+            int span = 5 - (dy < 0 ? -dy : dy);
+            poster_fill_rect(buf, pw, ph, pw / 2 - span, rule_y + dy, span * 2 + 1, 1, 0x10);
+        }
+        y = rule_y + 48;
+    }
+
+    /* Subtitle / body excerpt */
+    if (body && body[0] && y < ph - 220)
+        poster_draw_wrapped(buf, pw, ph, y, pw - 180, 4, 14, body_f, body, 0x38);
+
+    /* Bottom rule & footer metadata/progress */
+    if (footer && footer[0])
+    {
+        poster_fill_rect(buf, pw, ph, 96, ph - 172, pw - 192, 1, 0x90);
+        poster_draw_wrapped(buf, pw, ph, ph - 134, pw - 160, 1, 0, small_f, footer, 0x28);
+    }
+
+    bool ok = wallpaper_publish_app_cover_l8(app_id, buf, (uint16_t)pw, (uint16_t)ph) == RT_EOK;
+    epd_app_free(buf);
+    return ok;
+}
+RTM_EXPORT(epd_app_publish_cover_poster);
+
+bool epd_app_clear_cover(const char *app_id)
+{
+    return wallpaper_clear_app_cover(app_id) == RT_EOK;
+}
+RTM_EXPORT(epd_app_clear_cover);
+
+bool epd_app_set_lock_wallpaper(const char *path)
+{
+    if (!path || !path[0]) return false;
+    return wallpaper_import(path) == RT_EOK;
+}
+RTM_EXPORT(epd_app_set_lock_wallpaper);
+
 bool epd_app_refresh_done(void) { return lv_refreshing_done(); }
 bool epd_app_refresh_can_prepare(void) { return epd_refresh_can_prepare(); }
 void epd_app_defer_first_frame(lv_obj_t *screen, bool defer)
@@ -224,6 +475,8 @@ lv_obj_t *epd_app_button(lv_obj_t *parent, int x, int y, int width, int height,
     lv_obj_t *button = panel_create(parent, x, y, width, height);
     lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(button, LV_OBJ_FLAG_CLICK_FOCUSABLE);
+    lv_obj_set_style_bg_color(button, BLOOM_COLOR_SURFACE_MID, LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(button, LV_OPA_COVER, LV_STATE_PRESSED);
     lv_obj_set_style_border_color(button, lv_color_black(), LV_STATE_FOCUS_KEY);
     lv_obj_set_style_outline_color(button, lv_color_black(), LV_STATE_FOCUS_KEY);
     lv_obj_set_style_outline_width(button, 3, LV_STATE_FOCUS_KEY);
@@ -232,7 +485,9 @@ lv_obj_t *epd_app_button(lv_obj_t *parent, int x, int y, int width, int height,
     epd_input_add_object(button);
     if (text)
     {
-        lv_obj_t *label = centered_label(button, text, 0, 0, width - 24, ui_font_body());
+        int32_t lw = width > 16 ? width - 16 : width;
+        lv_obj_t *label = centered_label(button, text, 0, 0, lw, ui_font_body());
+        lv_obj_set_height(label, LV_SIZE_CONTENT);
         lv_obj_center(label);
     }
     return button;
@@ -267,7 +522,7 @@ void epd_app_back_button_layout(lv_obj_t *button, int32_t x, int32_t center_y)
     lv_obj_set_ext_click_area(button, epd_ui_px(18));
     lv_obj_set_style_border_width(button, 0, 0);
     lv_obj_set_style_bg_opa(button, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_radius(button, 0, 0);
+    lv_obj_set_style_radius(button, LV_RADIUS_CIRCLE, 0);
     lv_obj_t *icon = lv_obj_get_child(button, 0);
     lv_image_set_src(icon, &ui_icon_nav_back);
     lv_obj_set_size(icon, epd_ui_px(60), epd_ui_px(60));
@@ -283,6 +538,8 @@ lv_obj_t *epd_app_back_button_cb(lv_obj_t *screen, lv_event_cb_t callback, void 
     lv_obj_remove_flag(button, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICK_FOCUSABLE);
     lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(button, callback, LV_EVENT_CLICKED, data);
+    lv_obj_set_style_bg_color(button, lv_color_hex(0xDDDDDD), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(button, LV_OPA_COVER, LV_STATE_PRESSED);
     lv_obj_set_style_outline_color(button, lv_color_black(), LV_STATE_FOCUS_KEY);
     lv_obj_set_style_outline_width(button, 3, LV_STATE_FOCUS_KEY);
     lv_obj_set_style_outline_pad(button, -4, LV_STATE_FOCUS_KEY);
@@ -423,7 +680,9 @@ RTM_EXPORT(reading_font_list);
 RTM_EXPORT(reading_font_select);
 RTM_EXPORT(reading_font_job_status);
 RTM_EXPORT(frontlight_get);
+RTM_EXPORT(frontlight_preview);
 RTM_EXPORT(frontlight_commit);
+RTM_EXPORT(frontlight_set_mode);
 bool epd_app_reading_font_begin(void) { return reading_font_begin(); }
 uint32_t epd_app_reading_font_id(void) { return reading_font_selected(); }
 uint32_t epd_app_reading_font_revision(void) { return reading_font_revision(); }
@@ -535,7 +794,9 @@ RTM_EXPORT(lv_color_eq);
 RTM_EXPORT(lv_event_get_indev);
 RTM_EXPORT(lv_indev_get_point);
 RTM_EXPORT(lv_label_set_long_mode);
+#if LV_USE_LOG
 RTM_EXPORT(lv_log_add);
+#endif
 RTM_EXPORT(lv_malloc);
 RTM_EXPORT(lv_malloc_zeroed);
 RTM_EXPORT(lv_realloc);

@@ -50,7 +50,8 @@ static void layout(void)
     int32_t button_width = (width - 2 * padding - gap) / 2;
     for (unsigned i = 0; i < 2; ++i)
     {
-        ui_popup_style_button(buttons[i]);
+        if (i == 1) ui_popup_style_button_primary(buttons[i]);
+        else ui_popup_style_button(buttons[i]);
         lv_obj_set_pos(buttons[i], padding + (int32_t)i * (button_width + gap), button_y);
         lv_obj_set_size(buttons[i], button_width, button_height);
         lv_obj_t *label = lv_obj_get_child(buttons[i], 0);

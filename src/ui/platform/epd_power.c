@@ -39,7 +39,7 @@
 #include "ui_navigation.h"
 #define EPD_FOREGROUND_STANDBY 1
 #endif
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
 #include <finsh.h>
 #endif
 
@@ -636,7 +636,7 @@ void epd_power_process(void)
     }
 }
 
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
 static void sys_sleep(int argc, char **argv)
 {
     (void)argv;

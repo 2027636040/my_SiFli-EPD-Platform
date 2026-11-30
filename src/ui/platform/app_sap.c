@@ -5,6 +5,9 @@
 #include "epd_memory.h"
 #include "epd_json.h"
 #include "icons/ui_icons.h"
+#ifdef EPD_USE_LVGL
+#include "epd_app_profile.h"
+#endif
 #include <cJSON.h>
 #include <dfs_posix.h>
 #include <mbedtls/sha256.h>
@@ -255,6 +258,19 @@ static app_package_status_t metadata_json(const char *text, size_t length, epd_a
     if (!json_uint(json, "abi", &abi) || !json_uint(json, "package_format", &format) ||
         !json_uint(json, "version", &entry->version) || !json_uint(json, "data_version", &entry->data_version)) goto done;
     if (abi != EPD_APP_ABI || format != EPD_PACKAGE_FORMAT) { status = APP_PACKAGE_INCOMPATIBLE; goto done; }
+    const cJSON *target_item = cJSON_GetObjectItemCaseSensitive(json, "target");
+    if (target_item)
+    {
+        if (!cJSON_IsString(target_item) || !target_item->valuestring[0] ||
+            strlen(target_item->valuestring) >= 48) goto done;
+#ifdef EPD_APP_TARGET
+        if (strcmp(target_item->valuestring, EPD_APP_TARGET) != 0)
+        {
+            status = APP_PACKAGE_WRONG_TARGET;
+            goto done;
+        }
+#endif
+    }
     const char *flags[] = {"settings", "background", "lockscreen"};
     for (unsigned i = 0; i < sizeof(flags) / sizeof(flags[0]); ++i)
     {

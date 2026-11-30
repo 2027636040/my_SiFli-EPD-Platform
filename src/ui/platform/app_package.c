@@ -8,6 +8,12 @@
 #include "app_module.h"
 #include <rthw.h>
 #include "icons/ui_icons.h"
+#ifdef EPD_USE_LVGL
+#include "epd_app_profile.h"
+#endif
+#if defined(RT_USING_MODULE) && !defined(EPD_HOST_TEST)
+#include <dlmodule.h>
+#endif
 #include <cJSON.h>
 #include <dfs_posix.h>
 #include <mbedtls/sha256.h>
@@ -202,6 +208,48 @@ bool app_package_handles_path(const char *root, const char *path)
     return found;
 }
 
+static uint8_t widget_template_code(const char *name)
+{
+    if (!name) return 0u;
+    if (!strcmp(name, "progress")) return 1u;
+    if (!strcmp(name, "list")) return 2u;
+    if (!strcmp(name, "media")) return 3u;
+    if (!strcmp(name, "actions")) return 4u;
+    if (!strcmp(name, "canvas")) return 5u;
+    return 0u; /* metric */
+}
+
+static uint8_t widget_size_mask(const cJSON *sizes)
+{
+    uint8_t mask = 0u;
+    if (!cJSON_IsArray(sizes)) return 1u; /* default 2x1 */
+    const cJSON *item;
+    cJSON_ArrayForEach(item, sizes)
+    {
+        if (!cJSON_IsString(item)) continue;
+        if (!strcmp(item->valuestring, "2x1")) mask |= (1u << 0);
+        else if (!strcmp(item->valuestring, "2x2")) mask |= (1u << 1);
+        else if (!strcmp(item->valuestring, "4x1")) mask |= (1u << 2);
+        else if (!strcmp(item->valuestring, "4x2")) mask |= (1u << 3);
+    }
+    return mask ? mask : 1u;
+}
+
+static bool widgets_field_valid(const cJSON *json)
+{
+    const cJSON *widgets = cJSON_GetObjectItemCaseSensitive(json, "widgets");
+    if (!widgets) return true;
+    if (!cJSON_IsArray(widgets)) return false;
+    const cJSON *w;
+    cJSON_ArrayForEach(w, widgets)
+    {
+        if (!cJSON_IsObject(w)) return false;
+        const char *wid = string_value(w, "id");
+        if (!wid || !wid[0] || strlen(wid) >= 24u) return false;
+    }
+    return true;
+}
+
 app_package_status_t app_package_metadata_status(const char *root, const char *id,
                                                  epd_app_entry_t *entry, const char *locale)
 {
@@ -214,8 +262,11 @@ app_package_status_t app_package_metadata_status(const char *root, const char *i
     const char *kind = string_value(json, "kind");
     bool resources_only = kind && !strcmp(kind, "resources");
     const cJSON *lockscreen = cJSON_GetObjectItemCaseSensitive(json, "lockscreen");
+    const cJSON *sleep_cover = cJSON_GetObjectItemCaseSensitive(json, "sleep_cover");
     bool ok = name && *name && strlen(name) < sizeof(entry->name) &&
               (!lockscreen || (cJSON_IsBool(lockscreen) && (!resources_only || !cJSON_IsTrue(lockscreen)))) &&
+              (!sleep_cover || cJSON_IsBool(sleep_cover)) &&
+              widgets_field_valid(json) &&
               content_fields_valid(json, resources_only) && localized_names_valid(json);
     char path[256], program[RT_NAME_MAX + 4];
     snprintf(program, sizeof(program), "%s.so", id);
@@ -240,6 +291,26 @@ app_package_status_t app_package_metadata_status(const char *root, const char *i
             snprintf(entry->icon_file, sizeof(entry->icon_file), "%s", icon);
         entry->has_settings = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(json, "settings"));
         entry->lockscreen = cJSON_IsTrue(lockscreen);
+        entry->sleep_cover = cJSON_IsTrue(sleep_cover);
+        entry->widget_count = 0;
+        const cJSON *widgets = cJSON_GetObjectItemCaseSensitive(json, "widgets");
+        if (cJSON_IsArray(widgets))
+        {
+            const cJSON *w;
+            cJSON_ArrayForEach(w, widgets)
+            {
+                if (entry->widget_count >= EPD_APP_MAX_WIDGETS) break;
+                const char *wid = string_value(w, "id");
+                if (!wid || !wid[0]) continue;
+                epd_app_widget_decl_t *dst = &entry->widgets[entry->widget_count++];
+                snprintf(dst->id, sizeof(dst->id), "%s", wid);
+                const char *wt = string_value(w, "title");
+                const char *src_t = (wt && wt[0]) ? wt : entry->name;
+                snprintf(dst->title, sizeof(dst->title), "%.*s", (int)(sizeof(dst->title) - 1u), src_t);
+                dst->tpl = widget_template_code(string_value(w, "template"));
+                dst->size_mask = widget_size_mask(cJSON_GetObjectItemCaseSensitive(w, "sizes"));
+            }
+        }
         entry->resources_only = resources_only;
         entry->background = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(json, "background"));
         const cJSON *extensions = cJSON_GetObjectItemCaseSensitive(json, "file_extensions");
@@ -487,6 +558,7 @@ static app_package_status_t package_verify(const char *root, const char *id, boo
     const cJSON *icon_item = cJSON_GetObjectItemCaseSensitive(json, "icon");
     const cJSON *libraries = cJSON_GetObjectItemCaseSensitive(json, "libraries");
     const cJSON *lockscreen = cJSON_GetObjectItemCaseSensitive(json, "lockscreen");
+    const cJSON *sleep_cover = cJSON_GetObjectItemCaseSensitive(json, "sleep_cover");
     unsigned library_count = 0, library_seen = 0;
     if (requested && !library_name(requested)) goto finish;
     if (libraries)
@@ -513,12 +585,26 @@ static app_package_status_t package_verify(const char *root, const char *id, boo
         !cJSON_IsBool(cJSON_GetObjectItemCaseSensitive(json, "settings")) ||
         !cJSON_IsBool(cJSON_GetObjectItemCaseSensitive(json, "background")) ||
         (lockscreen && (!cJSON_IsBool(lockscreen) || (resources_only && cJSON_IsTrue(lockscreen)))) ||
+        (sleep_cover && !cJSON_IsBool(sleep_cover)) || !widgets_field_valid(json) ||
         (icon && !relative_path(icon)) || !content_fields_valid(json, resources_only) ||
         !localized_names_valid(json) ||
         (resources_only && (!icon || !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(json, "settings")) ||
                              !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(json, "background"))))) goto finish;
     status = APP_PACKAGE_INCOMPATIBLE;
     if (abi != EPD_APP_ABI) goto finish;
+    {
+        const cJSON *target_item = cJSON_GetObjectItemCaseSensitive(json, "target");
+        if (target_item)
+        {
+            if (!cJSON_IsString(target_item) || !target_item->valuestring[0] ||
+                strlen(target_item->valuestring) >= 48)
+            { status = APP_PACKAGE_FORMAT_ERROR; goto finish; }
+#ifdef EPD_APP_TARGET
+            if (strcmp(target_item->valuestring, EPD_APP_TARGET) != 0)
+            { status = APP_PACKAGE_WRONG_TARGET; goto finish; }
+#endif
+        }
+    }
     status = APP_PACKAGE_INTEGRITY_ERROR;
     char path[256], program[RT_NAME_MAX + 4];
     uint64_t actual = 0;
@@ -716,6 +802,268 @@ app_package_status_t app_package_verify_library(const char *root, const char *id
     return name ? verify_cached(root, id, name, load_peak) : APP_PACKAGE_FORMAT_ERROR;
 }
 
+static bool read_at_exact(int fd, uint32_t offset, void *buffer, size_t size)
+{
+    if (package_io_lseek(fd, (off_t)offset, SEEK_SET) != (off_t)offset) return false;
+    unsigned char *p = buffer;
+    size_t done = 0;
+    while (done < size)
+    {
+        int n = package_io_read(fd, p + done, size - done);
+        if (n <= 0) return false;
+        done += (size_t)n;
+    }
+    return true;
+}
+
+static bool read_cstr_at(int fd, uint32_t table_off, uint32_t table_size,
+                         uint32_t name_off, char *out, size_t cap)
+{
+    if (!cap || name_off >= table_size) return false;
+    uint32_t avail = table_size - name_off;
+    size_t want = avail < cap ? (size_t)avail : cap;
+    if (package_io_lseek(fd, (off_t)(table_off + name_off), SEEK_SET) != (off_t)(table_off + name_off))
+        return false;
+    size_t done = 0;
+    while (done < want)
+    {
+        int n = package_io_read(fd, out + done, want - done);
+        if (n <= 0) break;
+        for (int i = 0; i < n; ++i)
+            if (out[done + (size_t)i] == '\0') return true;
+        done += (size_t)n;
+    }
+    out[cap - 1] = '\0';
+    return done > 0 && memchr(out, '\0', done) != NULL;
+}
+
+static bool private_memory_import(const char *name)
+{
+    static const char *const blocked[] = {
+        "epd_memory_init", "epd_memory_owner_create",
+        "epd_memory_credit_request", "epd_memory_credit_get",
+        "epd_memory_credit_end", "epd_memory_credit_cancel",
+        "epd_memory_credit_current", "epd_memory_credit_trim",
+        "epd_memory_credit_expand", "epd_memory_credit_suspend",
+        "epd_memory_credit_resume_commit", "epd_memory_credit_replace_prepare",
+        "epd_memory_credit_share_prepare", "epd_memory_credit_commit",
+        "epd_memory_association_change", "epd_memory_association_batch",
+        "epd_memory_credit_associate", "epd_memory_credit_share_commit",
+        "epd_memory_credit_abort",
+        "epd_memory_scope_create_trusted", "epd_memory_owner_retain_trusted",
+        "epd_memory_owner_release_trusted", "epd_memory_owner_enter_trusted",
+        "epd_memory_owner_leave_trusted", "epd_memory_owner_close_trusted",
+        "epd_memory_owner_is_current_account",
+        "epd_activity_work_enter_trusted", "epd_activity_work_leave_trusted",
+        "rt_thread_mem_context_set", "rt_memheap_owner_transfer",
+        "rt_memheap_owner_transfer_try", "epd_memory_block_transfer_try_trusted",
+    };
+    for (unsigned i = 0; i < sizeof(blocked) / sizeof(blocked[0]); ++i)
+        if (!strcmp(name, blocked[i])) return true;
+    return false;
+}
+
+static bool firmware_symbol_exported(const char *name)
+{
+#if defined(EPD_HOST_SYMBOL_RESOLVER)
+    return EPD_HOST_SYMBOL_RESOLVER(name);
+#elif defined(RT_USING_MODULE) && !defined(EPD_HOST_TEST) && defined(__GNUC__) && !defined(__CC_ARM)
+    extern int __rtmsymtab_start;
+    extern int __rtmsymtab_end;
+    const struct rt_module_symtab *begin = (const struct rt_module_symtab *)&__rtmsymtab_start;
+    const struct rt_module_symtab *end = (const struct rt_module_symtab *)&__rtmsymtab_end;
+    for (const struct rt_module_symtab *it = begin; it != end; ++it)
+        if (it->name && strcmp(it->name, name) == 0) return true;
+    return false;
+#else
+    (void)name;
+    return true;
+#endif
+}
+
+static void record_missing(char *missing, size_t cap, const char *name)
+{
+    if (missing && cap) snprintf(missing, cap, "%s", name ? name : "");
+}
+
+/* Streaming low-memory ELF32 import & entry check matching RT-Thread dlelf.c.
+ * In dlelf.c, every SHT_REL entry referencing st_shndx==0 && bind!=STB_LOCAL
+ * (including STB_WEAK) must resolve in the firmware RTM symbol table. */
+static app_package_status_t elf_check_imports(const char *path, bool is_main, bool require_bg,
+                                              char *missing, size_t missing_cap)
+{
+    int fd = package_io_open(path, O_RDONLY);
+    if (fd < 0) return APP_PACKAGE_IO_ERROR;
+    struct stat st;
+    app_package_status_t status = APP_PACKAGE_IO_ERROR;
+    unsigned char header[52];
+    if (package_io_fstat(fd, &st) != 0) goto done;
+    status = APP_PACKAGE_INTEGRITY_ERROR;
+    if (st.st_size < 52) goto done;
+    if (!read_at_exact(fd, 0, header, sizeof(header))) { status = APP_PACKAGE_IO_ERROR; goto done; }
+    if (memcmp(header, "\177ELF\1\1\1", 7) || get_u16(header + 16) != 3 || get_u16(header + 18) != 40)
+        goto done;
+    uint32_t shoff = get_u32(header + 32);
+    unsigned shentsize = get_u16(header + 46);
+    unsigned shnum = get_u16(header + 48);
+#if !defined(RT_USING_MODULE) && !defined(EPD_HOST_SYMBOL_RESOLVER)
+    /* Minimal host fixtures omit section headers when testing installer transactions. */
+    if (!shoff && !shnum) { status = APP_PACKAGE_OK; goto done; }
+#endif
+    if (shentsize != 40 || !shnum || shnum > 128 ||
+        (uint64_t)shoff + (uint64_t)shnum * shentsize > (uint64_t)st.st_size)
+        goto done;
+
+    bool has_app_main = !is_main, has_app_info = !is_main, has_bg = !is_main || !require_bg;
+    for (unsigned idx = 0; idx < shnum; ++idx)
+    {
+        unsigned char sh[40];
+        if (!read_at_exact(fd, shoff + idx * 40u, sh, sizeof(sh)))
+        { status = APP_PACKAGE_IO_ERROR; goto done; }
+        uint32_t sh_type = get_u32(sh + 4);
+        uint32_t sh_offset = get_u32(sh + 16);
+        uint32_t sh_size = get_u32(sh + 20);
+        uint32_t sh_link = get_u32(sh + 24);
+        if (sh_type != 8u /* SHT_NOBITS */ && (uint64_t)sh_offset + sh_size > (uint64_t)st.st_size) goto done;
+
+        if (sh_type == 9u /* SHT_REL */)
+        {
+            if (sh_link >= shnum) goto done;
+            unsigned char sym_sh[40], str_sh[40];
+            if (!read_at_exact(fd, shoff + sh_link * 40u, sym_sh, sizeof(sym_sh)))
+            { status = APP_PACKAGE_IO_ERROR; goto done; }
+            uint32_t sym_off = get_u32(sym_sh + 16), sym_size = get_u32(sym_sh + 20);
+            uint32_t str_idx = get_u32(sym_sh + 24);
+            if (str_idx >= shnum || (uint64_t)sym_off + sym_size > (uint64_t)st.st_size) goto done;
+            if (!read_at_exact(fd, shoff + str_idx * 40u, str_sh, sizeof(str_sh)))
+            { status = APP_PACKAGE_IO_ERROR; goto done; }
+            uint32_t str_off = get_u32(str_sh + 16), str_size = get_u32(str_sh + 20);
+            if ((uint64_t)str_off + str_size > (uint64_t)st.st_size) goto done;
+
+            unsigned char rel_buf[512]; /* 64 x 8-byte Elf32_Rel */
+            uint32_t rel_pos = 0;
+            while (rel_pos + 8u <= sh_size)
+            {
+                uint32_t avail = sh_size - rel_pos;
+                uint32_t chunk = avail > sizeof(rel_buf) ? (uint32_t)sizeof(rel_buf) : avail;
+                chunk -= chunk % 8u;
+                if (!read_at_exact(fd, sh_offset + rel_pos, rel_buf, chunk))
+                { status = APP_PACKAGE_IO_ERROR; goto done; }
+                for (uint32_t off = 0; off < chunk; off += 8u)
+                {
+                    uint32_t r_info = get_u32(rel_buf + off + 4u);
+                    uint32_t sym_idx = r_info >> 8;
+                    if ((uint64_t)sym_idx * 16u + 16u > sym_size) goto done;
+                    unsigned char sym[16];
+                    if (!read_at_exact(fd, sym_off + sym_idx * 16u, sym, sizeof(sym)))
+                    { status = APP_PACKAGE_IO_ERROR; goto done; }
+                    uint16_t st_shndx = (uint16_t)get_u16(sym + 14u);
+                    unsigned char bind = (unsigned char)(sym[12] >> 4);
+                    if (st_shndx == 0 && bind != 0 /* !STB_LOCAL; includes STB_WEAK */)
+                    {
+                        uint32_t st_name = get_u32(sym);
+                        char sym_name[64];
+                        if (!read_cstr_at(fd, str_off, str_size, st_name, sym_name, sizeof(sym_name)))
+                            goto done;
+                        if (private_memory_import(sym_name) || !firmware_symbol_exported(sym_name))
+                        {
+                            record_missing(missing, missing_cap, sym_name);
+                            status = APP_PACKAGE_MISSING_IMPORT;
+                            goto done;
+                        }
+                    }
+                }
+                rel_pos += chunk;
+            }
+        }
+        else if (is_main && sh_type == 11u /* SHT_DYNSYM */)
+        {
+            if (sh_link >= shnum) goto done;
+            unsigned char str_sh[40];
+            if (!read_at_exact(fd, shoff + sh_link * 40u, str_sh, sizeof(str_sh)))
+            { status = APP_PACKAGE_IO_ERROR; goto done; }
+            uint32_t str_off = get_u32(str_sh + 16), str_size = get_u32(str_sh + 20);
+            if ((uint64_t)str_off + str_size > (uint64_t)st.st_size) goto done;
+
+            unsigned char sym_buf[512]; /* 32 x 16-byte Elf32_Sym */
+            uint32_t pos = 0;
+            while (pos + 16u <= sh_size)
+            {
+                uint32_t avail = sh_size - pos;
+                uint32_t chunk = avail > sizeof(sym_buf) ? (uint32_t)sizeof(sym_buf) : avail;
+                chunk -= chunk % 16u;
+                if (!read_at_exact(fd, sh_offset + pos, sym_buf, chunk))
+                { status = APP_PACKAGE_IO_ERROR; goto done; }
+                for (uint32_t off = 0; off < chunk; off += 16u)
+                {
+                    const unsigned char *sym = sym_buf + off;
+                    uint16_t st_shndx = (uint16_t)get_u16(sym + 14u);
+                    unsigned char bind = (unsigned char)(sym[12] >> 4);
+                    unsigned char stype = (unsigned char)(sym[12] & 0x0fu);
+                    if (st_shndx != 0 && bind == 1u /* STB_GLOBAL */ && (stype == 1u || stype == 2u))
+                    {
+                        char sym_name[64];
+                        if (read_cstr_at(fd, str_off, str_size, get_u32(sym), sym_name, sizeof(sym_name)))
+                        {
+                            if (!strcmp(sym_name, "app_main")) has_app_main = true;
+                            else if (!strcmp(sym_name, "epd_app_info")) has_app_info = true;
+                            else if (!strcmp(sym_name, "epd_app_background")) has_bg = true;
+                        }
+                    }
+                }
+                pos += chunk;
+            }
+        }
+    }
+    if (!has_app_main) { record_missing(missing, missing_cap, "app_main"); status = APP_PACKAGE_MISSING_IMPORT; goto done; }
+    if (!has_app_info) { record_missing(missing, missing_cap, "epd_app_info"); status = APP_PACKAGE_MISSING_IMPORT; goto done; }
+    if (!has_bg) { record_missing(missing, missing_cap, "epd_app_background"); status = APP_PACKAGE_MISSING_IMPORT; goto done; }
+    status = APP_PACKAGE_OK;
+done:
+    if (package_io_close(fd) != 0 && status == APP_PACKAGE_OK) status = APP_PACKAGE_IO_ERROR;
+    return status;
+}
+
+app_package_status_t app_package_check_imports(const char *root, const char *id,
+                                               char *missing, size_t missing_capacity)
+{
+    if (missing && missing_capacity) missing[0] = '\0';
+    if (!root || !id || !*id) return APP_PACKAGE_FORMAT_ERROR;
+    cJSON *json = NULL;
+    app_package_status_t status = manifest_read(root, &json);
+    if (status != APP_PACKAGE_OK) return status;
+    const char *kind = string_value(json, "kind");
+    if (kind && !strcmp(kind, "resources"))
+    {
+        epd_json_delete(json);
+        return APP_PACKAGE_OK;
+    }
+    bool require_bg = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(json, "background"));
+    char path[256], name[RT_NAME_MAX + 12];
+    snprintf(name, sizeof(name), "%s.so", id);
+    if (!path_join(path, sizeof(path), root, name))
+    {
+        epd_json_delete(json);
+        return APP_PACKAGE_FORMAT_ERROR;
+    }
+    status = elf_check_imports(path, true, require_bg, missing, missing_capacity);
+    if (status == APP_PACKAGE_OK)
+    {
+        const cJSON *libraries = cJSON_GetObjectItemCaseSensitive(json, "libraries");
+        const cJSON *item;
+        cJSON_ArrayForEach(item, libraries)
+        {
+            if (!item->string || !library_name(item->string)) { status = APP_PACKAGE_FORMAT_ERROR; break; }
+            snprintf(name, sizeof(name), "codecs/%s.so", item->string);
+            if (!path_join(path, sizeof(path), root, name)) { status = APP_PACKAGE_FORMAT_ERROR; break; }
+            status = elf_check_imports(path, false, false, missing, missing_capacity);
+            if (status != APP_PACKAGE_OK) break;
+        }
+    }
+    epd_json_delete(json);
+    return status;
+}
+
 const char *app_package_error(app_package_status_t status)
 {
     switch (status)
@@ -723,6 +1071,8 @@ const char *app_package_error(app_package_status_t status)
     case APP_PACKAGE_OK: return "ok";
     case APP_PACKAGE_FORMAT_ERROR: return "manifest format";
     case APP_PACKAGE_INCOMPATIBLE: return "firmware profile";
+    case APP_PACKAGE_WRONG_TARGET: return "wrong device target";
+    case APP_PACKAGE_MISSING_IMPORT: return "missing firmware symbol";
     case APP_PACKAGE_MISSING:
     case APP_PACKAGE_IO_ERROR: return "file access";
     case APP_PACKAGE_NO_MEMORY: return "out of memory";
