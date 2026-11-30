@@ -63,6 +63,11 @@ static board_result_t card_parse(const cJSON *object, board_card_t *card)
     if (!card->title || !card->empty || (!!values[1] == !!values[2]) ||
         (values[1] && !card->text) || (values[2] && (!card->summary || !*card->summary)))
         return BOARD_SCHEMA;
+    if (strlen(card->title) > BOARD_TITLE_MAX_BYTES ||
+        strlen(card->empty) > BOARD_TITLE_MAX_BYTES ||
+        (card->text && strlen(card->text) > BOARD_TEXT_MAX_BYTES) ||
+        (card->summary && strlen(card->summary) > 32u))
+        return BOARD_BOUNDS;
     if (card->summary)
         for (const char *s = card->summary; *s; ++s)
             if (!((*s >= 'a' && *s <= 'z') || (*s >= '0' && *s <= '9') || *s == '_')) return BOARD_SCHEMA;
@@ -82,6 +87,25 @@ void board_model_free(board_model_t *m)
     a.free(m, a.context);
 }
 
+static bool json_depth_ok(const char *json, size_t length)
+{
+    unsigned depth = 0;
+    bool quoted = false;
+    for (size_t i = 0; i < length; ++i)
+    {
+        char ch = json[i];
+        if (quoted)
+        {
+            if (ch == '\\') { if (++i == length) return false; }
+            else if (ch == '"') quoted = false;
+        }
+        else if (ch == '"') quoted = true;
+        else if (ch == '{' || ch == '[') { if (++depth > BOARD_MAX_DEPTH) return false; }
+        else if (ch == '}' || ch == ']') { if (!depth) return false; --depth; }
+    }
+    return !quoted && !depth;
+}
+
 board_result_t board_model_parse(const char *json, size_t length, const board_allocator_t *a, board_model_t **out)
 {
     static const char *const names[] = {"version", "title", "layout", "cards"};
@@ -89,8 +113,9 @@ board_result_t board_model_parse(const char *json, size_t length, const board_al
     if (!out) return BOARD_SCHEMA;
     *out = NULL;
     if (!json || !a || !a->alloc || !a->free) return BOARD_SCHEMA;
-    if (length >= (size_t)PTRDIFF_MAX) return BOARD_BOUNDS;
+    if (length > BOARD_JSON_MAX_BYTES) return BOARD_BOUNDS;
     if (memchr(json, 0, length)) return BOARD_JSON;
+    if (!json_depth_ok(json, length)) return BOARD_BOUNDS;
     board_model_t *m = a->alloc(sizeof(*m), a->context);
     if (!m) return BOARD_MEMORY;
     memset(m, 0, sizeof(*m));
@@ -109,6 +134,7 @@ board_result_t board_model_parse(const char *json, size_t length, const board_al
     uint32_t version;
     if (number(values[0], &version) != BOARD_OK || version != 1 ||
         !(m->title = text(values[1])) || !cJSON_IsArray(values[3])) goto fail;
+    if (strlen(m->title) > BOARD_TITLE_MAX_BYTES) { result = BOARD_BOUNDS; goto fail; }
     m->columns = 1; m->margin = 24; m->gap = 16; m->padding = 20;
     if (values[2])
     {
@@ -118,7 +144,7 @@ board_result_t board_model_parse(const char *json, size_t length, const board_al
     board_card_t **tail = &m->cards;
     for (const cJSON *item = values[3]->child; item; item = item->next)
     {
-        if (m->count == SIZE_MAX) { result = BOARD_BOUNDS; goto fail; }
+        if (m->count >= BOARD_MAX_CARDS) { result = BOARD_BOUNDS; goto fail; }
         board_card_t *c = a->alloc(sizeof(*c), a->context);
         if (!c) { result = BOARD_MEMORY; goto fail; }
         memset(c, 0, sizeof(*c));

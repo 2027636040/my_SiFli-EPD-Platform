@@ -3,9 +3,11 @@
 #include "platform/epd_locale.h"
 #include "platform/epd_app.h"
 #include "platform/epd_i18n.h"
+#include "platform/epd_file_picker.h"
 #include "board_model.h"
 #include "board_store.h"
 #include "board_load.h"
+#include <stdio.h>
 #include <string.h>
 
 EPD_APP_DEFINE("board");
@@ -16,7 +18,7 @@ typedef struct
 {
     board_model_t *model;
     board_load_t *load;
-    lv_obj_t *root, *back_button, *error_label, *title;
+    lv_obj_t *root, *back_button, *cover_button, *error_label, *title;
     lv_obj_t **bodies, **headings, **panels;
     lv_obj_t *screen;
     uint32_t revision, locale_revision, scale_revision;
@@ -26,6 +28,36 @@ typedef struct
 } board_page_t;
 
 static void show_result(board_page_t *page, board_model_t *model, board_message_t message);
+
+static void push_board_cover(lv_event_t *event)
+{
+    board_page_t *page = lv_event_get_user_data(event);
+    if (!page || !page->model) return;
+    const char *title = (page->title && lv_label_get_text(page->title) && *lv_label_get_text(page->title))
+                            ? lv_label_get_text(page->title)
+                            : epd_get_str(board_settings_title);
+    char body[256] = {0};
+    size_t pos = 0;
+    size_t idx = 0;
+    for (const board_card_t *card = page->model->cards; card && idx < page->model->count; card = card->next, ++idx)
+    {
+        const char *h = (page->headings && page->headings[idx]) ? lv_label_get_text(page->headings[idx]) : NULL;
+        const char *b = (page->bodies && page->bodies[idx]) ? lv_label_get_text(page->bodies[idx]) : NULL;
+        if (h && *h && b && *b && pos + 8 < sizeof(body))
+        {
+            int n = snprintf(body + pos, sizeof(body) - pos, "%s%s: %s", pos ? "\n" : "", h, b);
+            if (n > 0) pos += (size_t)n < (sizeof(body) - pos) ? (size_t)n : (sizeof(body) - pos - 1);
+        }
+        if (idx >= 2) break;
+    }
+    bool en = !strcmp(epd_locale_get(), "en_us");
+    if (epd_app_publish_cover_poster("board", en ? "CONTENT BOARD" : "内容看板",
+                                     title, body[0] ? body : (en ? "Live Information Board" : "实时信息看板"),
+                                     en ? "Bloom E-Ink Edition" : "休眠看板封面"))
+        epd_app_toast(en ? "Board set as sleep cover" : "已推送为休眠封面", 2000);
+    else
+        epd_app_toast(en ? "Cover update failed" : "休眠封面设置失败", 2000);
+}
 
 static const char *error_text(board_message_t error)
 {
@@ -70,8 +102,9 @@ static bool draw(const board_command_t *c, void *context)
     else if (c->kind == BOARD_TITLE)
     {
         int delta = back_width - 96;
+        int cover_w = epd_ui_touch(124);
         x += delta;
-        width -= delta;
+        width -= delta + cover_w + epd_ui_px(12);
         if (width < 1) width = 1;
         y = (int)page->model->margin + (header_height - font->line_height) / 2;
         height = font->line_height;
@@ -139,8 +172,10 @@ static bool draw(const board_command_t *c, void *context)
     else if (c->kind != BOARD_PANEL) lv_obj_set_style_text_font(object, font, 0);
     if (c->kind == BOARD_PANEL)
     {
-        lv_obj_set_style_radius(object, 0, 0);
-        lv_obj_set_style_border_color(object, lv_color_black(), 0);
+        lv_obj_set_style_radius(object, epd_ui_px(20), 0);
+        lv_obj_set_style_bg_color(object, lv_color_hex(0xEEEEEE), 0);
+        lv_obj_set_style_bg_opa(object, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(object, lv_color_hex(0x666666), 0);
         lv_obj_set_style_border_width(object, 1, 0);
     }
     return true;
@@ -232,7 +267,7 @@ static void release(board_page_t *page)
     epd_app_free(page->bodies);
     page->bodies = NULL;
     page->headings = page->panels = NULL;
-    page->back_button = page->error_label = NULL;
+    page->back_button = page->cover_button = page->error_label = NULL;
     board_model_free(page->model);
     page->model = NULL;
 }
@@ -251,7 +286,7 @@ static void show_result(board_page_t *page, board_model_t *model, board_message_
 {
     bool foreground = page->foreground;
     if (page->root) lv_obj_delete(page->root);
-    page->root = page->back_button = page->error_label = page->title = NULL;
+    page->root = page->back_button = page->cover_button = page->error_label = page->title = NULL;
     page->loading = false;
     page->model = model;
     lv_obj_t *screen = lv_screen_active();
@@ -277,6 +312,25 @@ static void show_result(board_page_t *page, board_model_t *model, board_message_
     {
         page->root = root_create(screen, width, height);
         board_layout(page->model, width, height, draw, page);
+        int cw = epd_ui_touch(124), ch = epd_ui_touch(46);
+        int cx = width - (int)page->model->margin - cw;
+        int cy = (int)page->model->margin + (epd_ui_touch(64) - ch) / 2;
+        bool en = !strcmp(epd_locale_get(), "en_us");
+        page->cover_button = epd_app_button(page->root, cx, cy, cw, ch,
+            en ? "Cover" : "设封面", push_board_cover, page);
+        if (page->cover_button)
+        {
+            lv_obj_set_style_radius(page->cover_button, LV_RADIUS_CIRCLE, 0);
+            lv_obj_set_style_bg_color(page->cover_button, lv_color_hex(0xEEEEEE), 0);
+            lv_obj_set_style_border_color(page->cover_button, lv_color_hex(0x666666), 0);
+            lv_obj_set_style_border_width(page->cover_button, 1, 0);
+            lv_obj_t *lbl = lv_obj_get_child(page->cover_button, 0);
+            if (lbl)
+            {
+                lv_obj_set_style_text_font(lbl, epd_app_font_role(EPD_FONT_CAPTION), 0);
+                lv_obj_center(lbl);
+            }
+        }
     }
     else
     {
@@ -342,8 +396,104 @@ static void message(gui_app_msg_type_t type, void *parameter)
     }
 }
 
+typedef struct
+{
+    lv_obj_t *screen, *root, *status_label;
+} board_settings_t;
+
+static void settings_set_status(board_settings_t *s, const char *text)
+{
+    if (s && s->status_label) epd_app_text(s->status_label, text);
+}
+
+static bool settings_file_picked(const char *path, void *context)
+{
+    board_settings_t *s = context;
+    lv_obj_t *screen = s && s->screen ? s->screen : lv_screen_active();
+    int32_t width = screen ? lv_obj_get_width(screen) : 684;
+    int32_t height = screen ? lv_obj_get_height(screen) : 1216;
+    board_message_t msg = BOARD_MESSAGE_NONE;
+    board_result_t rc = board_store_import(path, width, height, &msg);
+    settings_set_status(s, rc == BOARD_OK ? epd_get_str(board_import_ok) : error_text(msg));
+    return true;
+}
+
+static void settings_import_cb(lv_event_t *event)
+{
+    board_settings_t *s = lv_event_get_user_data(event);
+    if (!s || !s->screen) return;
+    if (!epd_file_picker_open(s->screen, ".json", settings_file_picked, s))
+        settings_set_status(s, epd_get_str(board_config_unavailable));
+}
+
+static void settings_export_cb(lv_event_t *event)
+{
+    board_settings_t *s = lv_event_get_user_data(event);
+    bool ok = board_store_export("/sdcard/board-export.json");
+    settings_set_status(s, ok ? epd_get_str(board_export_ok) : epd_get_str(board_export_fail));
+}
+
+static void settings_reset_cb(lv_event_t *event)
+{
+    board_settings_t *s = lv_event_get_user_data(event);
+    bool ok = board_store_reset_default();
+    settings_set_status(s, ok ? epd_get_str(board_reset_ok) : epd_get_str(board_reset_fail));
+}
+
+static void settings_message(gui_app_msg_type_t type, void *parameter)
+{
+    (void)parameter;
+    board_settings_t *s = gui_app_this_page_memory();
+    switch (type)
+    {
+    case GUI_APP_MSG_ONSTART:
+    {
+        memset(s, 0, sizeof(*s));
+        gui_app_close_anim();
+        lv_obj_t *screen = lv_screen_active();
+        s->screen = screen;
+        epd_app_object_init(screen);
+        int32_t width = lv_obj_get_width(screen), height = lv_obj_get_height(screen);
+        s->root = root_create(screen, width, height);
+        int margin = epd_ui_px(24), header = epd_ui_touch(64);
+        lv_obj_t *btn_back = epd_app_back_button_cb(s->root, back, NULL);
+        epd_app_back_button_layout(btn_back, margin, margin + header / 2);
+        epd_app_input_back(s->root, btn_back);
+        const lv_font_t *title_font = epd_app_font_role(EPD_FONT_TITLE);
+        epd_app_label(s->root, epd_get_str(board_settings_title),
+                      margin + epd_ui_touch(60) + epd_ui_px(16),
+                      margin + (header - title_font->line_height) / 2,
+                      width - 2 * margin - epd_ui_touch(60) - epd_ui_px(16), title_font);
+        int bw = width - 2 * margin, bh = epd_ui_touch(84), gap = epd_ui_px(20);
+        int y = margin + header + epd_ui_px(32);
+        epd_app_button(s->root, margin, y, bw, bh, epd_get_str(board_import_tf), settings_import_cb, s);
+        y += bh + gap;
+        epd_app_button(s->root, margin, y, bw, bh, epd_get_str(board_export_tf), settings_export_cb, s);
+        y += bh + gap;
+        epd_app_button(s->root, margin, y, bw, bh, epd_get_str(board_reset_default), settings_reset_cb, s);
+        y += bh + epd_ui_px(32);
+        s->status_label = epd_app_label(s->root, "", margin, y, bw, epd_app_font());
+        lv_label_set_long_mode(s->status_label, LV_LABEL_LONG_WRAP);
+        break;
+    }
+    case GUI_APP_MSG_ONSTOP:
+        if (s->screen)
+            epd_file_picker_cancel(s->screen);
+        if (s->root)
+        {
+            lv_obj_delete(s->root);
+            s->root = s->status_label = NULL;
+        }
+        s->screen = NULL;
+        break;
+    default: break;
+    }
+}
+
 int app_main(intent_t intent)
 {
-    (void)intent;
+    const char *page = intent ? intent_get_string(intent, "page") : NULL;
+    if (page && !strcmp(page, "settings"))
+        return gui_app_regist_msg_handler_ext("board", settings_message, NULL, sizeof(board_settings_t));
     return gui_app_regist_msg_handler_ext("board", message, NULL, sizeof(board_page_t));
 }

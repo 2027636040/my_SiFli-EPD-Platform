@@ -4,7 +4,7 @@
   "layout": {"columns": 1, "margin": 24, "gap": 20, "padding": 24},
   "cards": [
     {"title": "本周阅读", "text": "每天读二十页。\n周末整理读书笔记。", "height": 240},
-    {"title": "学习摘要", "summary": "words", "empty": "暂无学习摘要", "height": 240},
+    {"title": "今日天气", "summary": "weather", "empty": "暂无天气摘要\n请先安装并配置天气应用。", "height": 220},
     {"title": "随手记", "text": "一个问题：\n一个发现：\n下一步：", "height": 300}
   ]
 }

@@ -43,6 +43,42 @@
     "board_empty_summary": {
       "zh_cn": "暂无摘要",
       "en_us": "No summary yet"
+    },
+    "board_settings_title": {
+      "zh_cn": "看板模板",
+      "en_us": "Board Template"
+    },
+    "board_import_tf": {
+      "zh_cn": "从 TF 卡导入 JSON 模板",
+      "en_us": "Import JSON template from TF"
+    },
+    "board_export_tf": {
+      "zh_cn": "导出当前模板到 TF 卡",
+      "en_us": "Export current template to TF"
+    },
+    "board_reset_default": {
+      "zh_cn": "恢复默认模板",
+      "en_us": "Restore default template"
+    },
+    "board_import_ok": {
+      "zh_cn": "模板导入成功，返回看板即可生效",
+      "en_us": "Template imported. Reopen Board to view."
+    },
+    "board_export_ok": {
+      "zh_cn": "已导出至 /sdcard/board-export.json",
+      "en_us": "Exported to /sdcard/board-export.json"
+    },
+    "board_export_fail": {
+      "zh_cn": "导出失败，请检查 TF 卡",
+      "en_us": "Export failed. Check the TF card."
+    },
+    "board_reset_ok": {
+      "zh_cn": "已恢复默认模板",
+      "en_us": "Restored default template."
+    },
+    "board_reset_fail": {
+      "zh_cn": "恢复默认失败",
+      "en_us": "Failed to restore default template."
     }
   }
 }

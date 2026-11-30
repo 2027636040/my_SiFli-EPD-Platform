@@ -6,6 +6,12 @@
 
 /* LVGL v9 uses the upper coordinate bits for special size values. */
 #define BOARD_COORD_MAX ((1u << 29) - 1)
+/* Unified template complexity bounds enforced before allocation on device & PC. */
+#define BOARD_JSON_MAX_BYTES 65536u
+#define BOARD_MAX_CARDS 32u
+#define BOARD_MAX_DEPTH 16u
+#define BOARD_TITLE_MAX_BYTES 128u
+#define BOARD_TEXT_MAX_BYTES 2048u
 
 typedef struct
 {
