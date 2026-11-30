@@ -783,27 +783,31 @@ static int watched_rename(struct dfs_filesystem *fs, const char *from, const cha
     if (result >= 0) app_service_ui_signal(EPD_SERVICE_UI_FILES);
     return result;
 }
-void storage_watch_mount(storage_volume_t volume)
+void storage_watch_mount_ex(storage_volume_t volume, bool keep_revision)
 {
     if ((unsigned)volume >= STORAGE_COUNT) return;
     struct dfs_filesystem *fs = dfs_filesystem_lookup(storage_root(volume));
     if (!fs || !fs->path || strcmp(fs->path, storage_root(volume)) || !fs->ops->fops) return;
     volume_watch_t *watch = &watches[volume];
     if (fs->ops == &watch->ops) return;
+    bool preserve = keep_revision && watch->epoch != 0;
     rt_base_t level = rt_hw_interrupt_disable();
     watch->resetting = true;
     rt_hw_interrupt_enable(level);
     if (!watch->slots) watch->slots = watch_shared_allocate(sizeof(change_slot_t) * WATCH_SLOTS);
     watch->original = fs->ops;
 #ifdef WATCH_FAT_ALIASES
-    while (watch->aliases)
+    if (!preserve)
     {
-        alias_change_t *next = watch->aliases->next;
-        epd_app_free(watch->aliases); watch->aliases = next;
+        while (watch->aliases)
+        {
+            alias_change_t *next = watch->aliases->next;
+            epd_app_free(watch->aliases); watch->aliases = next;
+        }
+        if (watch->directories) memset(watch->directories, 0, sizeof(*watch->directories) * ALIAS_DIRECTORIES);
+        watch->directory_use = 0;
     }
     watch->fat = !strcmp(fs->path, STORAGE_SD_ROOT) && !strcmp(fs->ops->name, "elm");
-    if (watch->directories) memset(watch->directories, 0, sizeof(*watch->directories) * ALIAS_DIRECTORIES);
-    watch->directory_use = 0;
 #endif
     watch->ops = *fs->ops;
     watch->files = *fs->ops->fops;
@@ -814,14 +818,19 @@ void storage_watch_mount(storage_volume_t volume)
     if (watch->ops.unlink) watch->ops.unlink = watched_unlink;
     if (watch->ops.rename) watch->ops.rename = watched_rename;
     watch->ops.fops = &watch->files;
-    if (watch->slots) memset(watch->slots, 0, sizeof(change_slot_t) * WATCH_SLOTS);
+    if (!preserve && watch->slots) memset(watch->slots, 0, sizeof(change_slot_t) * WATCH_SLOTS);
     level = rt_hw_interrupt_disable();
     watch->writers = 0;
     watch->renamed_writer = false;
-    watch->epoch = watch->revision = next_revision();
+    if (!preserve)
+        watch->epoch = watch->revision = next_revision();
     watch->resetting = false;
     fs->ops = &watch->ops;
     rt_hw_interrupt_enable(level);
+}
+void storage_watch_mount(storage_volume_t volume)
+{
+    storage_watch_mount_ex(volume, false);
 }
 RTM_EXPORT(storage_path_revision);
 RTM_EXPORT(storage_directory_revision);

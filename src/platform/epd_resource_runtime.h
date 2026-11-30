@@ -17,6 +17,9 @@ typedef struct {
     /* GUI dispatcher only: return the actual active PAGE of this account.
      * Borrowed token; the runtime validates its live page binding again. */
     epd_memory_owner_t (*foreground_page)(void *context, epd_memory_owner_t account);
+    /* Optional application-PSRAM pressure escalation for INTERACTIVE/CONTINUOUS
+     * waiting requests after resource-layer reclaim selects nothing. */
+    uint32_t (*pressure)(size_t min_available);
 } epd_resource_runtime_config_t;
 
 /* Registers with epd_operation_runtime; NULL selects normal platform scheduling.
@@ -72,6 +75,8 @@ int epd_resource_context_update(epd_resource_activity_t activity,
  * A capacity observation does not bypass fair waiting or reserve memory. */
 int epd_resource_context_capacity(const epd_resource_context_request_t *request,
     size_t available[EPD_MEMORY_BACKEND_COUNT], uint32_t *revision);
+/* Resident lookup for the root internal SRAM "heap" backend. */
+bool epd_resource_runtime_sram_backend(epd_memory_backend_t *out);
 #endif
 /* Resume a PAUSED private activity using current PAGE/TASK/SERVICE facts.
  * The worker jointly admits all backend additions, then restores the original

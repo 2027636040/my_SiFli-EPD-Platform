@@ -34,6 +34,13 @@ extern "C" {
 bool system_info_read(system_info_t *out);
 void system_info_identity(system_info_t *out);
 void system_info_snapshot(system_info_t *out);
+/* Compile-time firmware identity strings (zero RAM overhead). */
+const char *system_info_target(void);
+const char *system_info_build_id(void);
+/* Monotonic-per-boot random session ID and one-way UART TX boot banner
+ * (works on release builds where LIGHT sleep masks UART RX interrupts). */
+uint32_t system_info_boot_session(void);
+void system_info_emit_boot_banner(void);
 
 /* Call from the main UI cycle, starting before the first tick wrap and even when
  * this page is hidden. Every interval (including sleep) must be shorter than one

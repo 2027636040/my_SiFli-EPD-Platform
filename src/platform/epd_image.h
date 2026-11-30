@@ -23,4 +23,26 @@ bool epd_image_jpeg_layout(unsigned width, unsigned height, epd_jpeg_layout_t *l
 bool epd_image_jpeg_decode(const uint8_t *input, size_t length,
                            const epd_jpeg_layout_t *layout, void *buffer,
                            bool (*cancel)(void *context), void *context);
+
+/* Hardware EPIC grayscale crop + scale + optional Floyd-Steinberg 4bpp dither.
+ * src points to the top-left of the L8 source buffer (row stride = src_stride).
+ * dst must be 32-byte aligned with dst_capacity >= RT_ALIGN(dst_h * dst_stride_bytes, 32).
+ * When out_gray4 is true, dst_w must be even and dst_stride_bytes * 2 >= dst_w;
+ * outputs packed 4bpp gray (even pixel in high nibble [7:4], odd pixel in low nibble [3:0]).
+ * When out_gray4 is false, outputs L8 (8bpp) grayscale. */
+bool epd_image_epic_gray_transform(const uint8_t *src, unsigned src_stride,
+                                   unsigned crop_x, unsigned crop_y,
+                                   unsigned crop_w, unsigned crop_h,
+                                   uint8_t *dst, unsigned dst_w, unsigned dst_h,
+                                   unsigned dst_stride_bytes, size_t dst_capacity,
+                                   bool out_gray4, bool fsd_dither,
+                                   bool (*cancel)(void *context), void *context);
+
+/* Hardware EZIP LZ4 decompression (SF32LB57X 2KB sliding window).
+ * input must be 4-byte aligned, pointing to [uint32_t lz4_len][raw LZ4 block]
+ * with input_size == 4 + lz4_len (> 8 bytes).
+ * output must be 32-byte aligned with output_capacity >= RT_ALIGN(output_size, 32). */
+bool epd_image_ezip_lz4_decompress(const uint8_t *input, size_t input_size,
+                                   uint8_t *output, size_t output_size,
+                                   size_t output_capacity);
 #endif

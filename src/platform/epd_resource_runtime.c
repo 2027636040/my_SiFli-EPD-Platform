@@ -98,7 +98,7 @@ static epd_memory_owner_t enter_owner(void *context, epd_memory_owner_t owner)
 static void leave_owner(void *context, epd_memory_owner_t previous)
 { (void)context; epd_memory_owner_leave_trusted(previous); }
 static uint64_t now(void *context)
-{ (void)context; return epd_memory_now_ms(); }
+{ (void)context; return epd_memory_now_ms64(); }
 static void wake(void *context, epd_resource_lane_t lane)
 {
     (void)context;
@@ -433,14 +433,31 @@ size_t epd_resource_runtime_worker(size_t budget)
         }
         if (p->activity && (!p->reclaim_tried || p->reclaim_epoch != epoch)) {
             size_t need[EPD_MEMORY_BACKEND_COUNT];
+            epd_memory_backend_t app_psram = EPD_MEMORY_BACKEND_NONE;
+            bool has_app_psram = epd_memory_app_backend(EPD_MEMORY_REGION_HCPU_PSRAM, &app_psram);
             p->reclaim_tried = true; p->reclaim_epoch = epoch;
             if (epd_memory_credit_reclaim_need(p->credit, need)) {
                 for (unsigned b = 0; b < EPD_MEMORY_BACKEND_COUNT; ++b) {
                     epd_resource_reclaim_snapshot_t reclaim;
+                    size_t selected = 0;
                     if (!need[b]) continue;
                     epd_resource_reclaim_status(b, &reclaim);
-                    if (need[b] > reclaim.pending_bytes && epd_resource_reclaim_for(b,
-                        need[b] - reclaim.pending_bytes, budget, s.requested.kind)) ++processed;
+                    if (need[b] > reclaim.pending_bytes) {
+                        selected = epd_resource_reclaim_for(b,
+                            need[b] - reclaim.pending_bytes, budget, s.requested.kind);
+                        if (selected) ++processed;
+                    }
+                    if (!selected && !reclaim.pending_objects &&
+                        runtime.config.pressure && has_app_psram && b == app_psram &&
+                        (s.requested.kind == EPD_RESOURCE_INTERACTIVE ||
+                         s.requested.kind == EPD_RESOURCE_CONTINUOUS)) {
+                        epd_memory_backend_snapshot_t heap;
+                        if (epd_memory_backend_get((epd_memory_backend_t)b, &heap)) {
+                            size_t base = heap.available_known ? heap.available : 0;
+                            size_t target = need[b] > SIZE_MAX - base ? SIZE_MAX : base + need[b];
+                            if (target && runtime.config.pressure(target)) ++processed;
+                        }
+                    }
                 }
             }
         }
@@ -775,6 +792,21 @@ void epd_resource_context_leave(epd_memory_owner_t previous)
 RTM_EXPORT(epd_resource_context_enter);
 RTM_EXPORT(epd_resource_context_leave);
 
+bool epd_resource_runtime_sram_backend(epd_memory_backend_t *out)
+{
+    if (!out) return false;
+    for (unsigned i = 0; i < EPD_MEMORY_BACKEND_COUNT; ++i) {
+        epd_memory_backend_snapshot_t b;
+        if (epd_memory_backend_get((epd_memory_backend_t)i, &b) &&
+            b.config.region == EPD_MEMORY_REGION_SRAM &&
+            b.config.parent == EPD_MEMORY_BACKEND_NONE && !strcmp(b.name, "heap")) {
+            *out = (epd_memory_backend_t)i;
+            return true;
+        }
+    }
+    return false;
+}
+
 int epd_resource_context_reserve(epd_memory_region_t region, size_t bytes)
 {
     epd_memory_credit_t token = epd_memory_credit_current();
@@ -796,13 +828,7 @@ int epd_resource_context_reserve(epd_memory_region_t region, size_t bytes)
     if (region == EPD_MEMORY_REGION_HCPU_PSRAM) {
         if (!epd_memory_app_backend(region, &backend)) return EPD_RESOURCE_INVALID;
     } else if (region == EPD_MEMORY_REGION_SRAM) {
-        for (unsigned i = 0; i < EPD_MEMORY_BACKEND_COUNT; ++i) {
-            epd_memory_backend_snapshot_t b;
-            if (epd_memory_backend_get((epd_memory_backend_t)i, &b) &&
-                b.config.region == region && b.config.parent == EPD_MEMORY_BACKEND_NONE && !strcmp(b.name, "heap")) {
-                backend = (epd_memory_backend_t)i; break;
-            }
-        }
+        if (!epd_resource_runtime_sram_backend(&backend)) return EPD_RESOURCE_INVALID;
     }
     if (backend == EPD_MEMORY_BACKEND_NONE) return EPD_RESOURCE_INVALID;
     if (credit.unused[backend] >= bytes) return EPD_RESOURCE_OK;

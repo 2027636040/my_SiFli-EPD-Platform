@@ -6,7 +6,9 @@
 #include "ui/platform/app_catalog.h"
 #include <rthw.h>
 #include <rtm.h>
-#ifdef RT_USING_FINSH
+#include <mem_section.h>
+#include <string.h>
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
 #include <finsh.h>
 #endif
 
@@ -14,10 +16,20 @@
 #define PRESSURE_RETRY_MS 1000u
 #define PRESSURE_RESUME_MS 5000u
 #define PRESSURE_HEADROOM (128u * 1024u)
+#define PRESSURE_HISTORY_COUNT 8u
 
 static app_memory_pressure_status_t pressure;
 /* A rejected diagnostic must not replace an in-flight feasible reclamation. */
 static app_memory_pressure_status_t rejected_pressure;
+#ifdef L2_RET_BSS_SECT_BEGIN
+L2_RET_BSS_SECT_BEGIN(app_memory_pressure)
+static app_memory_pressure_status_t pressure_history[PRESSURE_HISTORY_COUNT] L2_RET_BSS_SECT(app_memory_pressure);
+L2_RET_BSS_SECT_END
+#else
+static app_memory_pressure_status_t pressure_history[PRESSURE_HISTORY_COUNT];
+#endif
+static bool pressure_history_ready;
+static unsigned pressure_history_next;
 static uint32_t next_generation, rejected_completed;
 static bool query_rejected;
 static uint32_t pressure_started, pressure_completed, resume_started;
@@ -42,6 +54,23 @@ static uint32_t pressure_generation(void)
     return next_generation;
 }
 
+static void pressure_history_record(const app_memory_pressure_status_t *snapshot)
+{
+    if (!snapshot->generation) return;
+    if (!pressure_history_ready) {
+        memset(pressure_history, 0, sizeof(pressure_history));
+        pressure_history_ready = true;
+    }
+    for (unsigned i = 0; i < PRESSURE_HISTORY_COUNT; ++i) {
+        if (pressure_history[i].generation == snapshot->generation) {
+            pressure_history[i] = *snapshot;
+            return;
+        }
+    }
+    pressure_history[pressure_history_next] = *snapshot;
+    pressure_history_next = (pressure_history_next + 1u) % PRESSURE_HISTORY_COUNT;
+}
+
 static uint32_t pressure_request(size_t min_available, size_t min_contiguous, bool force)
 {
     size_t available = epd_app_psram_available();
@@ -62,6 +91,7 @@ static uint32_t pressure_request(size_t min_available, size_t min_contiguous, bo
         rejected_pressure.result = APP_MEMORY_PRESSURE_EXHAUSTED;
         rejected_pressure.min_available = min_available;
         rejected_pressure.available = available;
+        pressure_history_record(&rejected_pressure);
         query_rejected = true;
         uint32_t generation = rejected_pressure.generation;
         rt_hw_interrupt_enable(level);
@@ -163,6 +193,32 @@ app_memory_pressure_status_t app_memory_pressure_query(void)
 }
 RTM_EXPORT(app_memory_pressure_query);
 
+bool app_memory_pressure_query_generation(uint32_t generation,
+                                          app_memory_pressure_status_t *out)
+{
+    if (!generation || !out) return false;
+    bool found = false;
+    rt_base_t level = rt_hw_interrupt_disable();
+    if (pressure.generation == generation) {
+        *out = pressure;
+        found = true;
+    } else if (rejected_pressure.generation == generation) {
+        *out = rejected_pressure;
+        found = true;
+    } else if (pressure_history_ready) {
+        for (unsigned i = 0; i < PRESSURE_HISTORY_COUNT; ++i) {
+            if (pressure_history[i].generation == generation) {
+                *out = pressure_history[i];
+                found = true;
+                break;
+            }
+        }
+    }
+    rt_hw_interrupt_enable(level);
+    return found;
+}
+RTM_EXPORT(app_memory_pressure_query_generation);
+
 bool app_memory_pressure_background_blocked(void)
 {
     rt_base_t level = rt_hw_interrupt_disable();
@@ -178,6 +234,8 @@ static void pressure_finish(app_memory_pressure_result_t result, uint32_t now)
     pressure_completed = now;
     resume_tracking = false;
     force_release = force_stopping = false;
+    pressure_history_record(&pressure);
+    app_service_ui_signal(EPD_SERVICE_UI_FONT);
 }
 
 static void pressure_report_snapshot(app_memory_pressure_status_t snapshot, uint32_t *reported)
@@ -239,10 +297,11 @@ void app_memory_pressure_process(const char *foreground_id, bool allow_backgroun
     bool waiting_release = force_release && force_stopping;
     uint32_t generation = pressure.generation;
     size_t minimum = pressure.min_available;
+    size_t local_contiguous = pressure_contiguous;
     rt_hw_interrupt_enable(level);
     if (pending)
     {
-        if (pressure_contiguous && !block_checked) { pressure_report(); return; }
+        if (local_contiguous && !block_checked) { pressure_report(); return; }
         /* Selection only queues legal-lane destruction. Re-read the allocator on
          * the following pass before treating this as released capacity. */
         if (resource_backend && resources.pending_objects) { pressure_report(); return; }
@@ -258,8 +317,9 @@ void app_memory_pressure_process(const char *foreground_id, bool allow_backgroun
         app_service_reclaim_result_t result = waiting_release ? APP_SERVICE_RECLAIM_WAITING :
             app_service_reclaim_step(foreground_id, generation);
         level = rt_hw_interrupt_disable();
-        if (result == APP_SERVICE_RECLAIM_PROGRESS) force_stopping = true;
-        if (result == APP_SERVICE_RECLAIM_NONE)
+        if (result == APP_SERVICE_RECLAIM_PROGRESS && pressure.pending && pressure.generation == generation)
+            force_stopping = true;
+        if (result == APP_SERVICE_RECLAIM_NONE && pressure.pending && pressure.generation == generation)
             pressure_finish(APP_MEMORY_PRESSURE_EXHAUSTED, now);
         rt_hw_interrupt_enable(level);
         pressure_report();
@@ -290,7 +350,7 @@ void app_memory_pressure_process(const char *foreground_id, bool allow_backgroun
     if (resume) app_catalog_background_resume();
 }
 
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
 static int memory_pressure(int argc, char **argv)
 {
     if (argc < 1 || argc > 2) goto invalid;

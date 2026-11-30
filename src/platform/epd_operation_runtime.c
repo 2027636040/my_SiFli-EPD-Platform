@@ -37,7 +37,7 @@ static bool syncing_tasks;
 
 /* The shell probe shares the existing DWT clock, but measures whole sync guards. */
 #ifndef EPD_OPERATION_SYNC_DIAGNOSTIC
-#ifdef SOC_BF0_HCPU
+#if defined(SOC_BF0_HCPU) && defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
 #define EPD_OPERATION_SYNC_DIAGNOSTIC 1
 #else
 #define EPD_OPERATION_SYNC_DIAGNOSTIC 0

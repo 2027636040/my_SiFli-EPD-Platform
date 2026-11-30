@@ -173,12 +173,7 @@ epd_activity_work_t *epd_activity_work_queue(epd_resource_kind_t kind,
     if (!epd_operation_runtime_register(&client)) return NULL;
     epd_memory_backend_t backend, internal = EPD_MEMORY_BACKEND_NONE;
     if (!epd_memory_app_backend(EPD_MEMORY_REGION_HCPU_PSRAM, &backend)) return NULL;
-    for (unsigned i = 0; sram && i < EPD_MEMORY_BACKEND_COUNT; ++i) {
-        epd_memory_backend_snapshot_t b;
-        if (epd_memory_backend_get((epd_memory_backend_t)i, &b) && b.config.region == EPD_MEMORY_REGION_SRAM &&
-            b.config.parent == EPD_MEMORY_BACKEND_NONE && !strcmp(b.name, "heap")) internal = (epd_memory_backend_t)i;
-    }
-    if (sram && internal == EPD_MEMORY_BACKEND_NONE) return NULL;
+    if (sram && !epd_resource_runtime_sram_backend(&internal)) return NULL;
     epd_memory_owner_t current = queue_parent(epd_memory_owner_current());
     epd_memory_owner_t page = EPD_MEMORY_OWNER_INVALID;
     if (kind == EPD_RESOURCE_INTERACTIVE || kind == EPD_RESOURCE_NEARBY) {
@@ -217,7 +212,7 @@ epd_activity_work_t *epd_activity_work_queue(epd_resource_kind_t kind,
     sem_ready = true;
     if (epd_resource_runtime_task_state(owner, owner, true) != EPD_RESOURCE_OK) goto restore;
     epd_resource_context_request_t request = {kind, backend, psram, psram,
-        (uint64_t)epd_memory_now_ms() + 500u, parent, {0}};
+        epd_memory_now_ms64() + 500u, parent, {0}};
     if (sram) request.companion_bytes[internal] = sram;
     epd_resource_observer_t observer = {notice, work, EPD_RESOURCE_WORKER};
     if (epd_resource_context_begin(&request, &observer, &work->activity) != EPD_RESOURCE_ACCEPTED) goto restore;
@@ -250,12 +245,7 @@ int epd_activity_work_capacity(epd_resource_kind_t kind, epd_resource_activity_t
     memset(out, 0, sizeof(*out));
     epd_memory_backend_t backend, internal = EPD_MEMORY_BACKEND_NONE;
     if (!epd_memory_app_backend(EPD_MEMORY_REGION_HCPU_PSRAM, &backend)) return EPD_RESOURCE_INVALID;
-    for (unsigned i = 0; sram && i < EPD_MEMORY_BACKEND_COUNT; ++i) {
-        epd_memory_backend_snapshot_t b;
-        if (epd_memory_backend_get((epd_memory_backend_t)i, &b) && b.config.region == EPD_MEMORY_REGION_SRAM &&
-            b.config.parent == EPD_MEMORY_BACKEND_NONE && !strcmp(b.name, "heap")) internal = (epd_memory_backend_t)i;
-    }
-    if (sram && internal == EPD_MEMORY_BACKEND_NONE) return EPD_RESOURCE_INVALID;
+    if (sram && !epd_resource_runtime_sram_backend(&internal)) return EPD_RESOURCE_INVALID;
     epd_resource_context_request_t request = {kind, backend, psram, psram, 0, parent, {0}};
     if (sram) request.companion_bytes[internal] = sram;
     size_t available[EPD_MEMORY_BACKEND_COUNT];
@@ -273,6 +263,8 @@ int epd_activity_work_ready(epd_activity_work_t *work)
     if (state.state == EPD_RESOURCE_WAITING) return 0;
     if (state.state != EPD_RESOURCE_ADMITTED || !state.credit || state.credit > UINT32_MAX) return -1;
     if (work->credit != (epd_memory_credit_t)state.credit) {
+        if (work->credit != EPD_MEMORY_OWNER_INVALID)
+            epd_memory_owner_set_class(work->credit, EPD_MEMORY_ACTIVE);
         work->credit = (epd_memory_credit_t)state.credit;
         epd_memory_owner_set_class(work->credit, EPD_MEMORY_INFLIGHT);
     }
@@ -307,7 +299,7 @@ int epd_activity_work_prepare(epd_activity_work_t *work, size_t psram, size_t sr
     if (epd_resource_activity_get(work->activity, &state) != EPD_RESOURCE_OK ||
         state.state != EPD_RESOURCE_ADMITTED) return -1;
     epd_resource_context_request_t request = {state.requested.kind, state.requested.backend,
-        0, 0, (uint64_t)epd_memory_now_ms() + 500u, state.requested.interactive_parent, {0}};
+        0, 0, epd_memory_now_ms64() + 500u, state.requested.interactive_parent, {0}};
     size_t unused = psram > credit.unused[work->psram] ? psram : credit.unused[work->psram];
     if (unused > SIZE_MAX - state.associated_bytes) return -1;
     request.minimum_bytes = request.target_bytes = unused + state.associated_bytes;
@@ -356,12 +348,7 @@ epd_activity_work_t *epd_activity_work_open(size_t psram, size_t sram)
     if (!epd_operation_runtime_register(&client)) return NULL;
     epd_memory_backend_t psram_backend, sram_backend = EPD_MEMORY_BACKEND_NONE;
     if (!epd_memory_backend_find(&app_image_psram_memheap, &psram_backend)) return NULL;
-    for (unsigned i = 0; i < EPD_MEMORY_BACKEND_COUNT; ++i) {
-        epd_memory_backend_snapshot_t b;
-        if (epd_memory_backend_get((epd_memory_backend_t)i, &b) && b.config.region == EPD_MEMORY_REGION_SRAM &&
-            b.config.parent == EPD_MEMORY_BACKEND_NONE && !strcmp(b.name, "heap"))
-            sram_backend = (epd_memory_backend_t)i;
-    }
+    (void)epd_resource_runtime_sram_backend(&sram_backend);
     if (sram && sram_backend == EPD_MEMORY_BACKEND_NONE) return NULL;
     epd_memory_owner_t owner = epd_memory_scope_create_trusted(epd_memory_owner_current(), EPD_MEMORY_SCOPE_TASK);
     if (owner == EPD_MEMORY_OWNER_INVALID) return NULL;
@@ -382,7 +369,7 @@ epd_activity_work_t *epd_activity_work_open(size_t psram, size_t sram)
     sem_ready = true;
     if (epd_resource_runtime_task_state(owner, owner, true) != EPD_RESOURCE_OK) goto restore;
     epd_resource_context_request_t request = {EPD_RESOURCE_CONTINUOUS, psram_backend, psram, psram,
-                                             (uint64_t)epd_memory_now_ms() + 500u, 0, {0}};
+                                             epd_memory_now_ms64() + 500u, 0, {0}};
     if (sram) request.companion_bytes[sram_backend] = sram;
     epd_resource_observer_t observer = {notice, work, EPD_RESOURCE_WORKER};
     if (epd_resource_context_begin(&request, &observer, &work->activity) != EPD_RESOURCE_ACCEPTED) goto restore;
@@ -443,7 +430,8 @@ bool epd_activity_work_reserve(epd_activity_work_t *work, epd_app_memory_t regio
 {
     if (!work || work->closing || work->settled) return false;
     if (!bytes) return true;
-    epd_memory_backend_t backend = region == EPD_APP_PSRAM ? work->psram : work->sram;
+    epd_memory_backend_t backend = region == EPD_APP_PSRAM ? work->psram :
+        region == EPD_APP_SRAM ? work->sram : EPD_MEMORY_BACKEND_NONE;
     epd_memory_credit_snapshot_t credit;
     if (backend == EPD_MEMORY_BACKEND_NONE || !epd_memory_credit_get(work->credit, &credit) ||
         credit.state != EPD_MEMORY_CREDIT_LIVE) return false;
@@ -544,20 +532,59 @@ bool epd_activity_work_resume(epd_activity_work_t *work)
             work->sram_peak - credit.physical[work->sram] : 0;
     epd_memory_owner_t previous = epd_memory_owner_enter_trusted(work->owner);
     if (previous == EPD_MEMORY_OWNER_INVALID) return false;
-    bool resumed = false;
+    bool resumed = false, task_marked = false, resume_requested = false;
+    uint64_t revision = 0;
     if (epd_resource_runtime_task_state(work->owner, work->owner, true) == EPD_RESOURCE_OK) {
+        task_marked = true;
         epd_resource_context_request_t request = {EPD_RESOURCE_CONTINUOUS, work->psram,
-            unused[work->psram], unused[work->psram], (uint64_t)epd_memory_now_ms() + 500u, 0, {0}};
-        uint64_t revision;
-        if (epd_resource_context_resume(work->activity, &request, unused, &revision) == EPD_RESOURCE_ACCEPTED)
+            unused[work->psram], unused[work->psram], epd_memory_now_ms64() + 500u, 0, {0}};
+        if (epd_resource_context_resume(work->activity, &request, unused, &revision) == EPD_RESOURCE_ACCEPTED) {
+            resume_requested = true;
             resumed = wait_state(work, EPD_RESOURCE_ADMITTED, revision);
+        }
+    }
+    if (!resumed && resume_requested) {
+        epd_resource_activity_snapshot_t state;
+        if (epd_resource_activity_get(work->activity, &state) == EPD_RESOURCE_OK &&
+            state.state == EPD_RESOURCE_ADMITTED && state.effective_revision == revision &&
+            state.credit == work->credit) {
+            resumed = true;
+        } else {
+            rt_tick_t start = rt_tick_get(), timeout = rt_tick_from_millisecond(500);
+            for (;;) {
+                if (epd_resource_activity_get(work->activity, &state) != EPD_RESOURCE_OK) break;
+                if (state.state == EPD_RESOURCE_PAUSED || state.state == EPD_RESOURCE_ENDED ||
+                    state.state == EPD_RESOURCE_DENIED) break;
+                int pause_res = epd_resource_activity_pause(work->activity);
+                if (pause_res == EPD_RESOURCE_OK) break;
+                if (pause_res == EPD_RESOURCE_ACCEPTED || pause_res == EPD_RESOURCE_PENDING) {
+                    if (wait_state(work, EPD_RESOURCE_PAUSED, 0)) break;
+                } else if (pause_res == EPD_RESOURCE_BUSY) {
+                    rt_tick_t elapsed = rt_tick_get() - start;
+                    if (elapsed >= timeout) break;
+                    rt_tick_t slice = rt_tick_from_millisecond(10);
+                    if (slice > timeout - elapsed) slice = timeout - elapsed;
+                    (void)rt_sem_take(&work->changed, (rt_int32_t)slice);
+                } else {
+                    break;
+                }
+                if ((rt_tick_t)(rt_tick_get() - start) >= timeout) break;
+            }
+            if (epd_resource_activity_get(work->activity, &state) == EPD_RESOURCE_OK &&
+                state.state == EPD_RESOURCE_ADMITTED && state.credit == work->credit) {
+                resumed = true;
+            }
+        }
     }
     if (resumed) {
         epd_memory_owner_set_class(work->credit, EPD_MEMORY_INFLIGHT);
         work->paused = false;
-    } else {
-        epd_resource_activity_pause(work->activity);
-        epd_resource_runtime_task_state(work->owner, work->owner, false);
+    } else if (task_marked) {
+        epd_resource_activity_snapshot_t state;
+        if (epd_resource_activity_get(work->activity, &state) != EPD_RESOURCE_OK ||
+            (state.state != EPD_RESOURCE_ADMITTED && state.state != EPD_RESOURCE_RESUMING)) {
+            epd_resource_runtime_task_state(work->owner, work->owner, false);
+        }
     }
     epd_memory_owner_leave_trusted(previous);
     return resumed;

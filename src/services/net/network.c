@@ -37,7 +37,7 @@ static bool dns_pending[NETWORK_WIFI_AP + 1];
 #endif
 static uint32_t epochs[NETWORK_WIFI_AP + 1], sampled_epoch, active_epoch;
 NETIF_DECLARE_EXT_CALLBACK(netif_listener);
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
 #include <finsh.h>
 static bool has_link;
 
@@ -56,7 +56,7 @@ static void stop_unlinked_timers(void)
     struct netif *netif;
     NETIF_FOREACH(netif)
         if (netif_is_link_up(netif)) break;
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
     has_link = netif != NULL;
 #endif
     if (!netif && lwip_netif_state_timeout_is_init()) sys_timeouts_uninit();

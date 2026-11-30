@@ -18,11 +18,62 @@
 
 static rt_tick_t previous_tick;
 static uint64_t elapsed_ticks;
+static uint32_t boot_session_id;
 L2_RET_BSS_SECT_BEGIN(system_info_cache)
 static system_info_t cached_info L2_RET_BSS_SECT(system_info_cache);
 L2_RET_BSS_SECT_END
 static bool info_pending, info_valid;
 static rt_tick_t info_updated;
+
+uint32_t system_info_boot_session(void)
+{
+    if (!boot_session_id)
+    {
+        uint32_t seed = (uint32_t)rt_tick_get() ^ 0x5a3c91e7u;
+        seed ^= (uint32_t)(uintptr_t)&boot_session_id;
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        boot_session_id = seed ? seed : 1u;
+    }
+    return boot_session_id;
+}
+
+const char *system_info_target(void)
+{
+#ifdef EPD_APP_TARGET
+    return EPD_APP_TARGET;
+#else
+    return "sf32lb57-epd-gyd7n6_hcpu";
+#endif
+}
+
+const char *system_info_build_id(void)
+{
+#ifdef EPD_APP_BUILD_ID
+    return EPD_APP_BUILD_ID;
+#else
+    return "";
+#endif
+}
+
+void system_info_emit_boot_banner(void)
+{
+#ifdef EPD_TEST_DEBUG
+    const char *variant = "debug";
+#elif defined(EPD_RELEASE_SLIM)
+    const char *variant = "release-slim";
+#elif defined(EPD_DEBUG_CONSOLE)
+    const char *variant = "release-console";
+#else
+    const char *variant = "release";
+#endif
+    const char *build_id = system_info_build_id();
+    rt_kprintf("epd_boot: target=%s variant=%s abi=2 build_id=%s boot_session=%08lx\n",
+               system_info_target(), variant,
+               build_id[0] ? build_id : "unknown",
+               (unsigned long)system_info_boot_session());
+}
 
 static uint64_t uptime_minutes(void)
 {

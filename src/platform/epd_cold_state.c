@@ -373,13 +373,3 @@ size_t epd_cold_state_dispatch(size_t budget)
     if (pending) notify();
     return count;
 }
-
-RTM_EXPORT(epd_cold_state_put);
-RTM_EXPORT(epd_cold_state_load);
-RTM_EXPORT(epd_cold_state_get);
-RTM_EXPORT(epd_cold_state_copy);
-RTM_EXPORT(epd_cold_state_retry);
-RTM_EXPORT(epd_cold_state_release);
-RTM_EXPORT(epd_cold_state_abandon);
-RTM_EXPORT(epd_cold_state_take);
-RTM_EXPORT(epd_cold_state_blob_release);

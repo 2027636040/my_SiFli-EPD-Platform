@@ -80,7 +80,7 @@ rt_err_t epd_dfu_request(const char *path) { return update_request(path,0,NULL);
 rt_err_t epd_dfu_font_request(const char *path, uint32_t signature, const char *name)
 { return path && name ? update_request(path,signature,name) : -RT_EINVAL; }
 
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
 #include <finsh.h>
 static int epd_firmware_update(int argc, char **argv)
 {

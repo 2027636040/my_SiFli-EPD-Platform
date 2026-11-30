@@ -12,9 +12,9 @@
 #define CONFIG_USBDEV_ADVANCE_DESC
 #define CONFIG_USBDEV_MAX_BUS 1
 #define CONFIG_USBDEV_MSC_MAX_LUN 1
-/* 4 sectors per transfer, aligned for native SD block I/O. */
+/* 32 sectors per transfer, aligned for native SD multi-block DMA I/O. */
 #ifndef CONFIG_USBDEV_MSC_MAX_BUFSIZE
-#define CONFIG_USBDEV_MSC_MAX_BUFSIZE 2048
+#define CONFIG_USBDEV_MSC_MAX_BUFSIZE 16384
 #endif
 #define CONFIG_USBDEV_MSC_MANUFACTURER_STRING "SiFli"
 #define CONFIG_USBDEV_MSC_PRODUCT_STRING "TF Card Reader"

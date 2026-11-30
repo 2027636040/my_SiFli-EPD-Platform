@@ -44,7 +44,9 @@ typedef struct {
     epd_memory_owner_t owner;
 } epd_cold_state_blob_t;
 
-/* Resident initialization only, not a dynamic-module export.
+#if !defined(BUILD_DLMODULE) && !defined(RTT_IN_MODULE)
+/* Resident storage service API only, not dynamic-module exports.
+ * Dynamic modules persist cold state through epd_checkpoint_* (epd_cold_runtime.h).
  * Bind once to a resident storage worker. No thread is created implicitly.
  * Worker calls dispatch after wake; producers never perform filesystem I/O.
  * Worker stack must allow a 4.3 KiB record plus storage backend call depth.
@@ -79,4 +81,5 @@ bool epd_cold_state_take(epd_cold_state_t state, epd_cold_state_blob_t *out);
 void epd_cold_state_blob_release(epd_cold_state_blob_t *blob);
 /* Resident worker only, not a dynamic-module export. */
 size_t epd_cold_state_dispatch(size_t job_budget);
+#endif
 #endif

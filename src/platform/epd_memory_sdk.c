@@ -44,10 +44,9 @@ static bool recovery_fragmented(size_t physical)
 {
     const struct rt_memheap_item *sentinel = app_image_psram_memheap.free_list;
     const struct rt_memheap_item *item = sentinel->next_free;
-    /* Recovery after a real allocation failure, outside the IRQ guard. Bound
-     * the additional walk and skip pressure if a fitting block has appeared.
-     * An incomplete scan does not disprove the failure: allow bounded reclaim. */
-    for (unsigned i = 0; i < 16 && item != sentinel; ++i, item = item->next_free) {
+    /* Recovery after a real allocation failure, outside the IRQ guard. Scan
+     * the full free list so fragmentation matches pressure_block_fits(). */
+    for (; item != sentinel; item = item->next_free) {
         size_t span = (size_t)((const unsigned char *)item->next - (const unsigned char *)item);
         if (span >= physical) return false;
     }
@@ -63,7 +62,12 @@ static epd_memory_recovery_result_t recovery_step(epd_memory_recovery_t *s, bool
                     app_backend == s->backend;
     epd_memory_recovery_result_t result;
     if (app_heap) {
-        if (rt_sem_take(&app_image_psram_memheap.lock, 0) != RT_EOK) {
+#ifdef EPD_MEMORY_HOST
+        rt_int32_t wait = 0;
+#else
+        rt_int32_t wait = rt_interrupt_get_nest() ? 0 : (rt_int32_t)rt_tick_from_millisecond(5);
+#endif
+        if (rt_sem_take(&app_image_psram_memheap.lock, wait) != RT_EOK) {
             s->result = EPD_MEMORY_BUSY; s->reason = EPD_MEMORY_REJECT_ADAPTER;
             return s->state = EPD_MEMORY_RECOVERY_PENDING;
         }
@@ -75,8 +79,9 @@ static epd_memory_recovery_result_t recovery_step(epd_memory_recovery_t *s, bool
     if (result == EPD_MEMORY_RECOVERY_DENIED) return s->state = result;
     if (s->pressure_requested) {
         if (s->generation) {
-            app_memory_pressure_status_t pressure = app_memory_pressure_query();
-            if (pressure.generation != s->generation) {
+            app_memory_pressure_status_t pressure;
+            if (!app_memory_pressure_query_generation(s->generation, &pressure) ||
+                pressure.generation != s->generation) {
                 s->result = EPD_MEMORY_CANCELLED;
                 return s->state = EPD_MEMORY_RECOVERY_DENIED;
             }
@@ -399,6 +404,10 @@ rt_err_t rt_memheap_owner_resolve(rt_uint32_t *owner)
     return RT_EOK;
 }
 
+#if !defined(EPD_MEMORY_HOST) || defined(EPD_MEMORY_LOAD_BUSY_HOST)
+void app_memory_load_busy(void);
+#endif
+
 rt_err_t rt_memheap_owner_try_change(const struct rt_memheap_owner_event *event)
 {
     epd_memory_change_t change;
@@ -406,7 +415,15 @@ rt_err_t rt_memheap_owner_try_change(const struct rt_memheap_owner_event *event)
         epd_memory_rejection_adapter(change.token, &change, EPD_MEMORY_REJECT_ADAPTER);
         return -RT_ENOMEM;
     }
-    return epd_memory_try_change(&change) == EPD_MEMORY_OK ? RT_EOK : -RT_ENOMEM;
+    epd_memory_result_t result = epd_memory_try_change(&change);
+    if (result == EPD_MEMORY_OK) return RT_EOK;
+#if !defined(EPD_MEMORY_HOST) || defined(EPD_MEMORY_LOAD_BUSY_HOST)
+    if (event->heap == &app_image_psram_memheap &&
+        (result == EPD_MEMORY_WAITING || result == EPD_MEMORY_NO_CAPACITY)) {
+        app_memory_load_busy();
+    }
+#endif
+    return -RT_ENOMEM;
 }
 
 void rt_memheap_owner_notify(const struct rt_memheap_owner_event *event)
@@ -502,7 +519,7 @@ epd_memory_result_t epd_memory_block_transfer_try_trusted(void *ptr, epd_memory_
 #endif
 }
 
-#if defined(RT_USING_FINSH) && !defined(EPD_MEMORY_HOST)
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE) && !defined(EPD_MEMORY_HOST)
 #include <finsh.h>
 #include <stdlib.h>
 #include <string.h>

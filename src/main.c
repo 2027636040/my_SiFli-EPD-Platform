@@ -18,12 +18,14 @@
 #include "network_time.h"
 #include "app_service.h"
 #include "system_reset.h"
+#include "system_info.h"
 #include "device_identity.h"
 #include "wlan_service.h"
 #include "ui/platform/app_installer.h"
 #include "ui/platform/app_recovery.h"
 #include "ui/platform/app_memory.h"
 #include "ui/platform/app_module.h"
+#include "platform/app_memory_pressure.h"
 #include "platform/epd_operation_runtime.h"
 #include "platform/epd_resource_runtime.h"
 #include "ui/platform/epd_power.h"
@@ -47,7 +49,7 @@
 #define DBG_LVL DBG_INFO
 #include <rtdbg.h>
 
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
 #include <finsh.h>
 #include <string.h>
 typedef struct { uint32_t count, total, maximum, slow; } ui_duration_t;
@@ -235,13 +237,6 @@ int main(void)
         return ret;
     }
 
-#if LV_USE_TJPGD
-    /* Applications decode JPEG in their workers and submit RGB pixels.
-     * Remove the LVGL probe before drawing starts: its 4 KiB local buffer
-     * exceeds the EPIC draw thread's stack even for non-JPEG sources. */
-    lv_tjpgd_deinit();
-#endif
-
 #if LV_USE_TINY_TTF && defined(PSRAM_CACHE_WB)
     lv_draw_buf_get_font_handlers()->flush_cache_cb = font_draw_buf_flush_cache;
 #endif
@@ -251,7 +246,10 @@ int main(void)
         LOG_E("Application memory initialization failed: %u", (unsigned)memory);
         return -RT_ERROR;
     }
-    const epd_resource_runtime_config_t resources = {.foreground_page = app_memory_foreground_page};
+    const epd_resource_runtime_config_t resources = {
+        .foreground_page = app_memory_foreground_page,
+        .pressure = app_memory_pressure_request,
+    };
     if (!epd_operation_runtime_init() || epd_resource_runtime_init(&resources) != 0)
     {
         LOG_E("Application resource runtime initialization failed");
@@ -289,7 +287,7 @@ int main(void)
         LOG_E("Launcher init failed: %d", ret);
         return ret;
     }
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
     lv_display_add_event_cb(lv_display_get_default(), ui_render_event, LV_EVENT_ALL, NULL);
 #endif
     if (system_reset_blocks_apps())
@@ -304,18 +302,19 @@ int main(void)
         LOG_E("UI scheduling initialization failed: %d", ret);
         return ret;
     }
+    system_info_emit_boot_banner();
 
     while (1)
     {
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
         rt_tick_t phase_started = rt_tick_get();
 #endif
         epd_power_process();
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
         phase_started = ui_duration_record(0, phase_started);
 #endif
         ui_app_process();
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
         phase_started = ui_duration_record(1, phase_started);
 #endif
         if (!epd_power_display_parked())
@@ -323,18 +322,18 @@ int main(void)
             epd_refresh_update_orientation();
             lv_timer_handler();
         }
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
         phase_started = ui_duration_record(2, phase_started);
 #endif
         ui_app_process_deferred();
         epd_operation_runtime_ui_pump(8);
         epd_resource_runtime_ui(8);
         app_modules_process();
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
         phase_started = ui_duration_record(3, phase_started);
 #endif
         epd_power_process();
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
         ui_duration_record(4, phase_started);
         ui_inspection_process();
 #endif

@@ -34,8 +34,15 @@ void *epd_app_alloc(size_t size, epd_app_memory_t region)
     {
         return RT_NULL;
     }
-    return region == EPD_APP_PSRAM ?
-           rt_memheap_alloc(&app_image_psram_memheap, size) : rt_malloc(size);
+    if (region == EPD_APP_PSRAM)
+    {
+        return rt_memheap_alloc(&app_image_psram_memheap, size);
+    }
+    if (region == EPD_APP_SRAM)
+    {
+        return rt_malloc(size);
+    }
+    return RT_NULL;
 }
 
 void *epd_app_realloc(void *memory, size_t size, epd_app_memory_t region)
@@ -53,7 +60,11 @@ void *epd_app_realloc(void *memory, size_t size, epd_app_memory_t region)
     {
         return rt_memheap_realloc(&app_image_psram_memheap, memory, size);
     }
-    return rt_realloc(memory, size);
+    if (region == EPD_APP_SRAM)
+    {
+        return rt_realloc(memory, size);
+    }
+    return RT_NULL;
 }
 
 void epd_app_free(void *memory)

@@ -46,6 +46,11 @@ uint32_t app_memory_pressure_allocation_failed_block(size_t min_available, size_
  * This is not a credit reservation; retain epd_app_allocation_peak for accounting. */
 size_t app_memory_pressure_allocation_span(size_t payload);
 app_memory_pressure_status_t app_memory_pressure_query(void);
+/* Query one specific generation without interference from a concurrent
+ * above-capacity rejection or a newer reclamation round. Returns false if
+ * generation is zero or has aged out of the bounded history table. */
+bool app_memory_pressure_query_generation(uint32_t generation,
+                                          app_memory_pressure_status_t *out);
 /* UI thread, after navigation and before deferred service cleanup. Pass the
  * current foreground ID; empty/NULL protects all apps. Permit background resume
  * only at an appropriate idle surface such as the desktop. One cooperative

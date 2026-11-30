@@ -23,6 +23,12 @@ void wallpaper_get_status(wallpaper_status_t *status);
 rt_err_t wallpaper_import(const char *path);
 rt_err_t wallpaper_import_folder(const char *path);
 rt_err_t wallpaper_use_default(void);
+void wallpaper_get_cover_source(char *out, size_t cap);
+rt_err_t wallpaper_set_cover_source(const char *app_id);
+rt_err_t wallpaper_publish_app_cover(const char *app_id, const char *image_path);
+rt_err_t wallpaper_publish_app_cover_l8(const char *app_id, const uint8_t *l8_pixels,
+                                        uint16_t width, uint16_t height);
+rt_err_t wallpaper_clear_app_cover(const char *app_id);
 void wallpaper_rotation_prepare(void);
 void wallpaper_rotation_shown(void);
 /* Create/delete on the UI thread, outside drawing callbacks.

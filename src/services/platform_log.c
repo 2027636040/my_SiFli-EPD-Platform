@@ -5,7 +5,7 @@
 #if defined(AIC_WLAN_AIC8800D40N) && defined(AIC8800_USE_RT_WLAN)
 #include <wlan_log.h>
 #endif
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
 #include <finsh.h>
 #endif
 
@@ -28,7 +28,7 @@ static int platform_log_init(void)
     return RT_EOK;
 }
 INIT_ENV_EXPORT(platform_log_init);
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
 static int epd_log(int argc, char **argv)
 {
     if (argc != 2 || (strcmp(argv[1], "normal") && strcmp(argv[1], "verbose")))

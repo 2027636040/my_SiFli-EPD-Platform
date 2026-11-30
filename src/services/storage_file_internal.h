@@ -14,6 +14,7 @@ bool storage_app_locate(const char *id, storage_volume_t *volume);
 void storage_prepare_directories(void);
 /* Called after mount, before publishing the volume to file users. */
 void storage_watch_mount(storage_volume_t volume);
+void storage_watch_mount_ex(storage_volume_t volume, bool keep_revision);
 /* Drain owned failed-close handles before acknowledging a volume retirement.
  * Each nonzero release ID permits one attempt per retryable handle; polling the
  * same ID never retries indefinitely. False keeps active/quarantined fds owned. */

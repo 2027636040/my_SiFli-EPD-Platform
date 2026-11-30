@@ -19,7 +19,7 @@
 #include <stdio.h>
 #include <errno.h>
 #include <stdlib.h>
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
 #include <finsh.h>
 #endif
 
@@ -1692,7 +1692,7 @@ static void request_scan(bool retry_failed)
 
 void reading_font_storage_changed(void) { request_scan(true); }
 
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
 /* Serial diagnostics use the same asynchronous requests as the settings UI. */
 static int sys_font(int argc, char **argv)
 {

@@ -15,6 +15,8 @@
  */
 #include "app_service_internal.h"
 #include <rtthread.h>
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
+#include <finsh.h>
 #include <string.h>
 
 #include "lwip/netif.h"
@@ -326,3 +328,4 @@ static void svc(int argc, char **argv)
     cmd->handler(argc - 2, argv + 2);
 }
 MSH_CMD_EXPORT(svc, data service management: svc <service> <cmd> [args]);
+#endif

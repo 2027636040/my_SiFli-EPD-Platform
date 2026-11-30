@@ -24,7 +24,10 @@ static bool flash_mounted;
 #ifdef PKG_USING_EPD_SDCARD
 static uint32_t apps_session;
 
-static void card_mounted(void) { storage_watch_mount(STORAGE_SD); }
+static void card_mounted(void)
+{
+    storage_watch_mount_ex(STORAGE_SD, sdcard_is_sleep_resume() != RT_FALSE);
+}
 
 static void card_notify(void)
 {

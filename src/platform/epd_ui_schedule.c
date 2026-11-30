@@ -44,7 +44,7 @@ rt_err_t epd_ui_schedule_start(void)
     if (workers != LV_DRAW_SW_DRAW_UNIT_CNT) return -RT_ERROR;
 #endif
 #if LV_USE_OS && LV_USE_DRAW_EPIC
-    result = set_priority(rt_thread_find("EPIC"), draw_priority);
+    result = set_priority(rt_thread_find("epic_task"), draw_priority);
     if (result != RT_EOK) return result;
 #endif
     rt_thread_t owner = rt_thread_self();

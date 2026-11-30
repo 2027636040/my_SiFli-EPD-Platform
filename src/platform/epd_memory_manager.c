@@ -75,9 +75,11 @@ typedef struct {
     uint32_t diagnostic_started;
     uint32_t capacity_epoch;
     epd_memory_capacity_notify_t capacity_notify;
-    uint32_t used, retired, errors, last_tick, now_ms, tick_remainder;
+    uint32_t used, retired, errors, last_tick, tick_remainder;
+    uint64_t now_ms;
     uint64_t sequence;
     unsigned wait_count;
+    uint8_t wait_backend_mask;
     descriptor_t system;
     epd_memory_backend_snapshot_t backend[EPD_MEMORY_BACKEND_COUNT];
 } manager_t;
@@ -368,21 +370,32 @@ static bool open_path(const descriptor_t *d)
     return true;
 }
 
-static uint32_t now_locked(void)
+static uint64_t now_locked64(void)
 {
     uint32_t tick = (uint32_t)rt_tick_get();
     uint32_t elapsed = tick - manager.last_tick;
     uint64_t scaled = (uint64_t)elapsed * 1000u + manager.tick_remainder;
     manager.last_tick = tick;
-    manager.now_ms += (uint32_t)(scaled / RT_TICK_PER_SECOND);
+    manager.now_ms += scaled / RT_TICK_PER_SECOND;
     manager.tick_remainder = (uint32_t)(scaled % RT_TICK_PER_SECOND);
     return manager.now_ms;
 }
+
+static uint32_t now_locked(void)
+{ return (uint32_t)now_locked64(); }
 
 uint32_t epd_memory_now_ms(void)
 {
     rt_base_t level = lock_manager();
     uint32_t now = now_locked();
+    unlock_manager(level);
+    return now;
+}
+
+uint64_t epd_memory_now_ms64(void)
+{
+    rt_base_t level = lock_manager();
+    uint64_t now = now_locked64();
     unlock_manager(level);
     return now;
 }
@@ -807,6 +820,42 @@ static void release_transaction(descriptor_t *d)
     t->count = 0;
 }
 
+static uint8_t want_mask(const size_t *want)
+{
+    uint8_t mask = 0;
+    for (unsigned b = 0; b < EPD_MEMORY_BACKEND_COUNT; ++b)
+        if (want[b]) mask |= (uint8_t)(1u << b);
+    return mask;
+}
+
+static void wait_enqueue(const descriptor_t *d, epd_memory_owner_t token)
+{
+    descriptors.waits[manager.wait_count++] = token;
+    manager.wait_backend_mask |= want_mask(d->want);
+}
+
+static void wait_remove(epd_memory_owner_t token)
+{
+    unsigned i;
+    bool removed = false;
+    for (i = 0; i < manager.wait_count; ++i) {
+        if (descriptors.waits[i] == token) {
+            --manager.wait_count;
+            memmove(&descriptors.waits[i], &descriptors.waits[i + 1u],
+                    (manager.wait_count - i) * sizeof(descriptors.waits[0]));
+            removed = true;
+            break;
+        }
+    }
+    if (!removed) return;
+    uint8_t mask = 0;
+    for (i = 0; i < manager.wait_count; ++i) {
+        descriptor_t *w = lookup(descriptors.waits[i]);
+        if (w) mask |= want_mask(w->want);
+    }
+    manager.wait_backend_mask = mask;
+}
+
 static void finish_credit(descriptor_t *d, epd_memory_credit_state_t state,
                           epd_memory_result_t result)
 {
@@ -814,17 +863,7 @@ static void finish_credit(descriptor_t *d, epd_memory_credit_state_t state,
     if (d->state != EPD_MEMORY_CREDIT_WAITING && d->state != EPD_MEMORY_CREDIT_LIVE &&
         d->state != EPD_MEMORY_CREDIT_PREPARED &&
         d->state != EPD_MEMORY_CREDIT_SUSPENDED) return;
-    if (d->state == EPD_MEMORY_CREDIT_WAITING) {
-        unsigned i;
-        for (i = 0; i < manager.wait_count; ++i) {
-            if (descriptors.waits[i] == token_of(d)) {
-                --manager.wait_count;
-                memmove(&descriptors.waits[i], &descriptors.waits[i + 1u],
-                        (manager.wait_count - i) * sizeof(descriptors.waits[0]));
-                break;
-            }
-        }
-    }
+    if (d->state == EPD_MEMORY_CREDIT_WAITING) wait_remove(token_of(d));
     d->state = state;
     d->result = result;
     d->closed = true;
@@ -1309,10 +1348,11 @@ static bool due(uint32_t now, uint32_t deadline)
 static uint32_t observe_now(uint32_t sampled)
 {
     uint32_t now = now_locked();
+    int32_t diff = (int32_t)(sampled - now);
     /* The caller may have sampled before a preemption. Keep tick elapsed time
      * and never roll the shared clock back to that stale sample. */
-    if ((int32_t)(sampled - now) > 0) manager.now_ms = sampled;
-    return manager.now_ms;
+    if (diff > 0) manager.now_ms += (uint32_t)diff;
+    return (uint32_t)manager.now_ms;
 }
 
 static size_t admission_headroom(const epd_memory_backend_snapshot_t *heap,
@@ -1333,6 +1373,7 @@ bool epd_memory_backend_set_headroom(epd_memory_backend_t b, size_t bytes)
     if (manager.backend[b].headroom != bytes) capacity_changed();
     manager.backend[b].headroom = bytes;
     unlock_manager(level);
+    epd_memory_dispatch_changes();
     return true;
 }
 
@@ -1365,12 +1406,14 @@ static bool fairness_blocks(const descriptor_t *owner, const size_t *want, epd_m
                             uint64_t sequence, const descriptor_t *except)
 {
     unsigned i;
+    uint32_t now = (uint32_t)manager.now_ms;
+    if (!manager.wait_count || !(manager.wait_backend_mask & want_mask(want))) return false;
     for (i = 0; i < manager.wait_count; ++i) {
         descriptor_t *w = lookup(descriptors.waits[i]);
         if (!w || w == except || w->sequence >= sequence || w->priority > priority ||
-            !competes(w, owner, want) || due(manager.now_ms, w->deadline)) continue;
+            !competes(w, owner, want) || due(now, w->deadline)) continue;
         if (w->bypasses >= EPD_MEMORY_MAX_BYPASSES ||
-            manager.now_ms - w->queued_at >= EPD_MEMORY_FAIR_WAIT_MS) return true;
+            now - w->queued_at >= EPD_MEMORY_FAIR_WAIT_MS) return true;
     }
     return false;
 }
@@ -1379,10 +1422,12 @@ static void note_bypass(const descriptor_t *owner, const size_t *want, epd_memor
                          uint64_t sequence, const descriptor_t *except)
 {
     unsigned i;
+    uint32_t now = (uint32_t)manager.now_ms;
+    if (!manager.wait_count || !(manager.wait_backend_mask & want_mask(want))) return;
     for (i = 0; i < manager.wait_count; ++i) {
         descriptor_t *w = lookup(descriptors.waits[i]);
         if (w && w != except && w->sequence < sequence && w->priority <= priority &&
-            !due(manager.now_ms, w->deadline) && competes(w, owner, want) &&
+            !due(now, w->deadline) && competes(w, owner, want) &&
             w->bypasses < UINT32_MAX) ++w->bypasses;
     }
 }
@@ -1410,16 +1455,9 @@ static epd_memory_result_t fits(descriptor_t *owner, const size_t *want,
 
 static void grant(descriptor_t *d)
 {
-    unsigned b, i;
+    unsigned b;
     note_bypass(d, d->want, d->priority, d->sequence, d);
-    for (i = 0; i < manager.wait_count; ++i) {
-        if (descriptors.waits[i] == token_of(d)) {
-            --manager.wait_count;
-            memmove(&descriptors.waits[i], &descriptors.waits[i + 1u],
-                    (manager.wait_count - i) * sizeof(descriptors.waits[0]));
-            break;
-        }
-    }
+    wait_remove(token_of(d));
     for (b = 0; b < EPD_MEMORY_BACKEND_COUNT; ++b) adjust(d, b, UNUSED, d->want[b], true);
     d->state = d->transaction ? EPD_MEMORY_CREDIT_PREPARED : EPD_MEMORY_CREDIT_LIVE;
     d->result = EPD_MEMORY_OK;
@@ -1464,15 +1502,15 @@ epd_memory_result_t epd_memory_credit_request(epd_memory_owner_t owner,
     if (!d) { result = EPD_MEMORY_NO_METADATA; goto done; }
     d->priority = spec->priority;
     d->sequence = ++manager.sequence;
-    d->queued_at = manager.now_ms;
-    d->deadline = manager.now_ms + spec->timeout_ms;
+    d->queued_at = (uint32_t)manager.now_ms;
+    d->deadline = d->queued_at + spec->timeout_ms;
     memcpy(d->want, spec->bytes, sizeof(d->want));
     d->state = EPD_MEMORY_CREDIT_WAITING;
     d->result = EPD_MEMORY_WAITING;
     *out = token_of(d);
     if (result == EPD_MEMORY_OK) grant(d);
     else {
-        descriptors.waits[manager.wait_count++] = *out;
+        wait_enqueue(d, *out);
         result = EPD_MEMORY_WAITING;
     }
 done:
@@ -1821,13 +1859,13 @@ epd_memory_result_t epd_memory_credit_replace_prepare(epd_memory_credit_t previo
     memcpy(d->want, delta, sizeof(delta));
     d->priority = spec->priority;
     d->sequence = ++manager.sequence;
-    d->queued_at = manager.now_ms;
-    d->deadline = manager.now_ms + spec->timeout_ms;
+    d->queued_at = (uint32_t)manager.now_ms;
+    d->deadline = d->queued_at + spec->timeout_ms;
     d->state = EPD_MEMORY_CREDIT_WAITING;
     d->result = EPD_MEMORY_WAITING;
     *prepared = token_of(d);
     if (result == EPD_MEMORY_OK) grant(d);
-    else { descriptors.waits[manager.wait_count++] = *prepared; result = EPD_MEMORY_WAITING; }
+    else { wait_enqueue(d, *prepared); result = EPD_MEMORY_WAITING; }
 done:
     unlock_manager(level);
     return result;
@@ -2403,6 +2441,5 @@ RTM_EXPORT(epd_memory_owner_enter);
 RTM_EXPORT(epd_memory_owner_leave);
 RTM_EXPORT(epd_memory_owner_close);
 RTM_EXPORT(epd_memory_owner_get);
-RTM_EXPORT(epd_memory_owner_at);
 RTM_EXPORT(epd_memory_account_snapshot);
 RTM_EXPORT(epd_memory_scope_snapshot);

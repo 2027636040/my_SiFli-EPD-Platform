@@ -15,8 +15,28 @@ typedef struct
     epd_date_picker_value_t value;
     epd_date_picker_mode_t mode;
     int shown_year, shown_month, width;
-    bool choosing_month, updating;
+    bool choosing_month, updating, wheel_anim;
 } date_picker_t;
+
+static void dp_wheel_anim_end(date_picker_t *p)
+{
+    if (p && p->wheel_anim)
+    {
+        p->wheel_anim = false;
+        epd_app_animation_end(p->root ? lv_obj_get_screen(p->root) : NULL);
+    }
+}
+
+static void dp_wheel_scroll(lv_event_t *event)
+{
+    date_picker_t *p = lv_event_get_user_data(event);
+    if (!p || !p->root) return;
+    lv_event_code_t code = lv_event_get_code(event);
+    if ((code == LV_EVENT_SCROLL_BEGIN || code == LV_EVENT_PRESSED) && !p->wheel_anim)
+        p->wheel_anim = epd_app_animation_begin(lv_obj_get_screen(p->root));
+    else if (code == LV_EVENT_SCROLL_END || code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST)
+        dp_wheel_anim_end(p);
+}
 
 static int dp_px(int n) { return epd_ui_px(n); }
 static bool dp_english(void) { return !strcmp(epd_locale_get(), "en_us"); }
@@ -86,6 +106,11 @@ static lv_obj_t *dp_wheel(date_picker_t *p, lv_obj_t *parent, int first, int las
     lv_roller_set_visible_row_count(wheel, 3);
     epd_input_add_object(wheel);
     lv_obj_add_event_cb(wheel, dp_event, LV_EVENT_VALUE_CHANGED, p);
+    lv_obj_add_event_cb(wheel, dp_wheel_scroll, LV_EVENT_SCROLL_BEGIN, p);
+    lv_obj_add_event_cb(wheel, dp_wheel_scroll, LV_EVENT_SCROLL_END, p);
+    lv_obj_add_event_cb(wheel, dp_wheel_scroll, LV_EVENT_PRESSED, p);
+    lv_obj_add_event_cb(wheel, dp_wheel_scroll, LV_EVENT_RELEASED, p);
+    lv_obj_add_event_cb(wheel, dp_wheel_scroll, LV_EVENT_PRESS_LOST, p);
     return wheel;
 }
 static void dp_arrow(date_picker_t *p, int index, lv_obj_t *parent, int x, int y)
@@ -197,7 +222,12 @@ static void dp_event(lv_event_t *event)
         return;
     }
 }
-static void dp_delete(lv_event_t *event) { lv_free(lv_event_get_user_data(event)); }
+static void dp_delete(lv_event_t *event)
+{
+    date_picker_t *p = lv_event_get_user_data(event);
+    dp_wheel_anim_end(p);
+    lv_free(p);
+}
 static epd_date_picker_value_t dp_normalize(epd_date_picker_value_t v)
 {
     v.first_year = LV_CLAMP(1901, v.first_year, 2099);
@@ -252,7 +282,7 @@ lv_obj_t *epd_date_picker_create(lv_obj_t *parent, epd_date_picker_mode_t mode,
         const char *labels[] = {dp_english() ? "Hour" : "时", dp_english() ? "Minute" : "分", ""};
         for (int i = 0; i < columns; ++i)
         {
-            lv_obj_t *label = dp_label(p->root, labels[i], dp_px(12), cell, EPD_FONT_SMALL, 0x606060);
+            lv_obj_t *label = dp_label(p->root, labels[i], dp_px(12), cell, EPD_FONT_SMALL, 0x666666);
             lv_obj_set_x(label, start + i * cell);
             p->wheels[i] = dp_wheel(p, p->root, i == 0 && !p->value.hour24 ? 1 : 0,
                                      i == 0 ? (p->value.hour24 ? 23 : 12) : i == 1 ? 59 : 1,

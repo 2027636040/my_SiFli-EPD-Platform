@@ -9,7 +9,7 @@
 #include <rtthread.h>
 #include <string.h>
 
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
 #if EPD_INPUT_TEST_ENABLED && defined(RT_USING_MEMHEAP) && !defined(RT_USING_MEMHEAP2)
 static int mem_topology(int argc, char **argv)
 {

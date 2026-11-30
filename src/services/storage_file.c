@@ -313,8 +313,15 @@ void storage_prepare_directories(void)
     }
 }
 
+#if defined(RT_USING_RTTHREAD) && defined(BF0_HCPU)
+#include "drv_common.h"
+#endif
+
 uint32_t storage_crc32(const void *data, size_t size)
 {
+#if defined(HAL_CRC_MODULE_ENABLED) && defined(RT_USING_RTTHREAD) && defined(BF0_HCPU)
+    return drv_hw_crc32(0u, data, size);
+#else
     const uint8_t *p = data;
     uint32_t crc = UINT32_MAX;
     while (size--)
@@ -324,6 +331,7 @@ uint32_t storage_crc32(const void *data, size_t size)
             crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
     }
     return ~crc;
+#endif
 }
 RTM_EXPORT(storage_crc32);
 

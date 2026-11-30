@@ -51,7 +51,7 @@ rt_err_t epd_panel_boot(void)
     idle = 0;
     cleanup = rt_device_control(lcd, RTGRAPHIC_CTRL_SET_MODE, &idle);
     if (result == RT_EOK) result = cleanup;
-    format = RTGRAPHIC_PIXEL_FORMAT_RGB565;
+    format = RTGRAPHIC_PIXEL_FORMAT_L8;
     cleanup = rt_device_control(lcd, RTGRAPHIC_CTRL_SET_BUF_FORMAT, &format);
     if (result == RT_EOK) result = cleanup;
 done:

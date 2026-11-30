@@ -215,11 +215,13 @@ bool epd_memory_owner_close(epd_memory_owner_t owner);
  * A plain cleanup-scope allocation has no such allowance. */
 bool epd_memory_owner_get(epd_memory_owner_t owner,
                           epd_memory_owner_snapshot_t *out);
+#if !defined(BUILD_DLMODULE) && !defined(RTT_IN_MODULE)
 /* Diagnostic slot walk: [0, metadata.descriptors_capacity), with SYSTEM at 0.
  * Copies a generation-tagged snapshot without retaining it. The owner may be
  * collected immediately afterwards; a subsequent usage query may fail. Empty,
  * retired, not-yet-initialized and out-of-range slots return false. */
 bool epd_memory_owner_at(unsigned slot, epd_memory_owner_snapshot_t *out);
+#endif
 /* Account snapshot resolves owner to its account and includes that account's
  * scopes. SYSTEM/account 0 includes only owners whose account is 0, including
  * SHARED scopes; APP accounts are excluded. Account views on one backend are
@@ -231,11 +233,13 @@ bool epd_memory_account_snapshot(epd_memory_owner_t owner,
  * scope views must not be added together. Parent/child pool views also overlap. */
 bool epd_memory_scope_snapshot(epd_memory_owner_t scope,
                                epd_memory_account_snapshot_t *out);
+#if !defined(BUILD_DLMODULE) && !defined(RTT_IN_MODULE)
 /* Limits and backend masks constrain the owner's entire scope subtree.
  * Setting them on SYSTEM constrains the global scope, including APP accounts. */
 epd_memory_result_t epd_memory_owner_set_limit(epd_memory_owner_t owner,
                                               epd_memory_backend_t backend,
                                               size_t bytes);
+#endif
 typedef struct {
     epd_memory_owner_t account;
     size_t capacity, configured_limit, effective_limit;
@@ -262,7 +266,6 @@ bool epd_memory_owner_budget(epd_memory_owner_t owner, epd_memory_backend_t back
 #if !defined(BUILD_DLMODULE) && !defined(RTT_IN_MODULE)
 epd_memory_result_t epd_memory_association_change(epd_memory_owner_t owner,
                           epd_memory_backend_t backend, size_t old_bytes, size_t new_bytes);
-#endif
 /* Set allowed heaps before allocations/credits. Scope masks intersect with
  * all ancestors; realloc uses the original token and therefore the mask. */
 epd_memory_result_t epd_memory_owner_set_backends(epd_memory_owner_t owner,
@@ -295,6 +298,7 @@ bool epd_memory_backend_set_headroom(epd_memory_backend_t backend, size_t bytes)
  * measurement of simultaneous peaks across different heaps. */
 epd_memory_result_t epd_memory_region_snapshot(epd_memory_region_t region,
                           size_t *capacity, epd_memory_usage_t *usage);
+#endif
 
 /* Platform settlement primitives, not module APIs. Only the runtime supplies
  * verified priority and publication ownership. Applications and components use
@@ -401,13 +405,16 @@ bool epd_memory_credit_abort(epd_memory_credit_t prepared);
 /* Runtime worker calls poll on capacity/lifecycle changes and at the next
  * deadline. Milliseconds wrap modulo 2^32; no infinite wait is accepted.
  * There are no callbacks or automatic per-application retry timers. */
+#if !defined(BUILD_DLMODULE) && !defined(RTT_IN_MODULE)
 void epd_memory_poll(uint32_t now_ms);
 /* Physical shortage for an eligible waiting request. Private limits, older
  * protected waiters and reservation-only shortages do not trigger eviction. */
 bool epd_memory_credit_reclaim_need(epd_memory_credit_t credit,
                                    size_t bytes[EPD_MEMORY_BACKEND_COUNT]);
 uint32_t epd_memory_now_ms(void);
+uint64_t epd_memory_now_ms64(void);
 bool epd_memory_next_deadline(uint32_t now_ms, uint32_t *delay_ms);
+#endif
 /* One permanent runtime notifier, limited to a nonblocking kernel event send.
  * It must not allocate, acquire a mutex or execute business work. Registration
  * requests an initial wake. Epochs wrap modulo 2^32; compare for inequality.
@@ -415,9 +422,13 @@ bool epd_memory_next_deadline(uint32_t now_ms, uint32_t *delay_ms);
  * releasing heap locks. Calls nested in an outer IRQ/critical guard defer;
  * that caller must dispatch after releasing its guard. No polling timer. */
 typedef void (*epd_memory_capacity_notify_t)(void);
+#if !defined(BUILD_DLMODULE) && !defined(RTT_IN_MODULE)
 void epd_memory_set_capacity_notifier(epd_memory_capacity_notify_t notify);
+#endif
 uint32_t epd_memory_capacity_epoch(void);
+#if !defined(BUILD_DLMODULE) && !defined(RTT_IN_MODULE)
 void epd_memory_dispatch_changes(void);
+#endif
 
 /* Allocator adapter contract. try_change sees the exact selected block before
  * mutation. On success mutation MUST complete and notify MUST follow exactly
@@ -439,6 +450,7 @@ typedef struct {
     size_t size, physical, old_size, old_physical;
     size_t available_before, available_after;
 } epd_memory_change_t;
+#if !defined(BUILD_DLMODULE) && !defined(RTT_IN_MODULE)
 epd_memory_result_t epd_memory_try_change(const epd_memory_change_t *change);
 void epd_memory_notify(const epd_memory_change_t *change);
 /* Atomically transfers one already allocated block after checking destination
@@ -451,12 +463,15 @@ void epd_memory_notify(const epd_memory_change_t *change);
 epd_memory_result_t epd_memory_transfer(epd_memory_owner_t from,
                           epd_memory_owner_t to, epd_memory_backend_t backend,
                           size_t size, size_t physical);
+#endif
 
 typedef void (*epd_memory_reclaim_fn)(void *argument);
+#if !defined(BUILD_DLMODULE) && !defined(RTT_IN_MODULE)
 /* Dedicated worker only. Callback runs outside the guard; nested/concurrent
  * invocations return BUSY. Allocator hooks never call this function. */
 epd_memory_result_t epd_memory_reclaim_run(epd_memory_reclaim_fn fn, void *argument);
 void epd_memory_metadata_snapshot(epd_memory_metadata_snapshot_t *out);
+#endif
 
 typedef enum {
     EPD_MEMORY_DIAG_CONTROL = 0,
@@ -473,6 +488,7 @@ typedef struct {
     uint32_t remaining, frequency_hz, duration_ms, deadline_tick, nested_calls;
     epd_memory_diagnostic_path_snapshot_t path[EPD_MEMORY_DIAG_COUNT];
 } epd_memory_diagnostic_snapshot_t;
+#if !defined(BUILD_DLMODULE) && !defined(RTT_IN_MODULE)
 /* Opt-in, allocation-free DWT measurement. Bounds: 1..1,000,000 outer core
  * guards and 1..60,000 ms. Default off; no counter reads/printing when off.
  * Measures the guarded core body, including nested core calls, not allocator
@@ -482,6 +498,7 @@ typedef struct {
 epd_memory_result_t epd_memory_diagnostic_start(uint32_t samples, uint32_t duration_ms);
 void epd_memory_diagnostic_stop(void);
 bool epd_memory_diagnostic_read(epd_memory_diagnostic_snapshot_t *out);
+#endif
 
 typedef enum {
     EPD_MEMORY_REJECT_CHANGE = 0,
@@ -553,6 +570,7 @@ epd_memory_recovery_result_t epd_memory_recovery_begin_allocation(epd_memory_rec
 epd_memory_recovery_result_t epd_memory_recovery_failed_allocation(epd_memory_recovery_t *state,
     size_t payload);
 
+#if !defined(BUILD_DLMODULE) && !defined(RTT_IN_MODULE)
 /* SDK bridge: evaluate the captured raw token under the core guard. Report
  * allocation_failed only when the failed physical demand remains unresolved.
  * A fresh
@@ -563,6 +581,7 @@ epd_memory_recovery_result_t epd_memory_recovery_failed_allocation(epd_memory_re
  * of any particular object. */
 epd_memory_recovery_result_t epd_memory_recovery_admit(epd_memory_recovery_t *state,
     bool allocation_failed, bool available_known, size_t available, bool *reclaim);
+#endif
 typedef struct {
     bool active, valid, exhausted, timed_out;
     uint32_t remaining, captured, deadline_tick, tick;
@@ -576,6 +595,7 @@ typedef struct {
     bool closed;
     size_t size, physical, old_physical, delta, unused, reserved, available_after;
 } epd_memory_rejection_snapshot_t;
+#if !defined(BUILD_DLMODULE) && !defined(RTT_IN_MODULE)
 /* Independent, default-off diagnostic: retain only the latest rejected backend
  * attempt, bounded by 1..1024 rejections and 1..60000 ms. A later heap fallback
  * may succeed; this is not an allocator-call failure log. No allocation, scan,
@@ -603,6 +623,7 @@ epd_memory_result_t epd_memory_sdk_register_heap(const void *heap,
  * Enumerates actual RT-Thread heaps, refines boot keys with hardware-address
  * regions/names, and records nested backing ranges as parent/child views. */
 epd_memory_result_t epd_memory_sdk_init(void);
+#endif
 /* Exact backend used by epd_app_alloc(EPD_APP_PSRAM), after heap registration.
  * HCPU_PSRAM is currently the only supported region. SRAM allocation uses
  * rt_malloc's fallback policy and cannot promise one backend. This query does

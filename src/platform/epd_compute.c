@@ -20,7 +20,7 @@
 #include "epd_compute_transport.h"
 #include "epd_compute_pm.h"
 #include "sleep_guard.h"
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
 #include <finsh.h>
 #endif
 
@@ -125,7 +125,7 @@ static void diagnostic_add(compute_diagnostics_t *d, uint32_t *value, uint32_t a
     else *value += amount;
 }
 
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
 /* Completed dispatcher batches across session lifetimes, in HCPU ticks. */
 static compute_diagnostics_t profile_total;
 static int compute_profile(int argc, char **argv)
@@ -159,7 +159,7 @@ static void diagnostic_queue_exit(epd_compute_session_t s)
     diagnostic_add(d, &d->queue_calls, 1);
     diagnostic_add(d, &d->queue_ticks, elapsed);
     if (elapsed > d->queue_max) d->queue_max = elapsed;
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
     diagnostic_add(&profile_total, &profile_total.queue_ticks, elapsed);
 #endif
 }
@@ -417,7 +417,7 @@ static void dispatch_entry(void *unused)
             diagnostic_add(d, &d->rtt_ticks, rtt);
             diagnostic_add(d, &d->cache_pre_ticks, cache_pre);
             diagnostic_add(d, &d->cache_post_ticks, cache_post);
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
             diagnostic_add(&profile_total, &profile_total.rtt_calls, 1);
             diagnostic_add(&profile_total, &profile_total.rtt_ticks, rtt);
             diagnostic_add(&profile_total, &profile_total.cache_pre_ticks, cache_pre);

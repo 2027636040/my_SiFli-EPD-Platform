@@ -28,7 +28,7 @@ typedef struct {
     uint64_t generation, scope;
     uint32_t mask, authorized_mask;
     unsigned activities;
-    bool stopped;
+    bool stopped, releasing;
 } binding_t;
 
 typedef struct {
@@ -210,6 +210,15 @@ static epd_memory_owner_t account_of(epd_memory_owner_t owner)
 {
     return g.rt.owner_account ? g.rt.owner_account(g.rt.context, owner) : owner;
 }
+static epd_memory_owner_t caller_account(void)
+{
+    if (!g.rt.owner_account) return EPD_MEMORY_OWNER_SYSTEM;
+    return g.rt.owner_account(g.rt.context, g.rt.current_owner(g.rt.context));
+}
+static bool account_allowed(epd_memory_owner_t caller, epd_memory_owner_t target)
+{
+    return caller == EPD_MEMORY_OWNER_SYSTEM || caller == target;
+}
 static bool within(epd_memory_owner_t owner, epd_memory_owner_t ancestor)
 {
     return g.rt.owner_is_within ? g.rt.owner_is_within(g.rt.context, owner, ancestor) : owner == ancestor;
@@ -324,7 +333,7 @@ static void resource_refresh(resource_t *r)
 {
     int i;
     bool guarantee = false;
-    epd_resource_kind_t priority = r->view.references ? EPD_RESOURCE_OPTIONAL : r->view.priority;
+    epd_resource_kind_t priority = EPD_RESOURCE_OPTIONAL;
     backend_t *b = &g.backends[r->backend];
     candidate_remove(r);
     feedback_of(r)->weight = epd_resource_feedback_weight(&g.feedback->history, r->provider,
@@ -589,8 +598,8 @@ int epd_resource_binding_end(epd_resource_binding_t id)
     for (i = 0; i < ACTIVITY_COUNT; ++i)
         if (g.activities[i].view.activity && g.activities[i].view.requested.binding == id)
             end_activity(&g.activities[i]);
-    result = b->activities ? EPD_RESOURCE_PENDING : EPD_RESOURCE_OK;
-    if (!b->activities) { owner = b->owner; b->id = 0; release = true; }
+    result = b->activities || b->releasing ? EPD_RESOURCE_PENDING : EPD_RESOURCE_OK;
+    if (!b->activities && !b->releasing) { owner = b->owner; b->id = 0; release = true; }
     unlock_state();
     if (release) g.rt.owner_release(g.rt.context, owner);
     wake(); return result;
@@ -744,17 +753,24 @@ int epd_resource_activity_resume(epd_resource_activity_t id,
 int epd_resource_activity_end(epd_resource_activity_t id)
 {
     activity_t *a;
+    epd_memory_owner_t caller;
     if (!metadata_initialized) return EPD_RESOURCE_INVALID;
+    caller = caller_account();
     lock_state(); a = activity_of(id);
-    if (a) end_activity(a);
-    unlock_state(); wake(); return a ? EPD_RESOURCE_ACCEPTED : EPD_RESOURCE_STALE;
+    if (!a) { unlock_state(); return EPD_RESOURCE_STALE; }
+    if (!account_allowed(caller, a->account)) { unlock_state(); return EPD_RESOURCE_DENIED; }
+    end_activity(a);
+    unlock_state(); wake(); return EPD_RESOURCE_ACCEPTED;
 }
 int epd_resource_activity_forget(epd_resource_activity_t id)
 {
     activity_t *a;
+    epd_memory_owner_t caller;
     if (!metadata_initialized) return EPD_RESOURCE_INVALID;
+    caller = caller_account();
     lock_state(); a = activity_of(id);
     if (!a) { unlock_state(); return EPD_RESOURCE_STALE; }
+    if (!account_allowed(caller, a->account)) { unlock_state(); return EPD_RESOURCE_DENIED; }
     if (a->view.state != EPD_RESOURCE_ENDED || a->busy || a->notifying ||
         a->work.queued || a->notice.queued || a->work.running || a->notice.running || a->owner_held) {
         unlock_state(); return EPD_RESOURCE_PENDING;
@@ -765,25 +781,33 @@ int epd_resource_activity_forget(epd_resource_activity_t id)
 int epd_resource_activity_dispose(epd_resource_activity_t id)
 {
     activity_t *a;
+    epd_memory_owner_t caller;
     if (!metadata_initialized) return EPD_RESOURCE_INVALID;
+    caller = caller_account();
     lock_state(); a = activity_of(id);
-    if (a) { a->auto_close = true; end_activity(a); queue_job(&a->work, EPD_RESOURCE_WORKER); }
-    unlock_state(); wake(); return a ? EPD_RESOURCE_ACCEPTED : EPD_RESOURCE_STALE;
+    if (!a) { unlock_state(); return EPD_RESOURCE_STALE; }
+    if (!account_allowed(caller, a->account)) { unlock_state(); return EPD_RESOURCE_DENIED; }
+    a->auto_close = true; end_activity(a); queue_job(&a->work, EPD_RESOURCE_WORKER);
+    unlock_state(); wake(); return EPD_RESOURCE_ACCEPTED;
 }
 
 int epd_resource_provider_register(const epd_resource_provider_spec_t *spec,
                                    epd_resource_provider_t *out)
 {
     int i;
-    epd_memory_owner_t account;
+    epd_memory_owner_t caller, account;
     epd_memory_owner_t lifetime;
     if (!metadata_initialized || !out || !spec || (!spec->shrink && (!spec->load || !spec->destroy)) ||
         spec->load_lane > EPD_RESOURCE_UI || spec->destroy_lane > EPD_RESOURCE_UI)
         return EPD_RESOURCE_INVALID;
-    if (g.rt.owner_retain(g.rt.context, spec->code_owner) != EPD_RESOURCE_OK)
-        return EPD_RESOURCE_STOPPED;
+    caller = caller_account();
     account = account_of(spec->code_owner);
     lifetime = spec->lifetime_owner ? spec->lifetime_owner : spec->code_owner;
+    if (!account_allowed(caller, account) ||
+        (lifetime != spec->code_owner && !account_allowed(caller, account_of(lifetime))))
+        return EPD_RESOURCE_DENIED;
+    if (g.rt.owner_retain(g.rt.context, spec->code_owner) != EPD_RESOURCE_OK)
+        return EPD_RESOURCE_STOPPED;
     if (lifetime != spec->code_owner && g.rt.owner_retain(g.rt.context, lifetime) != EPD_RESOURCE_OK) {
         g.rt.owner_release(g.rt.context, spec->code_owner); return EPD_RESOURCE_STOPPED;
     }
@@ -808,12 +832,14 @@ int epd_resource_provider_unregister(epd_resource_provider_t id)
 {
     provider_t *p;
     int i, result;
-    epd_memory_owner_t owner = 0;
+    epd_memory_owner_t caller, owner = 0;
     epd_memory_owner_t lifetime = 0;
     bool release_lifetime = false;
     if (!metadata_initialized) return EPD_RESOURCE_INVALID;
+    caller = caller_account();
     lock_state(); p = provider_of(id);
     if (!p) { unlock_state(); return EPD_RESOURCE_STALE; }
+    if (!account_allowed(caller, p->account)) { unlock_state(); return EPD_RESOURCE_DENIED; }
     p->stopped = true;
     for (i = 0; i < RESOURCE_COUNT; ++i) {
         resource_t *r = &g.resources[i];
@@ -842,10 +868,13 @@ int epd_resource_provider_cache_update(epd_resource_provider_t id, uint32_t back
 {
     provider_t *p;
     resource_t *r = NULL;
+    epd_memory_owner_t caller;
     int i, bi;
     if (!metadata_initialized || reclaimable > total) return EPD_RESOURCE_INVALID;
+    caller = caller_account();
     lock_state(); p = provider_of(id);
     if (!p || !p->spec.shrink) { unlock_state(); return EPD_RESOURCE_STALE; }
+    if (!account_allowed(caller, p->account)) { unlock_state(); return EPD_RESOURCE_DENIED; }
     for (bi = 0; bi < BACKEND_COUNT; ++bi)
         if (g.backends[bi].used && g.backends[bi].id == backend) break;
     if (bi < BACKEND_COUNT) r = resource_of(p->caches[bi]);
@@ -889,9 +918,13 @@ int epd_resource_provider_cache_complete(epd_resource_provider_t id, uint32_t ba
                                          size_t released, int result)
 {
     provider_t *p; resource_t *r = NULL; unsigned i;
+    epd_memory_owner_t caller;
     if (!metadata_initialized || result == EPD_RESOURCE_PENDING) return EPD_RESOURCE_INVALID;
+    caller = caller_account();
     lock_state(); p = provider_of(id);
-    if (p) for (i = 0; i < BACKEND_COUNT; ++i)
+    if (!p) { unlock_state(); return EPD_RESOURCE_STALE; }
+    if (!account_allowed(caller, p->account)) { unlock_state(); return EPD_RESOURCE_DENIED; }
+    for (i = 0; i < BACKEND_COUNT; ++i)
         if (g.backends[i].used && g.backends[i].id == backend) { r = resource_of(p->caches[i]); break; }
     if (!r || !r->external_waiting) { unlock_state(); return EPD_RESOURCE_STALE; }
     r->external_waiting = false;
@@ -1039,9 +1072,14 @@ int epd_resource_take(epd_resource_ref_t id, void **out)
     provider_t *p;
     backend_t *b;
     epd_resource_credit_t credit;
+    epd_memory_owner_t caller;
     if (!metadata_initialized || !out) return EPD_RESOURCE_INVALID;
+    caller = caller_account();
     lock_state(); ref = reference_of(id);
     if (!ref) { unlock_state(); return EPD_RESOURCE_STALE; }
+    if (!account_allowed(caller, g.activities[ref->activity].account)) {
+        unlock_state(); return EPD_RESOURCE_DENIED;
+    }
     r = &g.resources[ref->resource]; p = provider_of(r->provider);
     if (r->view.references != 1 || r->view.pins || r->view.dirty || r->busy ||
         r->work.running || ref->notice.queued || ref->notice.running || ref->notifying ||
@@ -1064,10 +1102,15 @@ int epd_resource_pin(epd_resource_ref_t id, void **out)
 {
     reference_t *ref;
     resource_t *r;
+    epd_memory_owner_t caller;
     int result;
     if (!metadata_initialized || !out) return EPD_RESOURCE_INVALID;
+    caller = caller_account();
     lock_state(); ref = reference_of(id);
     if (!ref) { unlock_state(); return EPD_RESOURCE_STALE; }
+    if (!account_allowed(caller, g.activities[ref->activity].account)) {
+        unlock_state(); return EPD_RESOURCE_DENIED;
+    }
     r = &g.resources[ref->resource];
     if (ref->closing || r->evicted) result = EPD_RESOURCE_STOPPED;
     else if (r->view.state == EPD_RESOURCE_LOADING) result = EPD_RESOURCE_PENDING;
@@ -1086,9 +1129,14 @@ int epd_resource_unpin(epd_resource_ref_t id)
 {
     reference_t *ref;
     resource_t *r;
+    epd_memory_owner_t caller;
     if (!metadata_initialized) return EPD_RESOURCE_INVALID;
+    caller = caller_account();
     lock_state(); ref = reference_of(id);
     if (!ref || !ref->pins) { unlock_state(); return EPD_RESOURCE_INVALID; }
+    if (!account_allowed(caller, g.activities[ref->activity].account)) {
+        unlock_state(); return EPD_RESOURCE_DENIED;
+    }
     r = &g.resources[ref->resource];
     --ref->pins; --r->view.pins; --g.activities[ref->activity].view.pins;
     r->age = ++g.age; ref_finalize(ref); resource_refresh(r);
@@ -1098,10 +1146,15 @@ int epd_resource_unpin(epd_resource_ref_t id)
 int epd_resource_release(epd_resource_ref_t id)
 {
     reference_t *ref;
+    epd_memory_owner_t caller;
     int result;
     if (!metadata_initialized) return EPD_RESOURCE_INVALID;
+    caller = caller_account();
     lock_state(); ref = reference_of(id);
     if (!ref) { unlock_state(); return EPD_RESOURCE_STALE; }
+    if (!account_allowed(caller, g.activities[ref->activity].account)) {
+        unlock_state(); return EPD_RESOURCE_DENIED;
+    }
     result = ref->pins || ref->notifying || ref->notice.queued ? EPD_RESOURCE_PENDING : EPD_RESOURCE_OK;
     ref_close(ref); unlock_state(); wake(); return result;
 }
@@ -1123,15 +1176,20 @@ int epd_resource_get(epd_resource_t id, epd_resource_snapshot_t *out)
 int epd_resource_load_complete(epd_resource_t id, int result, void *data, size_t bytes)
 {
     resource_t *r;
+    provider_t *p;
+    epd_memory_owner_t caller;
     int i;
     bool seen[ACTIVITY_COUNT] = {false};
     if (!metadata_initialized || (result != EPD_RESOURCE_OK && result >= 0) ||
         (result == EPD_RESOURCE_OK && !data) || (result < 0 && (data || bytes)))
         return EPD_RESOURCE_INVALID;
+    caller = caller_account();
     lock_state(); r = resource_of(id);
     if (!r || !r->started || r->completed || r->view.state != EPD_RESOURCE_LOADING) {
         unlock_state(); return EPD_RESOURCE_STALE;
     }
+    p = provider_of(r->provider);
+    if (p && !account_allowed(caller, p->account)) { unlock_state(); return EPD_RESOURCE_DENIED; }
     if (result == EPD_RESOURCE_OK && r->credit && g.rt.credit_physical) {
         size_t physical;
         int status = g.rt.credit_physical(g.rt.context, r->credit, r->view.descriptor.backend, &physical);
@@ -1170,29 +1228,46 @@ int epd_resource_load_complete(epd_resource_t id, int result, void *data, size_t
 int epd_resource_invalidate(epd_resource_t id)
 {
     resource_t *r;
+    provider_t *p;
+    epd_memory_owner_t caller;
     if (!metadata_initialized) return EPD_RESOURCE_INVALID;
-    lock_state(); r = resource_of(id); if (r) retire(r);
-    unlock_state(); wake(); return r ? EPD_RESOURCE_OK : EPD_RESOURCE_STALE;
+    caller = caller_account();
+    lock_state(); r = resource_of(id);
+    if (!r) { unlock_state(); return EPD_RESOURCE_STALE; }
+    p = provider_of(r->provider);
+    if (p && !account_allowed(caller, p->account)) { unlock_state(); return EPD_RESOURCE_DENIED; }
+    retire(r);
+    unlock_state(); wake(); return EPD_RESOURCE_OK;
 }
 int epd_resource_mark_dirty(epd_resource_t id, uint64_t revision)
 {
     resource_t *r;
+    provider_t *p;
+    epd_memory_owner_t caller;
     if (!metadata_initialized || !revision) return EPD_RESOURCE_INVALID;
+    caller = caller_account();
     lock_state(); r = resource_of(id);
     if (!r || !r->data || r->view.state == EPD_RESOURCE_DESTROYING || revision <= r->view.data_revision) {
         unlock_state(); return EPD_RESOURCE_STALE;
     }
+    p = provider_of(r->provider);
+    if (p && !account_allowed(caller, p->account)) { unlock_state(); return EPD_RESOURCE_DENIED; }
     r->view.data_revision = revision; r->view.dirty = true; candidate_remove(r);
     unlock_state(); return EPD_RESOURCE_OK;
 }
 int epd_resource_saved(epd_resource_t id, uint64_t revision, int result)
 {
     resource_t *r;
+    provider_t *p;
+    epd_memory_owner_t caller;
     if (!metadata_initialized || !revision || result > 0) return EPD_RESOURCE_INVALID;
+    caller = caller_account();
     lock_state(); r = resource_of(id);
     if (!r || revision > r->view.data_revision || revision < r->view.saved_revision) {
         unlock_state(); return EPD_RESOURCE_STALE;
     }
+    p = provider_of(r->provider);
+    if (p && !account_allowed(caller, p->account)) { unlock_state(); return EPD_RESOURCE_DENIED; }
     if (result == EPD_RESOURCE_OK) {
         r->view.saved_revision = revision;
         r->view.dirty = revision != r->view.data_revision;
@@ -1205,10 +1280,16 @@ int epd_resource_saved(epd_resource_t id, uint64_t revision, int result)
 int epd_resource_set_local_value(epd_resource_t id, uint32_t value)
 {
     resource_t *r;
+    provider_t *p;
+    epd_memory_owner_t caller;
     if (!metadata_initialized) return EPD_RESOURCE_INVALID;
+    caller = caller_account();
     lock_state(); r = resource_of(id);
-    if (r) { r->view.descriptor.local_value = value; resource_refresh(r); }
-    unlock_state(); return r ? EPD_RESOURCE_OK : EPD_RESOURCE_STALE;
+    if (!r) { unlock_state(); return EPD_RESOURCE_STALE; }
+    p = provider_of(r->provider);
+    if (p && !account_allowed(caller, p->account)) { unlock_state(); return EPD_RESOURCE_DENIED; }
+    r->view.descriptor.local_value = value; resource_refresh(r);
+    unlock_state(); return EPD_RESOURCE_OK;
 }
 
 size_t epd_resource_reclaim_for(uint32_t backend, size_t target, size_t limit,
@@ -1358,24 +1439,32 @@ static void process_bindings(void)
         bool release = false;
         binding_t *b = &g.bindings[i];
         lock_state();
-        if (b->id && b->stopped && !b->activities) { owner = b->owner; release = true; }
+        if (b->id && b->stopped && !b->activities && !b->releasing) {
+            owner = b->owner;
+            b->releasing = true;
+            release = true;
+        }
         unlock_state();
         if (release) {
             g.rt.owner_release(g.rt.context, owner);
-            lock_state(); b->id = 0; unlock_state();
+            lock_state(); b->id = 0; b->releasing = false; unlock_state();
         }
     }
 }
 static void process_provider(int index)
 {
     provider_t *p = &g.providers[index];
-    epd_memory_owner_t owner;
+    epd_memory_owner_t owner, lifetime = 0;
+    bool release_lifetime = false;
     lock_state();
-    if (!p->id || !p->auto_close || p->resources || p->callbacks) { unlock_state(); return; }
+    if (!p->id || !p->auto_close || !p->owner_held || p->resources || p->callbacks) { unlock_state(); return; }
     owner = p->spec.code_owner; p->owner_held = false;
+    release_lifetime = p->lifetime_held;
+    lifetime = p->spec.lifetime_owner;
+    p->lifetime_held = false;
     unlock_state();
     g.rt.owner_release(g.rt.context, owner);
-    if (p->lifetime_held) g.rt.owner_release(g.rt.context, p->spec.lifetime_owner);
+    if (release_lifetime) g.rt.owner_release(g.rt.context, lifetime);
     lock_state(); p->id = 0; --g.stats.providers; unlock_state();
 }
 
@@ -1399,7 +1488,7 @@ static void process_activity(int index)
         if (!a->view.references && a->view.state != EPD_RESOURCE_ENDED) {
             binding_t *b = binding_of(a->view.requested.binding);
             a->view.state = EPD_RESOURCE_ENDED;
-            if (b && --b->activities == 0 && b->stopped) {
+            if (b && --b->activities == 0 && b->stopped && !b->releasing) {
                 release_binding = b->owner; b->id = 0; binding_done = true;
             }
             activity_notice(a);
@@ -1712,13 +1801,17 @@ size_t epd_resource_process(epd_resource_lane_t lane, size_t budget)
     g.pumping[lane] = true;
     unlock_state();
     while (processed < budget) {
-        job_t *j;
+        job_t *j, *prev = NULL;
+        job_t **link;
         unsigned type;
         int index;
-        lock_state(); j = g.head[lane];
-        if (!j || j->running) { unlock_state(); break; }
-        g.head[lane] = j->next;
-        if (!g.head[lane]) g.tail[lane] = NULL;
+        lock_state();
+        link = &g.head[lane];
+        while (*link && (*link)->running) { prev = *link; link = &(*link)->next; }
+        j = *link;
+        if (!j) { unlock_state(); break; }
+        *link = j->next;
+        if (g.tail[lane] == j) g.tail[lane] = prev;
         j->queued = false; j->running = true; j->next = NULL; type = j->type; index = j->index;
         unlock_state();
         if (type == JOB_ACTIVITY) process_activity(index);
