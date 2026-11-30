@@ -76,6 +76,7 @@ static unsigned navigation_popup(void) { return 0; }
 static bool ui_shell_modal_visible(void) { return false; }
 static void epd_refresh_set_lock_hold(bool active) { on_ui(); refresh_hold = active; }
 static void epd_refresh_set_animation(bool active) { on_ui(); refresh_anim = active; }
+static void epd_refresh_abort_animation(void) { on_ui(); refresh_hold = false; refresh_anim = false; }
 static void epd_refresh_request_interaction(void) { on_ui(); }
 static void object_visible(lv_obj_t *obj, bool visible) {
     if (!obj) return;

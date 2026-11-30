@@ -17,15 +17,19 @@
 #define RTM_EXPORT(x)
 #define RT_ASSERT(x) CHECK(x)
 #define RT_NULL NULL
+#define RT_FALSE false
+#define RT_TRUE true
 #define rt_strlen strlen
 #define rt_strncpy strncpy
 #define rt_strcmp strcmp
+#define rt_memcpy memcpy
 #define DFS_FS_FLAG_FULLPATH 1
 #define RT_FIOFTRUNCATE 0x52540000u
 #define EPD_APP_PSRAM 1
 #ifndef O_ACCMODE
 #define O_ACCMODE 3
 #endif
+typedef bool rt_bool_t;
 typedef long rt_off_t;
 typedef uint32_t rt_uint32_t;
 typedef uint16_t rt_uint16_t;
@@ -110,10 +114,12 @@ static int stat(const char *path,struct stat *out){
 /* The raw engines model FatFS visible-entry ordinals and LittleFS ordinals
  * including ./..; all DFS offset conversions below are production functions. */
 typedef int FRESULT;
+typedef int FATFS;
 enum {FR_OK=0,FR_INT_ERR=1,AM_DIR=16};
-typedef struct {unsigned cursor;} fat_dir_t;
+typedef struct {unsigned cursor;struct {FATFS *fs;} obj;} fat_dir_t;
 typedef struct {long fptr;} FIL;
 typedef struct {char fname[256],altname[16];unsigned fattrib;} FILINFO;
+static struct {FATFS *fs;char path[DFS_PATH_MAX];FILINFO fno;rt_bool_t valid;} elm_stat_cache;
 static int f_lseek(FIL *fd,long offset){fd->fptr=offset;return FR_OK;}
 static int elm_result_to_dfs(int result){return result?-EIO:0;}
 static int dir_sdi(fat_dir_t *dir,unsigned offset){dir->cursor=offset;return FR_OK;}
@@ -194,15 +200,19 @@ static const char *epd_get_str(const char *s){return s;}
 #define platform_folder "folder"
 #define platform_unreadable "unreadable"
 #define platform_setting_failed "setting failed"
+#define platform_card "card"
+#define platform_internal_space "internal"
 static void storage_format_size(uint64_t size,char *out,size_t capacity){snprintf(out,capacity,"%llu",(unsigned long long)size);}
 static void epd_app_ui_listen(void *screen,uint32_t events,void (*cb)(uint32_t,void *),void *ctx){(void)screen;(void)events;(void)cb;(void)ctx;}
 static void files_retranslate(void);
 static void files_render(void);
 static void picker_detach(files_view_t *view){view->pick_owner=NULL;}
+static void lv_obj_invalidate(void *obj){(void)obj;}
 static void lv_timer_delete(void *timer){(void)timer;}
 static void ui_settings_list_destroy(void *list){(void)list;}
 static void lv_free(void *view){free(view);}
 #include "file_page_actual.inc"
+static void files_sheet_close(files_view_t *view){(void)view;}
 static void files_retranslate(void){files_render_directory(current->feature);}
 static void files_render(void){files_render_directory(current->feature);}
 static void page_render(files_view_t *view){

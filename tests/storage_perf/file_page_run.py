@@ -20,10 +20,12 @@ def function(source, signature):
 
 def generate(output):
     source = (ROOT / "src/ui/apps/app_files.c").read_text(encoding="utf-8")
-    types = source[source.index("typedef struct files_view"):source.index("static bool files_private_entry(")]
+    types = source[source.index("#define FILE_FILTER_COUNT"):source.index("static bool files_private_entry(")]
     (output / "file_view_actual.inc").write_text(types, encoding="utf-8")
     functions = [function(source, name) for name in (
-        "static bool files_private_entry(", "static bool picker_image(", "static bool picker_accepts(")]
+        "static bool files_private_entry(", "static bool ext_eq(",
+        "static file_kind_t classify_entry(", "static bool filter_accepts(",
+        "static bool picker_image(", "static bool picker_accepts(")]
     functions.append(source[source.index("/* All view/cursor"):source.index("static void files_layout(")])
     functions.append(function(source, "void files_stop("))
     functions += [line for line in source.splitlines() if line.startswith(("void files_resume(", "void storage_page_resume("))]
