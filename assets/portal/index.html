@@ -22,10 +22,16 @@
     <main id="main">
       <section id="files" class="page">
         <header class="page-header"><h1>我的文件</h1><div class="actions"><button id="new-folder"><span data-icon="folder-plus"></span>新建文件夹</button><button class="primary" id="upload"><span data-icon="upload"></span>上传文件</button><input type="file" id="file-input" multiple hidden></div></header>
-        <div class="storage-line"><span id="storage-used">—</span><div class="storage-track" role="meter" aria-label="TF 卡空间使用率" aria-valuemin="0" aria-valuemax="100"><span></span></div><span id="storage-free">—</span></div>
+        <div class="storage-grid">
+          <div class="storage-line"><span class="storage-label">TF 卡</span><span id="storage-used">—</span><div id="storage-track-sd" class="storage-track" role="meter" aria-label="TF 卡空间使用率" aria-valuemin="0" aria-valuemax="100"><span></span></div><span id="storage-free">—</span></div>
+          <div class="storage-line"><span class="storage-label">内部存储</span><span id="flash-used">—</span><div id="storage-track-flash" class="storage-track" role="meter" aria-label="内部存储空间使用率" aria-valuemin="0" aria-valuemax="100"><span></span></div><span id="flash-free">—</span></div>
+        </div>
         <div class="directory-bar"><nav id="breadcrumbs" aria-label="文件路径"></nav><button class="icon-button" id="refresh" aria-label="刷新目录"><span data-icon="refresh"></span></button></div>
+        <div id="batch-bar" class="batch-bar" hidden><span id="batch-count">已选择 0 项</span><div class="actions"><button type="button" id="batch-clear">取消选择</button><button type="button" id="batch-download">批量下载</button><button type="button" class="primary" id="batch-delete">批量删除</button></div></div>
         <div id="transfers" aria-live="polite"></div>
-        <div class="file-table" role="table" aria-label="文件列表"><div class="table-heading" role="row"><span role="columnheader">名称</span><span role="columnheader">修改时间</span><span role="columnheader">大小</span><span role="columnheader">操作</span></div><div id="file-list" role="rowgroup"></div></div>
+        <div class="drop-hint" id="drop-hint">拖拽文件到此区域即可上传 · 支持书籍（.epub / .txt）、壁纸（.png / .jpg）、应用包（.sap）与字体（.ttf）</div>
+        <div class="file-table" role="table" aria-label="文件列表"><div class="table-heading" role="row"><span class="file-check-col" role="columnheader"><input type="checkbox" id="select-all" aria-label="全选当前页"></span><span role="columnheader">名称</span><span role="columnheader">修改时间</span><span role="columnheader">大小</span><span role="columnheader">操作</span></div><div id="file-list" role="rowgroup"></div></div>
+        <div id="drop-overlay" class="drop-overlay" hidden aria-hidden="true"><div class="drop-card"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4"/><path d="M7 9l5-5 5 5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg><p class="drop-title">松开鼠标，立即上传到当前目录</p><p class="drop-sub">自动识别电子书、壁纸图片、.sap 应用包与 .ttf 字体</p></div></div>
         <div id="file-empty" class="empty" hidden><span data-icon="folder"></span><p>文件夹为空</p></div>
         <div class="pagination"><button id="previous">上一页</button><span id="page-number"></span><button id="next">下一页</button></div>
       </section>
@@ -64,6 +70,19 @@
             <p id="speech-status" class="service-status" role="status" aria-live="polite">正在读取语音配置…</p>
             <div id="speech-list" class="service-list"></div>
             <div id="speech-editor" class="service-editor" hidden></div>
+          </section>
+          <section id="layout-backup" class="settings-group settings-panel reading-fonts" hidden>
+            <h2>桌面布局备份与恢复</h2>
+            <p class="font-help">导出或恢复设备桌面自由网格、文件夹、小组件及底部 Dock 排布（<code>home_layout.bin</code>）。导入前设备会校验文件头、版本号与 CRC32 校验和。</p>
+            <div class="layout-actions">
+              <button type="button" class="primary" id="layout-export"><span data-icon="download"></span>导出布局备份 (.bin)</button>
+            </div>
+            <form id="layout-restore-form" class="package-upload">
+              <div class="package-field"><label for="layout-file">从本地备份文件恢复</label><input id="layout-file" type="file" accept=".bin" required></div>
+              <p class="package-help">恢复将覆盖当前设备桌面排布并立即刷新生效；TF 卡应用若未插卡会自动安全保留占位。</p>
+              <button type="submit">导入并恢复布局</button>
+            </form>
+            <p id="layout-status" class="font-job" role="status" aria-live="polite"></p>
           </section>
         </div>
       </section>

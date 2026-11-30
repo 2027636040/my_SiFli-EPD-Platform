@@ -3,9 +3,10 @@ const $ = (s, root = document) => root.querySelector(s);
 const state = { path: '/', offset: 0, limit: 40, more: false, listing: 0, settings: 0, info: 0, authenticated: false, saving: false, epoch: 0, csrf: '', username: '' };
 const requests = new Set(), uploads = new Set(), delays = new Map();
 const downloads = new Map();
+const selectedFiles = new Map();
 const wirelessExpanded = new Set();
 const settingDisabled = new WeakMap();
-const settingsOrder = ['wireless', 'display', 'fonts', 'lock', 'sound', 'applications', 'ai', 'speech', 'time', 'reset', 'device'];
+const settingsOrder = ['wireless', 'display', 'fonts', 'lock', 'layout', 'sound', 'applications', 'ai', 'speech', 'time', 'reset', 'device'];
 const settingsNavigation = { active: 'wireless', entries: [] };
 const wallpaperPicker = { path: '/', offset: 0, more: false, generation: 0, control: null };
 let packageJob = null, packagePanel = null, packagePolling = false;
@@ -116,9 +117,13 @@ function clearSession() {
   syncSettingsBusy(); $('#file-list').removeAttribute('aria-busy');
   for (const id of ['session-username', 'page-number', 'confirm-title', 'confirm-detail', 'edit-title']) $('#' + id).textContent = '';
   $('#device-name').textContent = '设备'; $('#info-name').textContent = '墨水屏';
-  for (const id of ['storage-used', 'storage-free']) $('#' + id).textContent = '—';
-  $('.storage-track>span').style.width = '0%'; $('.storage-track').removeAttribute('aria-valuenow');
+  for (const id of ['storage-used', 'storage-free', 'flash-used', 'flash-free']) if ($('#' + id)) $('#' + id).textContent = '—';
+  document.querySelectorAll('.storage-track').forEach(track => { const bar = track.querySelector('span'); if (bar) bar.style.width = '0%'; track.removeAttribute('aria-valuenow'); });
+  if ($('#layout-restore-form')) $('#layout-restore-form').reset();
+  if ($('#layout-status')) $('#layout-status').textContent = '';
   $('#file-empty').hidden = $('.pagination').hidden = true;
+  selectedFiles.clear(); updateBatchBar();
+  if ($('#drop-overlay')) $('#drop-overlay').hidden = true;
   $('#upload').disabled = $('#new-folder').disabled = true;
   $('#file-input').value = ''; $('#folder-form').reset(); $('#folder-name').setCustomValidity('');
   $('#folder-form button[type=submit]').disabled = false;
@@ -149,30 +154,67 @@ function crumbs() {
     root.append(item);
   });
 }
-function capacity(storage) {
-  $('#storage-used').textContent = storage?.mounted ? '已用 ' + bytes(storage.used) : '未插入 TF 卡';
-  $('#storage-free').textContent = storage?.mounted ? '可用 ' + bytes(Math.max(0, storage.total - storage.used)) : '';
-  const ratio = storage?.total ? Math.min(100, 100 * storage.used / storage.total) : 0;
-  $('.storage-track>span').style.width = ratio + '%'; $('.storage-track').setAttribute('aria-valuenow', ratio.toFixed(0));
-  $('#upload').disabled = $('#new-folder').disabled = !storage?.mounted || storage?.busy;
+function updateVolumeBar(vol, usedId, freeId, trackId, unmountedText) {
+  const usedEl = $('#' + usedId), freeEl = $('#' + freeId), track = $('#' + trackId);
+  if (!usedEl || !freeEl || !track) return;
+  usedEl.textContent = vol?.mounted ? '已用 ' + bytes(vol.used) : unmountedText;
+  freeEl.textContent = vol?.mounted ? '可用 ' + bytes(Math.max(0, vol.total - vol.used)) : '';
+  const ratio = vol?.total ? Math.min(100, 100 * vol.used / vol.total) : 0;
+  const fill = track.querySelector('span');
+  if (fill) fill.style.width = ratio + '%';
+  track.setAttribute('aria-valuenow', ratio.toFixed(0));
+}
+function capacity(storage, volumes) {
+  const sd = volumes?.sd || storage;
+  updateVolumeBar(sd, 'storage-used', 'storage-free', 'storage-track-sd', '未插入 TF 卡');
+  if (volumes?.flash) updateVolumeBar(volumes.flash, 'flash-used', 'flash-free', 'storage-track-flash', '不可用');
+  $('#upload').disabled = $('#new-folder').disabled = !sd?.mounted || sd?.busy;
+}
+function updateBatchBar() {
+  const bar = $('#batch-bar'), count = selectedFiles.size;
+  if (bar) {
+    bar.hidden = count === 0;
+    $('#batch-count').textContent = '已选择 ' + count + ' 项';
+  }
+  const all = $('#select-all');
+  if (all) {
+    const boxes = Array.from(document.querySelectorAll('#file-list .file-check'));
+    all.disabled = boxes.length === 0;
+    all.checked = boxes.length > 0 && boxes.every(b => b.checked);
+    all.indeterminate = boxes.some(b => b.checked) && !all.checked;
+  }
 }
 async function loadFiles() {
   if (!state.authenticated) return;
   const generation = ++state.listing; crumbs();
+  selectedFiles.clear(); updateBatchBar();
   $('#file-list').setAttribute('aria-busy', 'true');
   try {
     const result = await api('files?' + new URLSearchParams({ path: state.path, offset: state.offset, limit: state.limit }));
     if (generation !== state.listing) return;
-    capacity(result.storage); state.more = result.more;
+    capacity(result.storage, result.volumes); state.more = result.more;
     const fragment = document.createDocumentFragment();
     result.entries.forEach(file => {
       const row = el('div', undefined, 'file-row'); row.setAttribute('role', 'row');
+      const path = child(file.name);
+      const checkCol = el('span', undefined, 'file-check-col');
+      if (file.writable && !result.storage?.busy) {
+        const cb = document.createElement('input');
+        cb.type = 'checkbox'; cb.className = 'file-check'; cb.setAttribute('aria-label', '选择 ' + file.name);
+        cb.onchange = () => {
+          if (cb.checked) selectedFiles.set(path, file);
+          else selectedFiles.delete(path);
+          row.classList.toggle('selected', cb.checked);
+          updateBatchBar();
+        };
+        checkCol.append(cb);
+      }
+      row.append(checkCol);
       const name = el(file.directory ? 'button' : 'span', undefined, 'file-name');
       name.append(icon(file.directory ? 'folder' : 'file'), el('span', file.name));
       if (file.directory) name.onclick = () => openPath(child(file.name));
       row.append(name, el('span', datetime(file.modified), 'file-date'), el('span', file.directory ? '—' : bytes(file.size), 'file-size'));
       const actions = el('div', undefined, 'file-actions');
-      const path = child(file.name);
       if (!file.directory) {
         const download = el('a', undefined, 'file-download'); download.href = '/api/file?' + new URLSearchParams({ path: child(file.name) });
         download.setAttribute('aria-label', '下载 ' + file.name); download.download = file.name; download.append(icon('download')); actions.append(download);
@@ -191,8 +233,78 @@ async function loadFiles() {
     $('#previous').disabled = state.offset === 0; $('#next').disabled = !state.more;
     $('#page-number').textContent = String(state.offset / state.limit + 1);
     $('.pagination').hidden = state.offset === 0 && !state.more;
+    updateBatchBar();
   } catch (error) { if (generation === state.listing) report(error); }
   finally { if (generation === state.listing) $('#file-list').removeAttribute('aria-busy'); }
+}
+if ($('#select-all')) {
+  $('#select-all').onchange = event => {
+    const checked = event.target.checked;
+    document.querySelectorAll('#file-list .file-check').forEach(cb => {
+      if (cb.checked !== checked) { cb.checked = checked; cb.onchange(); }
+    });
+  };
+}
+if ($('#batch-clear')) {
+  $('#batch-clear').onclick = () => {
+    document.querySelectorAll('#file-list .file-check').forEach(cb => { cb.checked = false; });
+    document.querySelectorAll('#file-list .file-row.selected').forEach(r => r.classList.remove('selected'));
+    selectedFiles.clear(); updateBatchBar();
+  };
+}
+if ($('#batch-download')) {
+  $('#batch-download').onclick = async () => {
+    if (!state.authenticated || selectedFiles.size === 0) return;
+    const epoch = state.epoch;
+    const files = Array.from(selectedFiles.entries()).filter(([, meta]) => !meta.directory);
+    const skipped = selectedFiles.size - files.length;
+    if (!files.length) { notice('已选项目中没有可下载的文件（文件夹暂不支持打包下载）'); return; }
+    const btn = $('#batch-download'); btn.disabled = true;
+    let done = 0, failed = 0;
+    try {
+      for (const [path, meta] of files) {
+        if (!current(epoch)) return;
+        try {
+          const blob = await api('file?' + new URLSearchParams({ path }), {}, false, 'blob');
+          if (!current(epoch)) return;
+          const url = URL.createObjectURL(blob), target = document.createElement('a');
+          target.href = url; target.download = meta.name; target.hidden = true;
+          document.body.append(target); target.click(); target.remove();
+          downloads.set(url, setTimeout(() => { URL.revokeObjectURL(url); downloads.delete(url); }, 2000));
+          ++done;
+          if (done < files.length) await pause(180, epoch);
+        } catch (err) {
+          if (err.name === 'AbortError') return;
+          ++failed;
+        }
+      }
+      if (!current(epoch)) return;
+      let msg = '已开始下载 ' + done + ' 个文件';
+      if (failed) msg += '，' + failed + ' 个失败';
+      if (skipped) msg += '（已跳过 ' + skipped + ' 个文件夹）';
+      notice(msg);
+    } finally { if (current(epoch)) btn.disabled = false; }
+  };
+}
+if ($('#batch-delete')) {
+  $('#batch-delete').onclick = async () => {
+    if (!state.authenticated || selectedFiles.size === 0) return;
+    const epoch = state.epoch, items = Array.from(selectedFiles.entries());
+    if (!await confirmAction('批量删除？', '确定删除选中的 ' + items.length + ' 个项目？文件夹仅可删除空目录，删除后无法恢复。')) return;
+    const btn = $('#batch-delete'); btn.disabled = true;
+    let deleted = 0, failed = 0;
+    try {
+      for (const [path] of items) {
+        if (!current(epoch)) return;
+        try { await api('file?' + new URLSearchParams({ path }), { method: 'DELETE' }); ++deleted; }
+        catch { ++failed; }
+      }
+      if (!current(epoch)) return;
+      selectedFiles.clear(); updateBatchBar();
+      await loadFiles();
+      notice(failed ? '已删除 ' + deleted + ' 项，' + failed + ' 项删除失败' : '已批量删除 ' + deleted + ' 项');
+    } finally { if (current(epoch)) btn.disabled = false; }
+  };
 }
 function openPath(path) { if (!state.authenticated) return; state.path = path; state.offset = 0; loadFiles(); }
 async function deleteFile(file, path, button) {
@@ -301,8 +413,11 @@ function uploadFile(file, path, replace = false) {
     request.send(file);
   });
 }
-$('#file-input').onchange = async () => {
-  const epoch = state.epoch, files = Array.from($('#file-input').files), directory = state.path; $('#file-input').value = '';
+async function uploadFileList(files) {
+  if (!state.authenticated || !files || !files.length) return;
+  if ($('#upload').disabled) { notice('当前存储不可写入，请检查 TF 卡状态'); return; }
+  const epoch = state.epoch, directory = state.path;
+  let uploaded = 0, sapCount = 0, fontCount = 0, bookCount = 0, imgCount = 0;
   for (const file of files) {
     if (!current(epoch)) break;
     const path = (directory === '/' ? '/' : directory + '/') + file.name;
@@ -310,12 +425,54 @@ $('#file-input').onchange = async () => {
     if (!current(epoch)) break;
     if (status === 409 && await confirmAction('替换同名文件？', file.name)) status = await uploadFile(file, path, true);
     if (!current(epoch)) break;
-    if (status >= 200 && status < 300) continue;
+    if (status >= 200 && status < 300) {
+      ++uploaded;
+      if (/\.sap$/i.test(file.name)) ++sapCount;
+      else if (/\.(ttf|otf)$/i.test(file.name)) ++fontCount;
+      else if (/\.(epub|txt|mobi|md|pdf)$/i.test(file.name)) ++bookCount;
+      else if (wallpaperImage(file.name)) ++imgCount;
+      continue;
+    }
     if (status !== -1) notice(status ? failures[status] || '上传失败' : '连接中断');
     if (!status || status === 401) break;
   }
-  if (current(epoch)) loadFiles();
+  if (current(epoch)) {
+    await loadFiles();
+    if (uploaded > 0) {
+      if (sapCount > 0) notice('已上传 ' + sapCount + ' 个 .sap 应用包，可在设备端点击直接安装或在「设置 → 应用」安装');
+      else if (fontCount > 0) notice('已上传字体文件；如需设为全局阅读字体，请在「设置 → 阅读字体」中导入');
+      else if (bookCount > 0) notice('已上传 ' + bookCount + ' 本书籍，设备端书架将自动识别');
+      else if (imgCount > 0) notice('已上传 ' + imgCount + ' 张图片，可点击行末「设为墙纸」直接应用');
+      else notice('已上传 ' + uploaded + ' 个文件');
+    }
+  }
+}
+$('#file-input').onchange = async () => {
+  const files = Array.from($('#file-input').files); $('#file-input').value = '';
+  await uploadFileList(files);
 };
+let dragDepth = 0;
+function canDropFiles() { return state.authenticated && !$('#files').hidden && !$('#upload').disabled; }
+window.addEventListener('dragenter', event => {
+  if (!canDropFiles() || !event.dataTransfer?.types?.includes('Files')) return;
+  event.preventDefault(); ++dragDepth;
+  if ($('#drop-overlay')) $('#drop-overlay').hidden = false;
+});
+window.addEventListener('dragover', event => {
+  if (!canDropFiles() || !event.dataTransfer?.types?.includes('Files')) return;
+  event.preventDefault(); event.dataTransfer.dropEffect = 'copy';
+});
+window.addEventListener('dragleave', event => {
+  if (!dragDepth) return;
+  --dragDepth;
+  if (dragDepth <= 0) { dragDepth = 0; if ($('#drop-overlay')) $('#drop-overlay').hidden = true; }
+});
+window.addEventListener('drop', event => {
+  if (!event.dataTransfer?.files?.length) return;
+  event.preventDefault(); dragDepth = 0;
+  if ($('#drop-overlay')) $('#drop-overlay').hidden = true;
+  if (canDropFiles()) uploadFileList(Array.from(event.dataTransfer.files));
+});
 async function loadInfo() {
   if (!state.authenticated) return;
   const generation = ++state.info;
@@ -325,7 +482,7 @@ async function loadInfo() {
     const rows = [['电池电量', info.battery.percent === null ? '—' : info.battery.percent + '%' + (info.battery.charging ? ' · 充电中' : '')], ['运行时间', Math.floor(info.uptime / 60) + ' 小时 ' + info.uptime % 60 + ' 分钟'], ['TF 卡容量', info.storage.mounted ? bytes(info.storage.total) : '未插入'], ['TF 卡可用空间', info.storage.mounted ? bytes(info.storage.total - info.storage.used) : '—'], ['WLAN', info.wifi.ssid || '未连接'], ['IP 地址', (info.addresses || []).join(' / ') || '—'], ['WLAN 地址', info.mac || '—'], ['蓝牙地址', info.bluetooth || '—'], ['系统版本', info.version || '—'], ['SDK 版本', info.sdk || '—'], ['构建日期', info.build_date || '—']];
     (info.memory || []).forEach((ram,index) => rows.push([index ? 'PSRAM 可用空间' : 'SRAM 可用空间', bytes(ram.available) + ' / ' + bytes(ram.total)]));
     $('#device-details').replaceChildren(...rows.map(([key, value]) => { const list = el('dl', undefined, 'detail'); list.append(el('dt', key), el('dd', value)); return list; }));
-    capacity(info.storage);
+    capacity(info.storage, info.volumes);
   } catch (error) { if (generation === state.info) report(error); }
 }
 $('#refresh-info').onclick = loadInfo;
@@ -1157,7 +1314,7 @@ function drawSettingsTabs() {
   const entries = Array.from($('#settings-groups').children).map(panel => ({
     key: panel.dataset.settingsKey, label: panel.dataset.settingsLabel, panel
   }));
-  for (const [key, id, label] of [['fonts', 'reading-fonts', '阅读字体'], ['ai', 'ai-settings', '平台 AI'], ['speech', 'speech-settings', '语音服务']])
+  for (const [key, id, label] of [['fonts', 'reading-fonts', '阅读字体'], ['layout', 'layout-backup', '桌面布局'], ['ai', 'ai-settings', '平台 AI'], ['speech', 'speech-settings', '语音服务']])
     entries.push({ key, label, panel: $('#' + id) });
   const rank = key => { const index = settingsOrder.indexOf(key); return index < 0 ? settingsOrder.length : index; };
   entries.sort((a, b) => rank(a.key) - rank(b.key));
@@ -1239,6 +1396,49 @@ async function loadSettings() {
   } catch (error) { if (generation === state.settings) { if (!settingsNavigation.entries.length) drawSettingsTabs(); report(error); } }
 }
 $('#refresh-settings').onclick = loadSettings;
+if ($('#layout-export')) {
+  $('#layout-export').onclick = async () => {
+    if (!state.authenticated) return;
+    const epoch = state.epoch, btn = $('#layout-export'), status = $('#layout-status');
+    btn.disabled = true; status.textContent = '正在导出桌面布局备份…';
+    try {
+      const blob = await api('layout/backup', {}, false, 'blob');
+      if (!current(epoch)) return;
+      const url = URL.createObjectURL(blob), target = document.createElement('a');
+      target.href = url; target.download = 'home_layout.bin'; target.hidden = true;
+      document.body.append(target); target.click(); target.remove();
+      downloads.set(url, setTimeout(() => { URL.revokeObjectURL(url); downloads.delete(url); }, 2000));
+      status.textContent = '已导出 home_layout.bin（' + bytes(blob.size) + '）。';
+      notice('桌面布局备份已导出');
+    } catch (error) {
+      if (current(epoch)) { status.textContent = error.message; report(error, epoch); }
+    } finally { if (current(epoch)) btn.disabled = false; }
+  };
+}
+if ($('#layout-restore-form')) {
+  $('#layout-restore-form').onsubmit = async event => {
+    event.preventDefault();
+    if (!state.authenticated) return;
+    const file = $('#layout-file')?.files?.[0];
+    if (!file || !file.size || file.size > 16384) { notice('请选择有效的 home_layout.bin 备份文件（最大 16 KB）'); return; }
+    if (!await confirmAction('恢复桌面布局？', '将使用 ' + file.name + ' 覆盖当前设备桌面排布并立即刷新，是否继续？')) return;
+    const epoch = state.epoch, btn = $('#layout-restore-form button[type=submit]'), status = $('#layout-status');
+    btn.disabled = true; status.textContent = '正在上传并校验布局文件…';
+    try {
+      const res = await api('layout/restore', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: file
+      });
+      if (!current(epoch)) return;
+      $('#layout-restore-form').reset();
+      status.textContent = '桌面布局已恢复（' + bytes(res.bytes || file.size) + '），设备桌面将自动刷新。';
+      notice('桌面布局已成功恢复');
+    } catch (error) {
+      if (current(epoch)) { status.textContent = error.message; report(error, epoch); }
+    } finally { if (current(epoch)) btn.disabled = false; }
+  };
+}
 function navigate() {
   if (!state.authenticated) return;
   const page = ['files', 'device', 'settings'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'files';

@@ -19,7 +19,7 @@ if GetDepend('EPD_USE_LVGL') and GetDepend('LV_USE_EZIP'):
     if not images or any(not image.exists() for image in images):
         raise RuntimeError('EZIP inputs are missing; run the icon generation scripts.')
 
-    flags = '-rgb565' if GetConfigValue('LV_COLOR_DEPTH') == 16 else '-rgb888'
+    flags = '-rgb565' if GetConfigValue('LV_COLOR_DEPTH') <= 16 else '-rgb888'
     flags += ' -section EPD_IMG -lvgl_version 9 -cfile 2 -dpt 1'
     if GetDepend('EZIP_PAL_SUPPORT'):
         flags += ' -pal_support 1' if GetDepend('EZIP_PAL_SUPPORT_1') else ' -pal_support'

@@ -19,8 +19,10 @@
 #include "boards/board_service.h"
 #include "wlan_service.h"
 #include "platform/app_catalog.h"
+#include "platform/app_package.h"
 #include "platform/app_installer.h"
 #include "platform/app_memory_usage.h"
+#include "apps/ui_home_model.h"
 #include <dfs_posix.h>
 #include <cJSON.h>
 #include <rthw.h>
@@ -283,12 +285,18 @@ static void login(connection_t *c,bool setup)
     if (error==PORTAL_AUTH_OK) auth_response(c,&session,true); else auth_failure(c,error,retry);
     memset(&session,0,sizeof(session));
 }
-static void storage_json(portal_json_t *j)
+static void volume_json(portal_json_t *j, storage_volume_t volume, bool busy)
 {
-    storage_info_t info={0}; storage_info(STORAGE_SD,&info);
+    storage_info_t info={0}; storage_info(volume,&info);
+    uint64_t free_bytes = info.mounted && info.total >= info.used ? info.total - info.used : 0;
     portal_json_raw(j,info.mounted?"{\"mounted\":true,\"total\":" : "{\"mounted\":false,\"total\":");
     portal_json_number(j,(int64_t)info.total); portal_json_raw(j,",\"used\":"); portal_json_number(j,(int64_t)info.used);
-    portal_json_raw(j,files_blocked?",\"busy\":true}":",\"busy\":false}");
+    portal_json_raw(j,",\"free\":"); portal_json_number(j,(int64_t)free_bytes);
+    portal_json_raw(j,busy?",\"busy\":true}":",\"busy\":false}");
+}
+static void storage_json(portal_json_t *j)
+{
+    volume_json(j, STORAGE_SD, files_blocked);
 }
 static void string_field(portal_json_t *j,const char *name,const char *value)
 { portal_json_string(j,name); portal_json_raw(j,":"); portal_json_string(j,value); }
@@ -303,13 +311,34 @@ static void info(connection_t *c)
     battery_snapshot_t battery; battery_get_snapshot(&battery);
     portal_json_t j; portal_json_init(&j,c->response,sizeof(c->response));
     portal_json_raw(&j,"{"); string_field(&j,"name",name); portal_json_raw(&j,","); string_field(&j,"model",data.model);
-    portal_json_raw(&j,","); string_field(&j,"sdk",data.sdk); portal_json_raw(&j,","); string_field(&j,"version",data.ui_version);
+    portal_json_raw(&j,","); string_field(&j,"target",system_info_target());
+    portal_json_raw(&j,","); string_field(&j,"build_id",system_info_build_id());
+    portal_json_raw(&j,",\"abi\":2,\"boot_session\":\"");
+    char session_hex[12]; snprintf(session_hex,sizeof(session_hex),"%08lx",(unsigned long)system_info_boot_session());
+    portal_json_raw(&j,session_hex); portal_json_raw(&j,"\",");
+    string_field(&j,"sdk",data.sdk); portal_json_raw(&j,","); string_field(&j,"version",data.ui_version);
     portal_json_raw(&j,","); string_field(&j,"build_date",data.build_date); portal_json_raw(&j,","); string_field(&j,"mac",data.mac);
     portal_json_raw(&j,","); string_field(&j,"bluetooth",data.bt); portal_json_raw(&j,",\"uptime\":"); portal_json_number(&j,(int64_t)data.uptime_minutes);
+    portal_json_raw(&j,",\"capabilities\":[");
+    bool cap_first = true;
+#ifdef RT_USING_WIFI
+    portal_json_raw(&j, cap_first ? "\"wifi\"" : ",\"wifi\""); cap_first = false;
+#endif
+#ifdef AUDIO_BT_AUDIO
+    portal_json_raw(&j, cap_first ? "\"bt\"" : ",\"bt\""); cap_first = false;
+#endif
+    portal_json_raw(&j, cap_first ? "\"ai\",\"speech\"" : ",\"ai\",\"speech\""); cap_first = false;
+#ifdef EPD_COMPUTE_ACPU
+    portal_json_raw(&j, ",\"acpu_compute\"");
+#endif
+    portal_json_raw(&j,"]");
     portal_json_raw(&j,",\"display\":{\"width\":684,\"height\":1216,\"grays\":16},\"battery\":{\"percent\":");
     if (battery.percentage_valid) portal_json_number(&j,battery.percentage); else portal_json_raw(&j,"null");
     portal_json_raw(&j,battery.charge_valid&&battery.charging?",\"charging\":true}":",\"charging\":false}");
     portal_json_raw(&j,",\"storage\":"); storage_json(&j);
+    portal_json_raw(&j,",\"volumes\":{\"flash\":"); volume_json(&j,STORAGE_FLASH,false);
+    portal_json_raw(&j,",\"sd\":"); volume_json(&j,STORAGE_SD,files_blocked);
+    portal_json_raw(&j,"}");
     portal_json_raw(&j,",\"addresses\":[");
     for (unsigned i=0;i<data.address_count;++i) { if (i) portal_json_raw(&j,","); portal_json_string(&j,data.addresses[i]); }
     if (data.address_count) portal_json_raw(&j,",");
@@ -351,7 +380,10 @@ static void list(connection_t *c)
     unsigned offset,limit;
     if (!requested_path(c) || !unsigned_query(c,"offset",0,1000000,&offset) || !unsigned_query(c,"limit",40,40,&limit) || !limit) { failure(c,400); return; }
     portal_json_t j; portal_json_init(&j,c->response,sizeof(c->response));
-    portal_json_raw(&j,"{\"storage\":"); storage_json(&j); portal_json_raw(&j,",\"entries\":[");
+    portal_json_raw(&j,"{\"storage\":"); storage_json(&j);
+    portal_json_raw(&j,",\"volumes\":{\"flash\":"); volume_json(&j,STORAGE_FLASH,false);
+    portal_json_raw(&j,",\"sd\":"); volume_json(&j,STORAGE_SD,files_blocked);
+    portal_json_raw(&j,"},\"entries\":[");
     if (!file_begin(c)) { portal_json_raw(&j,"],\"more\":false}"); reply(c,200,c->response,NULL); return; }
     storage_lock(); DIR *directory=card_ready(c)?opendir(c->path):NULL; storage_unlock();
     if (!directory) { file_end(); failure(c,404); return; }
@@ -519,11 +551,97 @@ static void folder(connection_t *c)
     storage_lock(); int result=card_ready(c)&&system_reset_write_allowed()&&!cancelled(c)?mkdir(c->path,0):-1; storage_unlock(); file_end();
     reply(c,result==0?201:409,"{}",NULL);
 }
+static void app_entry_json(portal_json_t *j, const epd_app_entry_t *entry, storage_volume_t volume)
+{
+    portal_json_raw(j, "{"); string_field(j, "id", entry->id);
+    portal_json_raw(j, ","); string_field(j, "name", entry->name);
+    portal_json_raw(j, ",\"version\":"); portal_json_number(j, (int64_t)entry->version);
+    portal_json_raw(j, ",\"data_version\":"); portal_json_number(j, (int64_t)entry->data_version);
+    portal_json_raw(j, ","); string_field(j, "volume", volume == STORAGE_SD ? "sd" : "flash");
+    portal_json_raw(j, ","); string_field(j, "build_id", entry->build_id);
+    portal_json_raw(j, entry->background ? ",\"background\":true" : ",\"background\":false");
+    portal_json_raw(j, entry->has_settings ? ",\"settings\":true" : ",\"settings\":false");
+    portal_json_raw(j, entry->lockscreen ? ",\"lockscreen\":true}" : ",\"lockscreen\":false}");
+}
+static void apps_list(connection_t *c)
+{
+    char filter_id[GUI_APP_ID_MAX_LEN] = "";
+    int has_id = portal_query_value(c->request.target, "id", filter_id, sizeof(filter_id));
+    if (has_id < 0) { failure(c, 400); return; }
+    portal_json_t j; portal_json_init(&j, c->response, sizeof(c->response));
+    if (has_id)
+    {
+        for (const char *p = filter_id; *p; ++p)
+            if (!((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '_')) { failure(c, 400); return; }
+        storage_volume_t vol = STORAGE_FLASH;
+        storage_lock();
+        bool found = filter_id[0] && storage_app_locate(filter_id, &vol);
+        storage_unlock();
+        epd_app_entry_t entry;
+        char dir_path[128];
+        if (found)
+        {
+            snprintf(dir_path, sizeof(dir_path), "%s/%s", storage_app_directory(vol), filter_id);
+            found = app_package_metadata(dir_path, filter_id, &entry);
+        }
+        if (!found)
+        {
+            portal_json_raw(&j, "{\"installed\":false,"); string_field(&j, "id", filter_id); portal_json_raw(&j, "}");
+        }
+        else
+        {
+            portal_json_raw(&j, "{\"installed\":true,");
+            string_field(&j, "id", entry.id);
+            portal_json_raw(&j, ","); string_field(&j, "name", entry.name);
+            portal_json_raw(&j, ",\"version\":"); portal_json_number(&j, (int64_t)entry.version);
+            portal_json_raw(&j, ",\"data_version\":"); portal_json_number(&j, (int64_t)entry.data_version);
+            portal_json_raw(&j, ","); string_field(&j, "volume", vol == STORAGE_SD ? "sd" : "flash");
+            portal_json_raw(&j, ","); string_field(&j, "build_id", entry.build_id);
+            portal_json_raw(&j, "}");
+        }
+        reply(c, j.failed ? 500 : 200, j.failed ? "{}" : c->response, NULL);
+        return;
+    }
+    portal_json_raw(&j, "{\"apps\":[");
+    unsigned emitted = 0;
+    for (storage_volume_t v = STORAGE_FLASH; v < STORAGE_COUNT; ++v)
+    {
+        if (!storage_available(v) || (v == STORAGE_SD && (files_blocked || !storage_apps_enabled(v)))) continue;
+        char names[32][GUI_APP_ID_MAX_LEN];
+        unsigned count = 0;
+        const char *base = storage_app_directory(v);
+        storage_lock();
+        DIR *dir = opendir(base);
+        if (dir)
+        {
+            struct dirent *de;
+            while (count < 32 && (de = readdir(dir)) != NULL)
+            {
+                if (de->d_name[0] == '.' || strlen(de->d_name) >= GUI_APP_ID_MAX_LEN) continue;
+                strcpy(names[count++], de->d_name);
+            }
+            closedir(dir);
+        }
+        storage_unlock();
+        for (unsigned i = 0; i < count && !j.failed; ++i)
+        {
+            char root[128];
+            snprintf(root, sizeof(root), "%s/%s", base, names[i]);
+            epd_app_entry_t entry;
+            if (!app_package_metadata(root, names[i], &entry)) continue;
+            if (emitted++) portal_json_raw(&j, ",");
+            app_entry_json(&j, &entry, v);
+        }
+    }
+    portal_json_raw(&j, "]}");
+    reply(c, j.failed ? 500 : 200, j.failed ? "{}" : c->response, NULL);
+}
 static void package_status(connection_t *c)
 {
     char id[PORTAL_PACKAGE_ID_SIZE];
     if (!portal_query(c->request.target,"upload",id,sizeof(id))) { failure(c,400); return; }
-    if (!portal_package_result(id,c->response,sizeof(c->response))) { failure(c,404); return; }
+    if (!portal_package_result(id,c->response,sizeof(c->response)))
+    { reply(c,404,"{\"error\":\"result_expired\",\"message\":\"安装记录已过期或不存在，请通过 /api/apps 查询当前已安装版本。\"}",NULL); return; }
     reply(c,200,c->response,NULL);
 }
 static void package_upload(connection_t *c)
@@ -773,6 +891,83 @@ static void service_config_poll(connection_t *c, bool speech)
     int status = portal_service_config_poll(speech,ticket,c->response,sizeof(c->response));
     reply(c,status,c->response,NULL);
 }
+extern void home_layout_invalidate(void);
+
+#define PORTAL_HOME_LAYOUT_PATH STORAGE_FLASH_ROOT "/system/home_layout.bin"
+#define PORTAL_HOME_LAYOUT_MAGIC 0x324C4D48u /* "HML2" */
+#define PORTAL_HOME_LAYOUT_VERSION 2u
+
+typedef struct { uint32_t magic, version, size, crc; } layout_record_hdr_t;
+
+static void layout_backup(connection_t *c)
+{
+    if (cancelled(c) || storage_changing() || !storage_available(STORAGE_FLASH))
+    { failure(c, 503); return; }
+    struct stat st = {0};
+    storage_lock();
+    bool ok = storage_file_recover(PORTAL_HOME_LAYOUT_PATH) &&
+              stat(PORTAL_HOME_LAYOUT_PATH, &st) == 0 && S_ISREG(st.st_mode) &&
+              st.st_size > 0 && (size_t)st.st_size <= IO_SIZE;
+    int fd = ok ? open(PORTAL_HOME_LAYOUT_PATH, O_RDONLY, 0) : -1;
+    int got = fd >= 0 ? read(fd, c->io, (size_t)st.st_size) : -1;
+    if (fd >= 0) close(fd);
+    storage_unlock();
+    if (!ok || got != (int)st.st_size)
+    {
+        reply(c, 404, "{\"error\":\"not_found\",\"message\":\"设备上尚无已保存的桌面布局文件。\"}", NULL);
+        return;
+    }
+    if (headers(c, 200, "application/octet-stream", (uint64_t)got,
+                "Content-Disposition: attachment; filename=\"home_layout.bin\"\r\n"))
+        send_all(c, c->io, (size_t)got);
+}
+
+static void layout_restore(connection_t *c)
+{
+    const size_t expected = sizeof(layout_record_hdr_t) + sizeof(ui_home_layout_t);
+    if (!c->request.has_length || c->request.length < sizeof(layout_record_hdr_t) ||
+        c->request.length > IO_SIZE || c->request.length > 16384u)
+    {
+        reply(c, 400, "{\"error\":\"invalid_request\",\"message\":\"布局备份文件大小无效。\"}", NULL);
+        return;
+    }
+    if (cancelled(c) || !system_reset_write_allowed() || storage_changing() || !storage_available(STORAGE_FLASH))
+    { failure(c, 503); return; }
+    if (c->request.expect_continue && !send_all(c, "HTTP/1.1 100 Continue\r\n\r\n", 25)) return;
+    size_t total = (size_t)c->request.length;
+    size_t n = 0;
+    if (c->initial)
+    {
+        n = c->initial > total ? total : c->initial;
+        c->consumed = n;
+    }
+    while (n < total && !cancelled(c))
+    {
+        int got = receive(c, c->io + n, total - n);
+        if (got <= 0) { failure(c, 400); return; }
+        n += (size_t)got;
+    }
+    if (cancelled(c)) { failure(c, 403); return; }
+    layout_record_hdr_t hdr;
+    memcpy(&hdr, c->io, sizeof(hdr));
+    if (total != expected || hdr.magic != PORTAL_HOME_LAYOUT_MAGIC ||
+        hdr.version != PORTAL_HOME_LAYOUT_VERSION || hdr.size != sizeof(ui_home_layout_t) ||
+        hdr.crc != storage_crc32(c->io + sizeof(hdr), hdr.size) ||
+        !ui_home_layout_valid((const ui_home_layout_t *)(c->io + sizeof(hdr))))
+    {
+        reply(c, 400, "{\"error\":\"invalid_layout\",\"message\":\"文件不是有效的 home_layout.bin 桌面布局备份，校验未通过。\"}", NULL);
+        return;
+    }
+    if (!storage_file_replace(PORTAL_HOME_LAYOUT_PATH, c->io, total))
+    {
+        reply(c, 500, "{\"error\":\"storage_error\",\"message\":\"写入桌面布局失败，请检查内部存储。\"}", NULL);
+        return;
+    }
+    home_layout_invalidate();
+    snprintf(c->response, sizeof(c->response), "{\"restored\":true,\"bytes\":%lu}", (unsigned long)total);
+    reply(c, 200, c->response, NULL);
+}
+
 static void handle(connection_t *c)
 {
     if (!read_header(c)) return;
@@ -826,10 +1021,13 @@ static void handle(connection_t *c)
     if (put && ROUTE("/api/font")) { font_upload(c); return; }
     if (post && ROUTE("/api/fonts/select")) { font_action(c,false); return; }
     if (post && ROUTE("/api/fonts/delete")) { font_action(c,true); return; }
+    if (get && ROUTE("/api/layout/backup")) { layout_backup(c); return; }
+    if (post && ROUTE("/api/layout/restore")) { layout_restore(c); return; }
     /* Do not queue filesystem work ahead of job polling on the single worker. */
-    if (app_installer_busy() && (ROUTE("/api/info") || ROUTE("/api/files") || ROUTE("/api/file") || ROUTE("/api/folders")))
+    if (app_installer_busy() && (ROUTE("/api/info") || ROUTE("/api/apps") || ROUTE("/api/files") || ROUTE("/api/file") || ROUTE("/api/folders")))
     { failure(c,409); return; }
     if (get && ROUTE("/api/info")) { info(c); return; }
+    if (get && ROUTE("/api/apps")) { apps_list(c); return; }
     if (get && ROUTE("/api/files")) { list(c); return; }
     if (get && ROUTE("/api/file")) { download(c); return; }
     if (put && ROUTE("/api/file")) { upload(c); return; }

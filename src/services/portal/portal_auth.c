@@ -123,9 +123,13 @@ static bool password_valid(const char *s)
     }
     return true;
 }
-/* All hardware RNG calls are serialized by lock, independently of hashing. */
+/* All hardware RNG calls are serialized by the shared TRNG driver lock. */
 static bool hardware_random(void *out, size_t length)
 {
+#if defined(HAL_RNG_MODULE_ENABLED) && defined(TRNG) && defined(PKG_USING_MBEDTLS)
+    extern int sifli_hw_trng_bytes(unsigned char *output, size_t len);
+    return sifli_hw_trng_bytes((unsigned char *)out, length) == 0;
+#else
     RNG_HandleTypeDef rng = {0}; rng.Instance = TRNG;
     if (HAL_RNG_Init(&rng) != HAL_OK) return false;
     unsigned char *p = out; bool ok = true;
@@ -138,6 +142,7 @@ static bool hardware_random(void *out, size_t length)
         erase(&seed, sizeof(seed)); erase(&value, sizeof(value));
     }
     HAL_RNG_DeInit(&rng); return ok;
+#endif
 }
 bool portal_auth_random_bytes(void *out, size_t length)
 {

@@ -29,9 +29,10 @@ typedef struct
 {
     package_state_t state;
     bool blocked, cleanup, cleaning, closing;
+    bool code_committed, data_pending_recovery;
     int fd;
     char id[PORTAL_PACKAGE_ID_SIZE], path[PORTAL_PACKAGE_PATH_MAX];
-    char message[256], phase[32];
+    char message[144], phase[32], reason_code[28], missing_symbol[48];
     storage_volume_t volume;
     uint32_t session, ticket;
     uint64_t length, uploaded, completed, total;
@@ -78,10 +79,15 @@ static bool available(void)
         !(package.volume == STORAGE_SD && usb_card_reader_active()) &&
         storage_session_valid(package.volume, package.session);
 }
-static void fail(const char *message)
+static void fail_reason(const char *reason, const char *message)
 {
     package.state = FAILED;
+    snprintf(package.reason_code, sizeof(package.reason_code), "%s", reason ? reason : "failed");
     snprintf(package.message, sizeof(package.message), "%s", message);
+}
+static void fail(const char *message)
+{
+    fail_reason("failed", message);
 }
 static void cleanup_failed(cleanup_error_t error, int code)
 {
@@ -158,6 +164,8 @@ int portal_package_begin(const char *id, storage_volume_t volume, uint64_t lengt
     }
     package.cleanup_attempts = 0; package.cleanup_at = 0;
     package.cleanup_error = CLEANUP_OK; package.cleanup_errno = 0;
+    package.code_committed = false; package.data_pending_recovery = false;
+    package.reason_code[0] = 0; package.missing_symbol[0] = 0;
     strcpy(package.id, id); package.length = length; package.uploaded = 0;
     package.completed = package.total = 0; package.ticket = 0;
     package.state = UPLOADING; package.message[0] = 0; strcpy(package.phase, "uploading");
@@ -257,25 +265,38 @@ bool portal_package_start(const char *path, storage_volume_t volume, uint32_t *t
     if (owned) package.state = INSTALLING;
     UNLOCK();
     if (!owned) return false;
-    const char *error = NULL;
+    const char *error = NULL, *reason = "failed";
     epd_app_entry_t entry;
     storage_volume_t existing;
-    if (!ready) error = "安装未开始：目标存储不可用或正在交给读卡器。";
-    else if (app_installer_busy()) error = "安装未开始：设备正在安装或卸载其他应用。";
-    else if (!app_installer_volume_ready(volume)) error = "安装未开始：目标存储尚未就绪。";
+    if (!ready) { reason = "storage_unavailable"; error = "安装未开始：目标存储不可用或正在交给读卡器。"; }
+    else if (app_installer_busy()) { reason = "busy"; error = "安装未开始：设备正在安装或卸载其他应用。"; }
+    else if (!app_installer_volume_ready(volume)) { reason = "storage_unavailable"; error = "安装未开始：目标存储尚未就绪。"; }
     else
     {
-        storage_lock();
         app_package_status_t status = app_sap_metadata(path, &entry);
-        if (status != APP_PACKAGE_OK) error = app_package_error(status);
-        else if (storage_app_locate(entry.id, &existing) && existing != volume)
-            error = "此应用已安装在另一存储位置。请在原位置更新，或先卸载再安装。";
-        storage_unlock();
+        if (status != APP_PACKAGE_OK)
+        {
+            reason = status == APP_PACKAGE_WRONG_TARGET ? "wrong_target" :
+                     status == APP_PACKAGE_INCOMPATIBLE ? "incompatible_abi" :
+                     status == APP_PACKAGE_INTEGRITY_ERROR ? "verify_failed" : "bad_package";
+            error = app_package_error(status);
+        }
+        else
+        {
+            storage_lock();
+            bool located = storage_app_locate(entry.id, &existing);
+            storage_unlock();
+            if (located && existing != volume)
+            {
+                reason = "volume_conflict";
+                error = "此应用已安装在另一存储位置。请在原位置更新，或先卸载再安装。";
+            }
+        }
     }
     bool started = !error && app_installer_start_package(path, volume, ticket);
     LOCK();
     if (started) package.ticket = *ticket;
-    else fail(error ? error : "安装未开始：存储状态发生变化，或设备没有足够资源启动安装。");
+    else fail_reason(reason, error ? error : "安装未开始：存储状态发生变化，或设备没有足够资源启动安装。");
     UNLOCK(); return started;
 }
 void portal_package_process(void)
@@ -293,6 +314,11 @@ void portal_package_process(void)
             if (result.state != APP_JOB_RUNNING)
             {
                 package.state = result.state == APP_JOB_DONE ? DONE : FAILED;
+                package.code_committed = result.code_committed;
+                package.data_pending_recovery = result.data_pending_recovery;
+                snprintf(package.reason_code, sizeof(package.reason_code), "%s",
+                         app_installer_reason_code(result.message));
+                app_installer_missing_symbol(package.missing_symbol, sizeof(package.missing_symbol));
                 snprintf(package.message, sizeof(package.message), "%s", app_installer_message(result.message));
             }
         }
@@ -340,6 +366,10 @@ bool portal_package_result(const char *id, char *buffer, size_t capacity)
     portal_json_raw(&j, ",\"state\":");
     portal_json_string(&j, job->state == DONE ? "done" : job->state == FAILED ? "failed" : "pending");
     portal_json_raw(&j, ",\"phase\":"); portal_json_string(&j, job->phase);
+    portal_json_raw(&j, ",\"reason_code\":"); portal_json_string(&j, job->reason_code);
+    portal_json_raw(&j, ",\"missing_symbol\":"); portal_json_string(&j, job->missing_symbol);
+    portal_json_raw(&j, job->code_committed ? ",\"code_committed\":true" : ",\"code_committed\":false");
+    portal_json_raw(&j, job->data_pending_recovery ? ",\"data_pending_recovery\":true" : ",\"data_pending_recovery\":false");
     portal_json_raw(&j, ",\"message\":"); portal_json_string(&j, job->message);
     portal_json_raw(&j, ",\"completed_bytes\":"); portal_json_number(&j, (int64_t)job->completed);
     portal_json_raw(&j, ",\"total_bytes\":"); portal_json_number(&j, (int64_t)job->total);
