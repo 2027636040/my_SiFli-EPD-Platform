@@ -6,6 +6,7 @@
 #include "platform/app_content.h"
 #include "../common/reader/reader_view_touch_ui.h"
 #include "src/draw/lv_image_decoder_private.h"
+#include <dfs_posix.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -35,6 +36,7 @@ typedef struct {
 
 typedef struct {
     lv_obj_t *screen, *image, *status;
+    lv_obj_t *bar, *btn_back, *btn_wall, *btn_cover, *btn_rotate, *btn_refresh, *btn_del;
     char path[STORAGE_PATH_MAX], root[STORAGE_PATH_MAX];
     char previous_path[STORAGE_PATH_MAX], next_path[STORAGE_PATH_MAX];
     uint32_t request, work_serial, card_session, locale_revision;
@@ -42,7 +44,10 @@ typedef struct {
     int direction;
     reader_view_touch_t touch;
     gallery_result_t *displayed;
-    bool recursive, unavailable, locating, complete;
+    uint16_t rot_deg;
+    lv_image_dsc_t rot_dsc;
+    uint8_t *rot_pixels;
+    bool recursive, unavailable, locating, complete, bar_open, del_armed;
     gallery_status_t status_code;
 } viewer_t;
 
@@ -199,7 +204,10 @@ static void browser_text(browser_t *page)
     lv_obj_t *tabs[] = {page->photos, page->albums};
     for (unsigned i = 0; i < 2; ++i) {
         bool selected = (i == 0) == page->photos_mode;
-        lv_obj_set_style_bg_color(tabs[i], selected ? lv_color_black() : lv_color_white(), 0);
+        lv_obj_set_style_radius(tabs[i], LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(tabs[i], selected ? lv_color_black() : lv_color_hex(0xEEEEEE), 0);
+        lv_obj_set_style_border_color(tabs[i], selected ? lv_color_black() : lv_color_hex(0x666666), 0);
+        lv_obj_set_style_border_width(tabs[i], 1, 0);
         lv_obj_set_style_text_color(tabs[i], selected ? lv_color_white() : lv_color_black(), 0);
         lv_obj_set_style_text_color(lv_obj_get_child(tabs[i], 0), selected ? lv_color_white() : lv_color_black(), 0);
     }
@@ -476,17 +484,26 @@ static void browser_message(gui_app_msg_type_t message, void *parameter)
         page->empty = epd_app_centered_label(page->screen, "", 32, 520, 620, epd_app_font());
         for (unsigned i = 0; i < GALLERY_ROWS; ++i) {
             page->rows[i] = epd_app_button(page->screen, 0, 0, 1, 1, NULL, tile_clicked, page);
-            lv_obj_set_style_border_width(page->rows[i], 2, 0);
-            lv_obj_set_style_border_color(page->rows[i], lv_color_hex(0x555555), 0);
-            lv_obj_set_style_radius(page->rows[i], epd_ui_px(12), 0);
+            lv_obj_set_style_border_width(page->rows[i], 1, 0);
+            lv_obj_set_style_border_color(page->rows[i], lv_color_hex(0x666666), 0);
+            lv_obj_set_style_radius(page->rows[i], epd_ui_px(16), 0);
+            lv_obj_set_style_clip_corner(page->rows[i], true, 0);
             page->images[i] = lv_image_create(page->rows[i]);
             lv_image_set_inner_align(page->images[i], LV_IMAGE_ALIGN_CONTAIN);
             lv_obj_remove_flag(page->images[i], LV_OBJ_FLAG_CLICKABLE);
             page->labels[i] = epd_app_centered_label(page->rows[i], "", 0, 0, 1, epd_app_font());
             visible(page->rows[i], false);
         }
-        page->previous = epd_app_button(page->screen, 0, 0, 1, 1, "‹", page_clicked, page);
-        page->next = epd_app_button(page->screen, 0, 0, 1, 1, "›", page_clicked, page);
+        page->previous = epd_app_button(page->screen, 0, 0, 1, 1, "<", page_clicked, page);
+        page->next = epd_app_button(page->screen, 0, 0, 1, 1, ">", page_clicked, page);
+        lv_obj_set_style_radius(page->previous, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_radius(page->next, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(page->previous, lv_color_hex(0xEEEEEE), 0);
+        lv_obj_set_style_bg_color(page->next, lv_color_hex(0xEEEEEE), 0);
+        lv_obj_set_style_border_color(page->previous, lv_color_hex(0x666666), 0);
+        lv_obj_set_style_border_color(page->next, lv_color_hex(0x666666), 0);
+        lv_obj_set_style_border_width(page->previous, 1, 0);
+        lv_obj_set_style_border_width(page->next, 1, 0);
         page->counter = epd_app_centered_label(page->screen, "", 0, 0, 1, epd_app_font());
         lv_obj_add_event_cb(page->screen, browser_gesture, LV_EVENT_GESTURE, page);
         lv_obj_remove_flag(page->screen, LV_OBJ_FLAG_GESTURE_BUBBLE);
@@ -562,17 +579,193 @@ static void viewer_move(viewer_t *page, bool next)
     viewer_request(page);
 }
 
+static bool viewer_en(void) { return !strcmp(epd_locale_get(), "en_us"); }
+
+static void viewer_bar_set(viewer_t *page, bool show)
+{
+    if (!page) return;
+    page->bar_open = show;
+    page->del_armed = false;
+    if (page->btn_del) {
+        lv_obj_set_style_bg_color(page->btn_del, lv_color_hex(0xEEEEEE), 0);
+        lv_obj_t *lbl = lv_obj_get_child(page->btn_del, 0);
+        if (lbl) {
+            lv_obj_set_style_text_color(lbl, lv_color_black(), 0);
+            epd_app_text(lbl, viewer_en() ? "Delete" : "删除");
+        }
+    }
+    if (page->bar) visible(page->bar, show);
+    if (page->btn_back) visible(page->btn_back, show);
+}
+
+static void viewer_back_cb(lv_event_t *event)
+{
+    (void)event;
+    gui_app_goback();
+}
+
+static void viewer_wall_cb(lv_event_t *event)
+{
+    viewer_t *page = lv_event_get_user_data(event);
+    if (!page || !page->path[0]) return;
+    bool ok = epd_app_set_lock_wallpaper(page->path);
+    viewer_bar_set(page, false);
+    epd_app_toast(ok ? (viewer_en() ? "Setting lock wallpaper..." : "正在设为锁屏壁纸...")
+                     : (viewer_en() ? "Wallpaper failed" : "锁屏壁纸设置失败"), 2200);
+}
+
+static void viewer_cover_cb(lv_event_t *event)
+{
+    viewer_t *page = lv_event_get_user_data(event);
+    if (!page || !page->path[0]) return;
+    bool ok = epd_app_publish_cover_file("gallery", page->path);
+    viewer_bar_set(page, false);
+    epd_app_toast(ok ? (viewer_en() ? "Set as sleep cover" : "已设为休眠封面")
+                     : (viewer_en() ? "Cover failed" : "休眠封面设置失败"), 2000);
+}
+
+static void viewer_drop_rot(viewer_t *page)
+{
+    if (!page || !page->rot_pixels) return;
+    if (page->image && lv_image_get_src(page->image) == &page->rot_dsc)
+        lv_image_set_src(page->image, NULL);
+    lv_draw_wait_for_finish();
+    lv_image_cache_drop(&page->rot_dsc);
+    lv_image_header_cache_drop(&page->rot_dsc);
+    epd_app_free(page->rot_pixels);
+    page->rot_pixels = NULL;
+    memset(&page->rot_dsc, 0, sizeof(page->rot_dsc));
+}
+
+static void viewer_apply_rotation(viewer_t *page)
+{
+    if (!page || !page->displayed || !page->image) return;
+    const lv_image_dsc_t *src = &page->displayed->image;
+    viewer_drop_rot(page);
+    if (page->rot_deg == 0 || src->header.cf != LV_COLOR_FORMAT_L8 || !src->data ||
+        !src->header.w || !src->header.h)
+    {
+        page->rot_deg = 0;
+        lv_image_set_src(page->image, src);
+        return;
+    }
+    uint32_t sw = src->header.w, sh = src->header.h, stride = src->header.stride;
+    uint32_t dw = (page->rot_deg == 90 || page->rot_deg == 270) ? sh : sw;
+    uint32_t dh = (page->rot_deg == 90 || page->rot_deg == 270) ? sw : sh;
+    uint8_t *dst = epd_app_alloc((size_t)dw * dh, EPD_APP_PSRAM);
+    if (!dst)
+    {
+        page->rot_deg = 0;
+        lv_image_set_src(page->image, src);
+        return;
+    }
+    const uint8_t *sp = src->data;
+    if (page->rot_deg == 90)
+    {
+        for (uint32_t y = 0; y < sh; ++y)
+            for (uint32_t x = 0; x < sw; ++x)
+                dst[x * dw + (sh - 1u - y)] = sp[y * stride + x];
+    }
+    else if (page->rot_deg == 180)
+    {
+        for (uint32_t y = 0; y < sh; ++y)
+            for (uint32_t x = 0; x < sw; ++x)
+                dst[(sh - 1u - y) * dw + (sw - 1u - x)] = sp[y * stride + x];
+    }
+    else
+    {
+        for (uint32_t y = 0; y < sh; ++y)
+            for (uint32_t x = 0; x < sw; ++x)
+                dst[(sw - 1u - x) * dw + y] = sp[y * stride + x];
+    }
+    page->rot_pixels = dst;
+    memset(&page->rot_dsc, 0, sizeof(page->rot_dsc));
+    page->rot_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+    page->rot_dsc.header.cf = LV_COLOR_FORMAT_L8;
+    page->rot_dsc.header.w = (uint32_t)dw;
+    page->rot_dsc.header.h = (uint32_t)dh;
+    page->rot_dsc.header.stride = (uint32_t)dw;
+    page->rot_dsc.data_size = (uint32_t)(dw * dh);
+    page->rot_dsc.data = dst;
+    lv_image_set_src(page->image, &page->rot_dsc);
+}
+
+static void viewer_rotate_cb(lv_event_t *event)
+{
+    viewer_t *page = lv_event_get_user_data(event);
+    if (!page || !page->displayed) return;
+    page->rot_deg = (uint16_t)((page->rot_deg + 90u) % 360u);
+    viewer_apply_rotation(page);
+    epd_app_request_full_refresh();
+}
+
+static void viewer_refresh_cb(lv_event_t *event)
+{
+    viewer_t *page = lv_event_get_user_data(event);
+    viewer_bar_set(page, false);
+    epd_app_request_full_refresh();
+}
+
+static void viewer_del_cb(lv_event_t *event)
+{
+    viewer_t *page = lv_event_get_user_data(event);
+    if (!page || !page->path[0]) return;
+    if (!page->del_armed) {
+        page->del_armed = true;
+        lv_obj_set_style_bg_color(page->btn_del, lv_color_black(), 0);
+        lv_obj_t *lbl = lv_obj_get_child(page->btn_del, 0);
+        if (lbl) {
+            lv_obj_set_style_text_color(lbl, lv_color_white(), 0);
+            epd_app_text(lbl, viewer_en() ? "Confirm?" : "确认删除");
+        }
+        return;
+    }
+    char target[STORAGE_PATH_MAX];
+    snprintf(target, sizeof(target), "%s", page->path);
+    storage_lock();
+    int rc = unlink(target);
+    storage_unlock();
+    viewer_bar_set(page, false);
+    if (rc == 0) {
+        epd_app_toast(viewer_en() ? "Image deleted" : "图片已删除", 1800);
+        if (page->next_path[0]) viewer_move(page, true);
+        else if (page->previous_path[0]) viewer_move(page, false);
+        else gui_app_goback();
+    } else {
+        epd_app_toast(viewer_en() ? "Delete failed" : "删除失败", 1800);
+    }
+}
+
+static lv_obj_t *viewer_bar_btn(lv_obj_t *parent, int x, int y, int w, int h, const char *txt,
+                                lv_event_cb_t cb, viewer_t *page, bool primary)
+{
+    lv_obj_t *b = epd_app_button(parent, x, y, w, h, txt, cb, page);
+    lv_obj_set_style_radius(b, epd_ui_px(16), 0);
+    lv_obj_set_style_bg_color(b, primary ? lv_color_black() : lv_color_hex(0xEEEEEE), 0);
+    lv_obj_set_style_border_color(b, primary ? lv_color_black() : lv_color_hex(0x666666), 0);
+    lv_obj_set_style_border_width(b, 1, 0);
+    lv_obj_t *lbl = lv_obj_get_child(b, 0);
+    if (lbl) {
+        lv_obj_set_style_text_font(lbl, epd_app_font_role(EPD_FONT_CAPTION), 0);
+        lv_obj_set_style_text_color(lbl, primary ? lv_color_white() : lv_color_black(), 0);
+        lv_obj_center(lbl);
+    }
+    return b;
+}
+
 static void viewer_touch(lv_event_t *event)
 {
     if (!reader_view_touch_input(event)) return;
     viewer_t *page = lv_event_get_user_data(event);
     bool active = page->touch.active;
     reader_touch_action_t action = reader_view_touch_event(&page->touch, event);
-    if (action == READER_TOUCH_NEXT || action == READER_TOUCH_PREVIOUS)
+    if (action == READER_TOUCH_NEXT || action == READER_TOUCH_PREVIOUS) {
+        if (page->bar_open) viewer_bar_set(page, false);
         viewer_move(page, action == READER_TOUCH_NEXT);
-    else if (lv_event_get_code(event) == LV_EVENT_RELEASED && active && !page->touch.active &&
-             !page->touch.moved && !page->touch.held)
-        gui_app_goback();
+    } else if (lv_event_get_code(event) == LV_EVENT_RELEASED && active && !page->touch.active &&
+               !page->touch.moved && !page->touch.held) {
+        viewer_bar_set(page, !page->bar_open);
+    }
 }
 static void viewer_key(epd_app_key_t key, epd_app_key_event_t event, void *data)
 {
@@ -590,6 +783,8 @@ static void viewer_update(viewer_t *page)
         if (!page->unavailable) {
             gallery_cancel_request(page->request);
             page->request = 0;
+            viewer_drop_rot(page);
+            page->rot_deg = 0;
             drop_image(page->image, &page->displayed);
             page->unavailable = true;
             viewer_status(page, GALLERY_STATUS_UNAVAILABLE);
@@ -636,8 +831,10 @@ static void viewer_update(viewer_t *page)
             memcpy(page->previous_path, result->previous, sizeof(page->previous_path));
             memcpy(page->next_path, result->next, sizeof(page->next_path));
         }
-        if (result->error_code) viewer_status(page, result->error_code);
+        if (result->error_code && !page->displayed) viewer_status(page, result->error_code);
         else if (!result->located && result->complete) {
+            viewer_drop_rot(page);
+            page->rot_deg = 0;
             drop_image(page->image, &page->displayed);
             viewer_status(page, GALLERY_STATUS_UNAVAILABLE);
         }
@@ -647,12 +844,16 @@ static void viewer_update(viewer_t *page)
     page->catalog_revision = UINT32_MAX;
     page->catalog_generation = gallery_catalog_generation();
     if (!result || result->error_code) {
+        viewer_drop_rot(page);
+        page->rot_deg = 0;
         drop_image(page->image, &page->displayed);
         if (result && result->path[0]) snprintf(page->path, sizeof(page->path), "%s", result->path);
         viewer_status(page, result ? result->error_code : GALLERY_STATUS_MEMORY);
         gallery_result_free(result);
         return;
     }
+    viewer_drop_rot(page);
+    page->rot_deg = 0;
     drop_image(page->image, &page->displayed);
     page->displayed = result;
     if (result->path[0])
@@ -699,6 +900,33 @@ static void viewer_message(gui_app_msg_type_t message, void *parameter)
         lv_obj_center(page->status);
         lv_obj_add_event_cb(page->screen, viewer_touch, LV_EVENT_ALL, page);
         epd_app_input_listen(page->screen, viewer_key, page);
+
+        /* Bloom Option A full-screen viewer overlay bar (toggled by tap) */
+        page->btn_back = epd_app_back_button_cb(page->screen, viewer_back_cb, page);
+        lv_obj_set_style_bg_color(page->btn_back, lv_color_white(), 0);
+        lv_obj_set_style_bg_opa(page->btn_back, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(page->btn_back, lv_color_black(), 0);
+        lv_obj_set_style_border_width(page->btn_back, 2, 0);
+        lv_obj_set_style_radius(page->btn_back, LV_RADIUS_CIRCLE, 0);
+        visible(page->btn_back, false);
+
+        int sw = lv_obj_get_width(page->screen), sh = lv_obj_get_height(page->screen);
+        int pad = epd_ui_px(14), bh = epd_ui_touch(64), gap = epd_ui_px(8);
+        int bar_w = sw - epd_ui_px(28), bar_h = bh + pad * 2;
+        page->bar = epd_app_panel(page->screen, epd_ui_px(14), sh - bar_h - epd_ui_px(24), bar_w, bar_h);
+        lv_obj_set_style_bg_color(page->bar, lv_color_white(), 0);
+        lv_obj_set_style_bg_opa(page->bar, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(page->bar, lv_color_black(), 0);
+        lv_obj_set_style_border_width(page->bar, 2, 0);
+        lv_obj_set_style_radius(page->bar, epd_ui_px(28), 0);
+        int bw = (bar_w - pad * 2 - gap * 4) / 5;
+        bool en = viewer_en();
+        page->btn_wall = viewer_bar_btn(page->bar, pad, pad, bw, bh, en ? "Wall" : "设壁纸", viewer_wall_cb, page, true);
+        page->btn_cover = viewer_bar_btn(page->bar, pad + bw + gap, pad, bw, bh, en ? "Cover" : "设封面", viewer_cover_cb, page, false);
+        page->btn_rotate = viewer_bar_btn(page->bar, pad + (bw + gap) * 2, pad, bw, bh, en ? "Rotate" : "旋转", viewer_rotate_cb, page, false);
+        page->btn_refresh = viewer_bar_btn(page->bar, pad + (bw + gap) * 3, pad, bw, bh, en ? "Clean" : "精刷", viewer_refresh_cb, page, false);
+        page->btn_del = viewer_bar_btn(page->bar, pad + (bw + gap) * 4, pad, bw, bh, en ? "Del" : "删除", viewer_del_cb, page, false);
+        visible(page->bar, false);
     } else if (message == GUI_APP_MSG_ONRESUME) {
         viewer_active = page;
         if (!page->displayed && !page->request) viewer_request(page);
@@ -711,6 +939,7 @@ static void viewer_message(gui_app_msg_type_t message, void *parameter)
     } else if (message == GUI_APP_MSG_ONSTOP) {
         if (viewer_active == page) viewer_active = NULL;
         gallery_cancel_request(page->work_serial);
+        viewer_drop_rot(page);
         drop_image(page->image, &page->displayed);
     }
 }

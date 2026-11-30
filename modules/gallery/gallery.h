@@ -122,7 +122,6 @@ size_t gallery_read_some(gallery_decoder_t *decoder, void *data, size_t bytes);
 bool gallery_seek(gallery_decoder_t *decoder, size_t position);
 bool gallery_fingerprint(gallery_decoder_t *decoder);
 void gallery_fit(unsigned sw, unsigned sh, unsigned *width, unsigned *height, bool enlarge);
-extern const uint16_t gallery_gray16_colors[16];
 bool gallery_image_alloc(gallery_result_t *result, unsigned width, unsigned height);
 void gallery_image_clean(const gallery_result_t *result);
 bool gallery_decode(const gallery_job_t *job, gallery_decoder_t *decoder, gallery_result_t *result);

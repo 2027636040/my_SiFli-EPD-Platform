@@ -177,9 +177,9 @@ static bool cache_load(const gallery_job_t *job, gallery_result_t *result, uint3
         hash = hash_bytes(hash, packed, bytes);
         for (unsigned r = 0; r < rows; ++r, ++y)
         {
-            uint16_t *row = (uint16_t *)(result->image.data + y * result->image.header.stride);
+            uint8_t *row = (uint8_t *)(result->image.data + (size_t)y * result->image.header.stride);
             for (unsigned x = 0; x < header.width; ++x)
-                row[x] = gallery_gray16_colors[(packed[r * row_bytes + x / 2] >> (x % 2 ? 0 : 4)) & 15];
+                row[x] = (uint8_t)(((packed[r * row_bytes + x / 2] >> (x % 2 ? 0 : 4)) & 15u) * 17u);
         }
     }
     epd_app_free(packed);
@@ -289,9 +289,9 @@ bool gallery_cache_step(void)
         size_t bytes = rows * row_bytes;
         memset(write->packed, 0, bytes);
         for (unsigned r = 0; r < rows; ++r, ++write->y) {
-            const uint16_t *row = (const uint16_t *)(result->image.data + write->y * result->image.header.stride);
+            const uint8_t *row = (const uint8_t *)(result->image.data + (size_t)write->y * result->image.header.stride);
             for (unsigned x = 0; x < width; ++x)
-                write->packed[r * row_bytes + x / 2] |= ((row[x] >> 11) / 2) << (x % 2 ? 0 : 4);
+                write->packed[r * row_bytes + x / 2] |= (uint8_t)((row[x] >> 4) << (x % 2 ? 0 : 4));
         }
         write->hash = hash_bytes(write->hash, write->packed, bytes);
         if (!gallery_file_io(write->fd, write->packed, bytes, true, 0, session)) goto done;
