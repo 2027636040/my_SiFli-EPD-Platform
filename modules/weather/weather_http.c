@@ -106,7 +106,14 @@ char *weather_http_get(const weather_config_t *config, const char *path, int *st
         failure->error = weather_classify_status(response.status);
     if (!complete)
     {
-        if (response.verify_flags) failure->error = WEATHER_ERROR_REJECTED;
+        /* Treat time-only certificate mismatch (e.g., pre-NTP fallback RTC clock) as transient
+         * so automatic retry succeeds once NTP syncs instead of permanently blocking weather. */
+        if (response.verify_flags)
+        {
+            const uint32_t clock_mask = 0x00000001u /* EXPIRED */ | 0x00000200u /* FUTURE */;
+            if ((response.verify_flags & ~clock_mask) != 0u)
+                failure->error = WEATHER_ERROR_REJECTED;
+        }
         report_failure(name, response.stage ? response.stage : "request", response.status,
                        response.detail, response.verify_flags, NULL, detail, detail_capacity);
     }

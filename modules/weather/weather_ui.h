@@ -48,6 +48,7 @@ typedef struct
         lv_obj_t *metrics[UI_WEATHER_METRIC_COUNT];
         lv_obj_t *symbols[UI_WEATHER_METRIC_COUNT + 1];
         lv_obj_t *date[3], *forecast_icon[3], *text[3], *temperatures[3], *wind[3];
+        lv_obj_t *temp_track[3], *temp_bar[3];
         lv_obj_t *content, *cards[UI_WEATHER_METRIC_COUNT], *captions[UI_WEATHER_METRIC_COUNT];
         lv_obj_t *forecast_title, *lines[3], *refresh;
         uint32_t revision, locale_revision;

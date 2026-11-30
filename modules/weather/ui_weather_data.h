@@ -10,6 +10,8 @@
 typedef struct
 {
     int code;
+    int low, high;
+    bool temp_valid;
     char date[16], text[32], temperature_range[32], wind[64];
 } ui_weather_forecast_t;
 

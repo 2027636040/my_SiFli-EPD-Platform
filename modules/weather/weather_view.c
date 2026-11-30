@@ -93,10 +93,16 @@ void weather_create(lv_obj_t *screen)
     for (unsigned i = 0; i < UI_WEATHER_METRIC_COUNT; ++i)
     {
         lv_obj_t *card = panel_create(content, 0, 0, 298, 80);
+        lv_obj_set_style_radius(card, epd_ui_px(16), 0);
+        lv_obj_set_style_bg_color(card, lv_color_hex(0xEEEEEE), 0);
+        lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(card, lv_color_hex(0x666666), 0);
+        lv_obj_set_style_border_width(card, 1, 0);
         current->weather_widgets.cards[i] = card;
         current->weather_widgets.symbols[i] = icon_create(card, weather_symbol(i), 16, 24);
         current->weather_widgets.captions[i] =
             weather_bind_text(label_create(card, "", 64, 9, 216, ui_font_caption()), metric_names[i]);
+        lv_obj_set_style_text_color(current->weather_widgets.captions[i], lv_color_hex(0x555555), 0);
         current->weather_widgets.metrics[i] = label_create(card, data->metrics[i], 64, 39, 216, ui_font_body());
     }
 
@@ -112,6 +118,20 @@ void weather_create(lv_obj_t *screen)
         current->weather_widgets.forecast_icon[i] = weather_image_create(forecasts, 80, y + 8, 48);
         current->weather_widgets.text[i] = label_create(forecasts, forecast->text, 138, text_y, 126, ui_font_small());
         current->weather_widgets.temperatures[i] = centered_label(forecasts, forecast->temperature_range, 272, text_y, 158, ui_font_small());
+        lv_obj_t *track = panel_create(forecasts, 272, text_y + 28, 158, 8);
+        lv_obj_remove_flag(track, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_bg_color(track, lv_color_hex(0xCCCCCC), 0);
+        lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(track, 0, 0);
+        lv_obj_set_style_radius(track, LV_RADIUS_CIRCLE, 0);
+        current->weather_widgets.temp_track[i] = track;
+        lv_obj_t *bar = panel_create(track, 0, 0, 40, 8);
+        lv_obj_remove_flag(bar, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_bg_color(bar, lv_color_black(), 0);
+        lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(bar, 0, 0);
+        lv_obj_set_style_radius(bar, LV_RADIUS_CIRCLE, 0);
+        current->weather_widgets.temp_bar[i] = bar;
         lv_obj_t *wind = label_create(forecasts, forecast->wind, 442,
                                       y + (forecast_height - ui_font_caption()->line_height) / 2,
                                       178, ui_font_caption());
@@ -152,13 +172,21 @@ void weather_layout(void)
     int width = area.x2 - area.x1 + 1, gap = epd_ui_px(6), pad = epd_ui_px(8);
     int body = ui_font_body()->line_height, small = ui_font_small()->line_height;
     int caption = ui_font_caption()->line_height, temperature = ui_font_temperature()->line_height;
-    int button = epd_ui_touch(70), height = area.y2 - area.y1 + 1 - button - gap;
+    int height = area.y2 - area.y1 + 1;
     weather_box(current->weather_widgets.content, area.x1, area.y1, width, height);
-    weather_button_layout(current->weather_widgets.refresh, area.x1, area.y2 + 1 - button, width, button);
+    /* Top-right Bloom header Refresh pill recovers +84px vertical breathing space */
+    int ref_w = epd_ui_touch(112), ref_h = epd_ui_touch(46);
+    int ref_x = area.x2 + 1 - ref_w;
+    int ref_y = epd_ui_px(PAGE_TITLE_Y) + (ui_font_title()->line_height - ref_h) / 2;
+    weather_button_layout(current->weather_widgets.refresh, ref_x, ref_y, ref_w, ref_h);
+    lv_obj_set_style_radius(current->weather_widgets.refresh, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(current->weather_widgets.refresh, lv_color_hex(0xEEEEEE), 0);
+    lv_obj_set_style_border_color(current->weather_widgets.refresh, lv_color_hex(0x666666), 0);
+    lv_obj_set_style_border_width(current->weather_widgets.refresh, 1, 0);
     int title_x = area.x1 + epd_ui_touch(56) + epd_ui_px(16);
     weather_box(current->weather_widgets.symbols[UI_WEATHER_METRIC_COUNT], title_x, epd_ui_px(PAGE_TITLE_Y + 3), 32, 32);
     weather_label_layout(current->weather_widgets.city, title_x + 32 + pad, epd_ui_px(PAGE_TITLE_Y),
-                         area.x2 - title_x - 32 - pad + 1, ui_font_title());
+                         LV_MAX(epd_ui_px(80), ref_x - epd_ui_px(10) - (title_x + 32 + pad)), ui_font_title());
     const ui_weather_view_t *data = ui_weather_view();
     int card_width = (width - gap) / 2, card_x = 2 * pad + 32;
     int metric_width = card_width - card_x - pad, metric_text = body;
@@ -175,6 +203,7 @@ void weather_layout(void)
     lv_text_get_size(&measured, "00/00", ui_font_small(), 0, 0, width, LV_TEXT_FLAG_NONE);
     int date_width = measured.x + gap, text_x = date_width + 48 + gap;
     int text_width = (width - text_x - gap) / 2;
+    int bar_h = epd_ui_px(8);
     int forecast_top[UI_WEATHER_FORECAST_COUNT], forecast_height[UI_WEATHER_FORECAST_COUNT];
     int forecasts = 0;
     for (unsigned i = 0; i < UI_WEATHER_FORECAST_COUNT; ++i)
@@ -183,8 +212,8 @@ void weather_layout(void)
         int temperatures = weather_text_height(data->forecast[i].temperature_range, ui_font_small(), width - text_x - text_width - gap);
         forecast_top[i] = text > temperatures ? text : temperatures;
         int wind = weather_text_height(data->forecast[i].wind, ui_font_caption(), width - text_x);
-        forecast_height[i] = forecast_top[i] + wind + 2 * gap;
-        if (forecast_height[i] < 52) forecast_height[i] = 52;
+        forecast_height[i] = forecast_top[i] + bar_h + gap + wind + 2 * gap;
+        if (forecast_height[i] < 64) forecast_height[i] = 64;
         forecasts += forecast_height[i];
     }
     int fixed = small + range + 4 * metric_height + body + forecasts + source + 9 * gap;
@@ -217,15 +246,51 @@ void weather_layout(void)
     y += 4 * metric_height + 4 * gap;
     weather_label_layout(current->weather_widgets.forecast_title, 0, y, width, ui_font_body());
     y += body + gap;
+    int min_low = 0, max_high = 0;
+    bool have_range = false;
+    for (unsigned i = 0; i < UI_WEATHER_FORECAST_COUNT; ++i)
+    {
+        if (!data->forecast[i].temp_valid) continue;
+        if (!have_range) { min_low = data->forecast[i].low; max_high = data->forecast[i].high; have_range = true; }
+        else {
+            if (data->forecast[i].low < min_low) min_low = data->forecast[i].low;
+            if (data->forecast[i].high > max_high) max_high = data->forecast[i].high;
+        }
+    }
+    int temp_span = (have_range && max_high > min_low) ? (max_high - min_low) : 1;
+    int temp_col_x = text_x + text_width + gap;
+    int temp_col_w = width - temp_col_x;
     for (unsigned i = 0; i < UI_WEATHER_FORECAST_COUNT; ++i)
     {
         int row = forecast_height[i], top = forecast_top[i];
         weather_label_layout(current->weather_widgets.date[i], 0, y + (row - small) / 2, date_width, ui_font_small());
         weather_box(current->weather_widgets.forecast_icon[i], date_width, y + (row - 48) / 2, 48, 48);
         weather_wrap(current->weather_widgets.text[i], text_x, y, text_width, top, ui_font_small());
-        weather_wrap(current->weather_widgets.temperatures[i], text_x + text_width + gap, y,
-                      width - text_x - text_width - gap, top, ui_font_small());
-        weather_wrap(current->weather_widgets.wind[i], text_x, y + top + gap, width - text_x, row - top - 2 * gap, ui_font_caption());
+        weather_wrap(current->weather_widgets.temperatures[i], temp_col_x, y, temp_col_w, top, ui_font_small());
+        int track_y = y + top + epd_ui_px(4);
+        int track_w = LV_MAX(epd_ui_px(60), width - text_x);
+        if (current->weather_widgets.temp_track[i] && current->weather_widgets.temp_bar[i])
+        {
+            weather_box(current->weather_widgets.temp_track[i], text_x, track_y, track_w, bar_h);
+            if (have_range && data->forecast[i].temp_valid)
+            {
+                int lo = data->forecast[i].low, hi = data->forecast[i].high;
+                if (hi < lo) hi = lo;
+                int bx = (lo - min_low) * track_w / temp_span;
+                int bw = (hi - lo) * track_w / temp_span;
+                int min_bw = epd_ui_px(18);
+                if (bw < min_bw) bw = min_bw;
+                if (bx + bw > track_w) bx = LV_MAX(0, track_w - bw);
+                weather_box(current->weather_widgets.temp_bar[i], bx, 0, bw, bar_h);
+                lv_obj_remove_flag(current->weather_widgets.temp_bar[i], LV_OBJ_FLAG_HIDDEN);
+            }
+            else
+            {
+                lv_obj_add_flag(current->weather_widgets.temp_bar[i], LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+        weather_wrap(current->weather_widgets.wind[i], text_x, track_y + bar_h + gap, width - text_x,
+                     LV_MAX(caption, row - top - bar_h - 3 * gap), ui_font_caption());
         weather_box(current->weather_widgets.lines[i], 0, y + row - 1, width, 1);
         y += row;
     }

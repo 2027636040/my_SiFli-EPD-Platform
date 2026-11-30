@@ -1,6 +1,7 @@
 #include "ui_weather_data.h"
 #include "weather.h"
 #include "platform/epd_i18n.h"
+#include "platform/epd_widget.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -80,12 +81,26 @@ bool ui_weather_process(void)
         const weather_forecast_t *src = &data.forecast[i];
         ui_weather_forecast_t *dst = &view.forecast[i];
         dst->code = src->code;
+        dst->low = src->low;
+        dst->high = src->high;
+        dst->temp_valid = (src->low != WEATHER_MISSING && src->high != WEATHER_MISSING);
         snprintf(dst->date, sizeof(dst->date), "%s", strlen(src->date) == 10 ? src->date + 5 : src->date);
         snprintf(dst->text, sizeof(dst->text), "%s", src->text);
         snprintf(dst->temperature_range, sizeof(dst->temperature_range), "%d℃~%d℃", src->low, src->high);
         EPD_FMT_weather_forecast_wind(dst->wind, sizeof(dst->wind), src->wind_dir,
                  src->wind_scale_text[0] ? src->wind_scale_text : "--");
     }
+    epd_widget_snapshot_t snap;
+    memset(&snap, 0, sizeof(snap));
+    snap.tpl = EPD_WIDGET_TPL_METRIC;
+    snprintf(snap.title, sizeof(snap.title), "%s", view.city);
+    snprintf(snap.primary, sizeof(snap.primary), "%s", view.temperature);
+    snprintf(snap.secondary, sizeof(snap.secondary), "%.79s", data.text[0] ? data.text : view.description);
+    if (data.high != WEATHER_MISSING && data.low != WEATHER_MISSING)
+        snprintf(snap.badge, sizeof(snap.badge), "%d°/%d°", data.low, data.high);
+    else if (data.aqi >= 0)
+        snprintf(snap.badge, sizeof(snap.badge), "AQI %d", data.aqi);
+    epd_widget_publish("weather", "current", &snap);
     return true;
 }
 
