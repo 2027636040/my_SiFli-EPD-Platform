@@ -34,6 +34,7 @@ typedef struct {
     lv_obj_t *screen, *title, *back, *history, *new_chat, *model, *search;
     lv_obj_t *body, *empty, *input, *send, *notice, *retry, *latest;
     lv_obj_t *composer, *voice, *empty_icon, *header_line;
+    lv_obj_t *starters[4];
     lv_obj_t *keyboard_root;
     lv_obj_t *overlay, *dialog, *rename_input;
     lv_obj_t *auto_read, *speech_notice;
@@ -51,7 +52,7 @@ typedef struct {
     uint32_t ui_scheduled_at, ui_delay;
     bool ui_scheduled;
     bool force, stopped, refresh_profiles, keyboard_open, paint_failed;
-    bool changing_input, draft_pending, following, scrolling_programmatically, rebuilding;
+    bool changing_input, draft_pending, following, scrolling_programmatically, rebuilding, scroll_anim;
     char selected_profile[EPD_AI_ID_SIZE], selected_model[EPD_AI_MODEL_SIZE];
 } demo_page_t;
 static demo_page_t *page_binding;
@@ -261,6 +262,20 @@ static void speech_notice_text(const demo_view_t *view, char *out, size_t capaci
 static void user_scroll(lv_event_t *event)
 {
     demo_page_t *page = lv_event_get_user_data(event);
+    lv_event_code_t code = lv_event_get_code(event);
+    if (code == LV_EVENT_SCROLL_BEGIN) {
+        if (!page->scrolling_programmatically && !page->scroll_anim) {
+            page->scroll_anim = epd_app_animation_begin(page->screen);
+        }
+        return;
+    }
+    if (code == LV_EVENT_SCROLL_END) {
+        if (page->scroll_anim) {
+            page->scroll_anim = false;
+            epd_app_animation_end(page->screen);
+        }
+        return;
+    }
     if (!page->scrolling_programmatically && !page->rebuilding && page->mode == CHAT) {
         page->following = lv_obj_get_scroll_bottom(page->body) <= epd_ui_px(24);
         show(page->latest, !page->following && page->bubble_count != 0);
@@ -333,7 +348,7 @@ static void textarea_style(lv_obj_t *input)
     lv_obj_set_style_radius(input, epd_ui_px(20), 0);
     lv_obj_set_style_pad_all(input, epd_ui_px(14), 0);
     lv_obj_set_style_text_font(input, epd_app_font_role(EPD_FONT_BODY), 0);
-    lv_obj_set_style_text_color(input, lv_color_hex(0x545454), LV_PART_TEXTAREA_PLACEHOLDER);
+    lv_obj_set_style_text_color(input, lv_color_hex(0x555555), LV_PART_TEXTAREA_PLACEHOLDER);
     lv_obj_set_style_anim_duration(input, 0, LV_PART_CURSOR);
     lv_obj_set_style_border_width(input, 2, LV_PART_CURSOR);
     lv_obj_set_style_border_color(input, lv_color_black(), LV_PART_CURSOR);
@@ -483,6 +498,7 @@ static void clear_body(demo_page_t *page)
     memset(page->bubbles, 0, sizeof(page->bubbles));
     page->bubble_count = 0;
     page->empty = page->empty_icon = NULL;
+    memset(page->starters, 0, sizeof(page->starters));
     page->notice = page->retry = page->speech_notice = NULL;
     lv_obj_scroll_to_y(page->body, 0, LV_ANIM_OFF);
     page->rebuilding = false;
@@ -493,8 +509,8 @@ static int inline_notice(lv_obj_t *object, const char *text, int x, int y, int w
     show(object, *text != 0);
     if (lv_obj_get_style_text_font(object, 0) != epd_app_font_role(EPD_FONT_SMALL))
         lv_obj_set_style_text_font(object, epd_app_font_role(EPD_FONT_SMALL), 0);
-    if (!lv_color_eq(lv_obj_get_style_text_color(object, 0), lv_color_hex(0x505050)))
-        lv_obj_set_style_text_color(object, lv_color_hex(0x505050), 0);
+    if (!lv_color_eq(lv_obj_get_style_text_color(object, 0), lv_color_hex(0x555555)))
+        lv_obj_set_style_text_color(object, lv_color_hex(0x555555), 0);
     if (lv_obj_get_style_text_align(object, 0) != align) lv_obj_set_style_text_align(object, align, 0);
     lv_obj_set_pos(object, x, y);
     lv_obj_set_size(object, width, LV_SIZE_CONTENT);
@@ -509,6 +525,36 @@ static int failed_message_notice(demo_page_t *page, int y, int width, int height
     show(page->retry, true);
     return gap + inline_notice(page->notice, error_text(&page->view), 0,
         y + height + gap, page->width, LV_TEXT_ALIGN_RIGHT);
+}
+static const char *starter_prompt(unsigned idx)
+{
+    bool en = !strcmp(epd_locale_get(), "en_us");
+    static const char *const zh[4] = {
+        "帮我总结一本书的核心观点",
+        "用通俗的语言解释一个物理概念",
+        "陪我进行一段日常英语对话",
+        "帮我制定今日阅读与待办计划"
+    };
+    static const char *const en_s[4] = {
+        "Summarize a book's core ideas",
+        "Explain a physics concept simply",
+        "Practice a short daily conversation",
+        "Draft my reading plan for today"
+    };
+    return (idx < 4u) ? (en ? en_s[idx] : zh[idx]) : "";
+}
+static void starter_clicked(lv_event_t *event)
+{
+    demo_page_t *page = page_binding;
+    if (!page || page->stopped || page->view.busy) return;
+    unsigned idx = (unsigned)(uintptr_t)lv_event_get_user_data(event);
+    const char *prompt = starter_prompt(idx);
+    if (!prompt || !*prompt) return;
+    set_input(page, prompt);
+    page->draft_pending = true;
+    composer_state(page);
+    page->action = (page->view.profile_id[0] && page->view.model[0]) ? A_SEND : A_KEYBOARD;
+    request_ui(page, 0);
 }
 static bool render_messages(demo_page_t *page)
 {
@@ -536,9 +582,13 @@ static bool render_messages(demo_page_t *page)
             epd_app_object_init(page->empty_icon);
         }
         image_source(page->empty_icon, chat_icon(CHAT_ICON_WELCOME, epd_ui_scale_percent(), true));
-        int icon_size = epd_ui_px(120), text_gap = epd_ui_px(44);
-        int group_height = icon_size + text_gap + lv_font_get_line_height(epd_app_font_role(EPD_FONT_TITLE));
-        int group_top = LV_MAX(0, (page->message_height - group_height) / 2);
+        int icon_size = epd_ui_px(108), text_gap = epd_ui_px(24);
+        int title_h = lv_font_get_line_height(epd_app_font_role(EPD_FONT_TITLE));
+        bool show_starters = !failed && page->view.status != DEMO_LOADING && !page->keyboard_open;
+        int pill_h = epd_ui_touch(62), pill_gap = epd_ui_px(12);
+        int starters_h = show_starters ? (epd_ui_px(28) + 4 * pill_h + 3 * pill_gap) : 0;
+        int group_height = icon_size + text_gap + title_h + starters_h;
+        int group_top = LV_MAX(epd_ui_px(12), (page->message_height - group_height) / 2);
         lv_obj_set_pos(page->empty_icon, (page->width - icon_size) / 2, group_top);
         epd_app_text(page->empty, page->view.status == DEMO_LOADING ?
                      epd_get_str(ai_demo_loading) : epd_get_str(ai_demo_welcome));
@@ -550,6 +600,38 @@ static bool render_messages(demo_page_t *page)
         lv_obj_set_width(page->empty, page->width);
         lv_obj_set_y(page->empty, group_top + icon_size + text_gap);
         show(page->empty, !failed); show(page->empty_icon, !failed);
+
+        int sy = group_top + icon_size + text_gap + title_h + epd_ui_px(28);
+        int sw = LV_MIN(page->width, epd_ui_px(560));
+        int sx = (page->width - sw) / 2;
+        for (unsigned s = 0; s < 4u; ++s) {
+            if (!page->starters[s]) {
+                lv_obj_t *sb = epd_app_button(page->body, sx, sy, sw, pill_h, starter_prompt(s),
+                                              starter_clicked, (void *)(uintptr_t)s);
+                lv_obj_set_style_radius(sb, epd_ui_px(20), 0);
+                lv_obj_set_style_bg_color(sb, lv_color_hex(0xEEEEEE), 0);
+                lv_obj_set_style_bg_opa(sb, LV_OPA_COVER, 0);
+                lv_obj_set_style_border_width(sb, 1, 0);
+                lv_obj_set_style_border_color(sb, lv_color_hex(0x666666), 0);
+                lv_obj_t *sl = lv_obj_get_child(sb, 0);
+                if (sl) {
+                    lv_obj_set_style_text_font(sl, epd_app_font_role(EPD_FONT_SMALL), 0);
+                    lv_obj_set_style_text_color(sl, lv_color_black(), 0);
+                    lv_label_set_long_mode(sl, LV_LABEL_LONG_DOT);
+                }
+                page->starters[s] = sb;
+            }
+            lv_obj_set_pos(page->starters[s], sx, sy + (int)s * (pill_h + pill_gap));
+            lv_obj_set_size(page->starters[s], sw, pill_h);
+            lv_obj_t *sl = lv_obj_get_child(page->starters[s], 0);
+            if (sl) {
+                lv_obj_set_style_text_font(sl, epd_app_font_role(EPD_FONT_SMALL), 0);
+                lv_obj_set_width(sl, sw - epd_ui_px(32));
+                epd_app_text(sl, starter_prompt(s));
+                lv_obj_center(sl);
+            }
+            show(page->starters[s], show_starters);
+        }
         if (failed) failed_message_notice(page, y, page->width * 72 / 100, epd_ui_touch(64));
         else {
             char speech_text[128]; speech_notice_text(&page->view, speech_text, sizeof(speech_text));
@@ -559,6 +641,9 @@ static bool render_messages(demo_page_t *page)
     }
     if (page->empty) { lv_obj_delete(page->empty); page->empty = NULL; }
     if (page->empty_icon) { lv_obj_delete(page->empty_icon); page->empty_icon = NULL; }
+    for (unsigned s = 0; s < 4u; ++s) {
+        if (page->starters[s]) { lv_obj_delete(page->starters[s]); page->starters[s] = NULL; }
+    }
     page->rebuilding = true;
     bool ok = true;
     for (size_t i = 0; i < page->view.message_count && i < DEMO_MAX_MESSAGES; ++i) {
@@ -586,25 +671,28 @@ static bool render_messages(demo_page_t *page)
         bool empty_reply = !meta.user && !meta.length && !page->view.generating;
         show(bubble->box, !empty_reply);
         if (empty_reply) continue;
-        int pad = meta.user ? epd_ui_px(18) : 0;
-        int width = meta.user ? page->width * 72 / 100 : page->width - epd_ui_px(8);
-        int text_top = meta.user ? pad : epd_ui_px(58);
+        int pad = epd_ui_px(18);
+        int width = meta.user ? page->width * 74 / 100 : page->width - epd_ui_px(4);
+        int text_top = meta.user ? pad : epd_ui_px(56);
         if (created || page->force) {
             lv_obj_set_width(bubble->text, width - pad * 2);
             lv_obj_set_pos(bubble->text, pad, text_top);
             lv_obj_set_style_text_font(bubble->text, epd_app_font_role(EPD_FONT_BODY), 0);
             lv_obj_set_style_text_line_space(bubble->text, epd_ui_px(8), 0);
-            lv_obj_set_style_bg_color(bubble->box, lv_color_white(), 0);
+            lv_obj_set_style_bg_color(bubble->box, meta.user ? lv_color_black() : lv_color_hex(0xEEEEEE), 0);
             lv_obj_set_style_bg_opa(bubble->box, LV_OPA_COVER, 0);
-            lv_obj_set_style_radius(bubble->box, meta.user ? epd_ui_px(20) : 0, 0);
-            lv_obj_set_style_border_width(bubble->box, meta.user ? 2 : 0, 0);
+            lv_obj_set_style_radius(bubble->box, epd_ui_px(22), 0);
+            lv_obj_set_style_border_width(bubble->box, meta.user ? 0 : 1, 0);
             lv_obj_set_style_border_color(bubble->box, lv_color_hex(0x666666), 0);
-            if (!meta.user) {
+            if (meta.user) {
+                lv_obj_set_style_text_color(bubble->text, lv_color_white(), 0);
+            } else {
                 lv_image_set_src(bubble->mark, chat_icon(CHAT_ICON_ASSISTANT, epd_ui_scale_percent(), true));
-                lv_obj_set_pos(bubble->mark, 0, epd_ui_px(4));
+                lv_obj_set_pos(bubble->mark, pad, epd_ui_px(10));
                 lv_obj_set_style_text_font(bubble->speaker, epd_app_font_role(EPD_FONT_CAPTION), 0);
-                lv_obj_set_pos(bubble->speaker, epd_ui_px(44),
-                    (epd_ui_px(40) - lv_font_get_line_height(epd_app_font_role(EPD_FONT_CAPTION))) / 2);
+                lv_obj_set_style_text_color(bubble->speaker, lv_color_hex(0x444444), 0);
+                lv_obj_set_pos(bubble->speaker, pad + epd_ui_px(44),
+                    epd_ui_px(10) + (epd_ui_px(36) - lv_font_get_line_height(epd_app_font_role(EPD_FONT_CAPTION))) / 2);
             }
         }
         if (created || bubble->revision != meta.revision || bubble->length != meta.length || page->force) {
@@ -779,7 +867,8 @@ static void dialog_create(demo_page_t *page, const char *title, int rows)
 {
     dialog_close(page);
     page->overlay = lv_obj_create(page->screen);
-    epd_app_object_init(page->overlay); white(page->overlay);
+    epd_app_object_init(page->overlay);
+    lv_obj_set_style_bg_opa(page->overlay, LV_OPA_TRANSP, 0);
     lv_obj_set_pos(page->overlay, 0, epd_ui_px(64));
     lv_obj_set_size(page->overlay, lv_obj_get_width(page->screen), page->area.y2 + 1 - epd_ui_px(64));
     lv_obj_add_flag(page->overlay, LV_OBJ_FLAG_CLICKABLE);
@@ -790,9 +879,9 @@ static void dialog_create(demo_page_t *page, const char *title, int rows)
     int width = page->width;
     lv_obj_set_pos(page->dialog, page->area.x1, epd_ui_px(100));
     lv_obj_set_size(page->dialog, width, gap * 3 + row * (rows + 1));
-    lv_obj_set_style_radius(page->dialog, epd_ui_px(25), 0);
+    lv_obj_set_style_radius(page->dialog, epd_ui_px(28), 0);
     lv_obj_set_style_border_width(page->dialog, 2, 0);
-    lv_obj_set_style_border_color(page->dialog, lv_color_hex(0x444444), 0);
+    lv_obj_set_style_border_color(page->dialog, lv_color_black(), 0);
     lv_obj_t *heading = label(page->dialog, title, width - gap * 2);
     lv_obj_set_pos(heading, gap, gap);
     lv_obj_set_style_text_font(heading, epd_app_font_role(EPD_FONT_BODY), 0);
@@ -1014,8 +1103,8 @@ void demo_ui_process(void)
     }
     if (!page->force && page->revision == view.revision) return;
     if (!page->force && !terminal && view.busy &&
-        (rt_tick_t)(now - page->painted) < rt_tick_from_millisecond(1000)) {
-        request_ui(page, 1000 - (uint32_t)((now - page->painted) * 1000u / RT_TICK_PER_SECOND));
+        (rt_tick_t)(now - page->painted) < rt_tick_from_millisecond(550)) {
+        request_ui(page, 550 - (uint32_t)((now - page->painted) * 1000u / RT_TICK_PER_SECOND));
         return;
     }
     enabled(page->new_chat, !view.busy);
@@ -1102,6 +1191,8 @@ static void page_message(gui_app_msg_type_t message, void *parameter)
         lv_obj_set_scroll_dir(page->body, LV_DIR_VER);
         lv_obj_set_scrollbar_mode(page->body, LV_SCROLLBAR_MODE_OFF);
         lv_obj_add_event_cb(page->body, user_scroll, LV_EVENT_SCROLL, page);
+        lv_obj_add_event_cb(page->body, user_scroll, LV_EVENT_SCROLL_BEGIN, page);
+        lv_obj_add_event_cb(page->body, user_scroll, LV_EVENT_SCROLL_END, page);
         page->composer = lv_obj_create(page->screen); epd_app_object_init(page->composer); white(page->composer);
         lv_obj_set_style_border_width(page->composer, 3, 0);
         lv_obj_set_style_border_color(page->composer, lv_color_hex(0x333333), 0);
@@ -1132,11 +1223,13 @@ static void page_message(gui_app_msg_type_t message, void *parameter)
         page->force = page->refresh_profiles = true;
         demo_ui_process();
     } else if (message == GUI_APP_MSG_ONPAUSE) {
+        if (page->scroll_anim) { page->scroll_anim = false; epd_app_animation_end(page->screen); }
         page->action = A_NONE;
         page->ui_scheduled = false;
         if (page->draft_pending) save_input(page);
         if (page->timer) lv_timer_pause(page->timer);
     } else if (message == GUI_APP_MSG_ONSTOP) {
+        if (page->scroll_anim) { page->scroll_anim = false; epd_app_animation_end(page->screen); }
         if (page->draft_pending) save_input(page);
         if (page->timer) lv_timer_delete(page->timer);
         page->timer = NULL; keyboard_close(page); dialog_close(page);

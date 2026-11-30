@@ -1,7 +1,7 @@
 {
   "abi": 2,
   "id": "ai_demo",
-  "version": 27,
+  "version": 29,
   "data_version": 3,
   "name": "AI 对话",
   "default_locale": "zh_cn",
