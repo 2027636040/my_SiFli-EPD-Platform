@@ -107,7 +107,7 @@ def launch_app(dut, app):
         mode, current, failures = frame_stats(dut)
         if failures != errors:
             raise AssertionError(f"Panel reported a refresh failure while opening {app}")
-        if current > completed and mode in ("APP_GC", "GC"):
+        if current > completed and mode in ("APP_GC", "GC", "GL", "GL_FAST"):
             if label_position(ui(dut), APPS[app]) is None:
                 raise AssertionError(f"The title for {app} is missing after screen refresh")
             return {"source": source, "switch_ms": switch_ms, "refresh_mode": mode}

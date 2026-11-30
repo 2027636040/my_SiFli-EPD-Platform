@@ -12,10 +12,12 @@ static uint64_t clock_now = 100, ticket_next;
 static bool tickets[2048];
 static unsigned tickets_live, apply_calls, admit_calls;
 static int apply_result, admit_result, load_result = EPD_RESOURCE_PENDING, destroy_result;
-static bool immediate_load, reenter_end, reenter_update, notify_release;
+static bool immediate_load, reenter_end, reenter_update, notify_release, reenter_hol;
 static epd_resource_activity_t reenter_activity;
 static epd_resource_activity_spec_t reenter_spec;
-static epd_resource_t last_loaded, destroyed_ids[256];
+static epd_resource_binding_t reenter_binding_end, reenter_binding_new;
+static epd_resource_t last_loaded, destroyed_ids[256], hol_second;
+static size_t hol_ui_processed;
 static epd_resource_binding_t binding;
 static epd_resource_provider_t provider;
 static int notification_result;
@@ -27,7 +29,16 @@ static epd_memory_owner_t owner_current(void *ctx) { (void)ctx; unlocked(); retu
 static int owner_retain(void *ctx, epd_memory_owner_t owner)
 { (void)ctx; unlocked(); CHECK(owner < 16); ++retained[owner]; return 0; }
 static void owner_release(void *ctx, epd_memory_owner_t owner)
-{ (void)ctx; unlocked(); CHECK(owner < 16 && retained[owner]); --retained[owner]; }
+{
+    (void)ctx; unlocked(); CHECK(owner < 16 && retained[owner]); --retained[owner];
+    if (reenter_binding_end && owner == 3) {
+        epd_resource_binding_t b = reenter_binding_end;
+        reenter_binding_end = 0;
+        CHECK(epd_resource_binding_end(b) == EPD_RESOURCE_PENDING);
+        CHECK(epd_resource_binding_open(4, 77, 123, 15, &reenter_binding_new) == EPD_RESOURCE_OK);
+        CHECK((uint32_t)reenter_binding_new != (uint32_t)b);
+    }
+}
 static epd_memory_owner_t owner_enter(void *ctx, epd_memory_owner_t owner)
 { epd_memory_owner_t old = current; (void)ctx; unlocked(); CHECK(retained[owner]); current = owner; return old; }
 static void owner_leave(void *ctx, epd_memory_owner_t old) { (void)ctx; unlocked(); current = old; }
@@ -70,6 +81,16 @@ static int load(void *ctx, epd_resource_t resource, const epd_resource_descripto
     void *data;
     (void)ctx; unlocked(); CHECK(lane == EPD_RESOURCE_WORKER); CHECK(current == 2); CHECK(tickets[credit]);
     ++loads; last_loaded = resource;
+    if (reenter_hol) {
+        epd_resource_lane_t saved = lane;
+        reenter_hol = false;
+        /* Queue this running resource on UI lane first, then queue hol_second after it. */
+        CHECK(epd_resource_invalidate(resource) == EPD_RESOURCE_OK);
+        CHECK(epd_resource_invalidate(hol_second) == EPD_RESOURCE_OK);
+        lane = EPD_RESOURCE_UI;
+        hol_ui_processed = epd_resource_process(EPD_RESOURCE_UI, 10);
+        lane = saved;
+    }
     if (immediate_load) {
         data = malloc(desc->estimated_bytes); CHECK(data);
         memset(data, 0x5a, desc->estimated_bytes);
@@ -547,6 +568,127 @@ static void feedback_bank(void)
     CHECK(epd_resource_provider_unregister(bank) == 0);
     finish(a); clean();
 }
+static epd_memory_owner_t test_owner_account(void *ctx, epd_memory_owner_t owner)
+{
+    (void)ctx; unlocked();
+    return owner;
+}
+static void binding_end_during_process(void)
+{
+    setup();
+    epd_resource_binding_t extra = 0;
+    CHECK(epd_resource_binding_open(3, 55, 101, 15, &extra) == EPD_RESOURCE_OK);
+    CHECK(retained[3] == 1);
+    /* Close owner 3 with 0 activities so close_owner queues process_bindings(). */
+    reenter_binding_end = extra;
+    reenter_binding_new = 0;
+    epd_resource_close_owner(3);
+    drain();
+    CHECK(!reenter_binding_end && reenter_binding_new != 0);
+    CHECK(retained[3] == 0 && retained[4] == 1);
+    CHECK(epd_resource_binding_end(reenter_binding_new) == EPD_RESOURCE_OK);
+    reenter_binding_new = 0;
+    drain();
+    CHECK(retained[4] == 0);
+    clean();
+}
+static void unreferenced_interactive_priority_drop(void)
+{
+    setup(); immediate_load = true;
+    epd_resource_activity_t inter = begin(EPD_RESOURCE_INTERACTIVE);
+    epd_resource_ref_t ref1 = acquire(inter, 1); drain();
+    epd_resource_t r1 = resource(ref1);
+    epd_resource_snapshot_t snap = {0};
+    CHECK(epd_resource_get(r1, &snap) == EPD_RESOURCE_OK);
+    CHECK(snap.priority == EPD_RESOURCE_INTERACTIVE);
+    /* Releasing last ref must drop cached resource priority to OPTIONAL. */
+    CHECK(epd_resource_release(ref1) == EPD_RESOURCE_OK);
+    CHECK(epd_resource_get(r1, &snap) == EPD_RESOURCE_OK);
+    CHECK(snap.references == 0 && snap.priority == EPD_RESOURCE_OPTIONAL);
+    /* OPTIONAL-level reclaim must evict the unreferenced former INTERACTIVE cache. */
+    CHECK(epd_resource_reclaim_for(1, 64, 1, EPD_RESOURCE_OPTIONAL) == 64);
+    drain();
+    CHECK(destroys == 1 && destroyed_ids[0] == r1);
+    finish(inter); clean();
+}
+static void cross_lane_non_hol_stall(void)
+{
+    setup(); immediate_load = true;
+    epd_resource_activity_t a = begin(EPD_RESOURCE_OPTIONAL);
+    epd_resource_ref_t ref2 = acquire(a, 2); drain();
+    hol_second = resource(ref2);
+    CHECK(epd_resource_release(ref2) == EPD_RESOURCE_OK);
+    immediate_load = false;
+    reenter_hol = true;
+    hol_ui_processed = 0;
+    epd_resource_ref_t ref1 = acquire(a, 1);
+    drain();
+    /* UI lane must not stall behind running WORKER job r1; it must process r2 destroy. */
+    CHECK(hol_ui_processed >= 1 && destroys >= 1 && destroyed_ids[0] == hol_second);
+    CHECK(epd_resource_load_complete(resource(ref1), EPD_RESOURCE_CANCELLED, NULL, 0) == EPD_RESOURCE_OK);
+    int rel = epd_resource_release(ref1);
+    CHECK(rel == EPD_RESOURCE_OK || rel == EPD_RESOURCE_PENDING);
+    drain();
+    finish(a); clean();
+}
+static void account_isolation_mutators(void)
+{
+    epd_resource_runtime_t rt = {0};
+    epd_resource_provider_spec_t p = {0};
+    epd_resource_provider_t prov = 0;
+    epd_resource_binding_t b1 = 0;
+    rt.lock = state_lock; rt.unlock = state_unlock; rt.current_owner = owner_current;
+    rt.owner_account = test_owner_account;
+    rt.owner_retain = owner_retain; rt.owner_release = owner_release;
+    rt.owner_enter = owner_enter; rt.owner_leave = owner_leave; rt.now = now; rt.wake = schedule;
+    rt.activity_apply = apply; rt.resource_admit = admit; rt.credit_release = credit_release;
+    rt.control_allocate = allocate_control;
+    control_calls = 1;
+    CHECK(epd_resource_init(&rt) == EPD_RESOURCE_OK);
+    current = 1;
+    CHECK(epd_resource_binding_open(1, 10, 1, 15, &b1) == EPD_RESOURCE_OK);
+    p.code_owner = 1; p.implementation_version = 1;
+    p.load_lane = EPD_RESOURCE_WORKER; p.destroy_lane = EPD_RESOURCE_UI;
+    p.load = load; p.cancel = cancel; p.destroy = destroy;
+    /* Foreign account cannot register a provider for owner 1. */
+    current = 2;
+    CHECK(epd_resource_provider_register(&p, &prov) == EPD_RESOURCE_DENIED);
+    current = 1;
+    CHECK(epd_resource_provider_register(&p, &prov) == EPD_RESOURCE_OK);
+    epd_resource_activity_spec_t s = {0};
+    s.binding = b1; s.kind = EPD_RESOURCE_OPTIONAL; s.backend = 1; s.minimum_bytes = 64; s.target_bytes = 128;
+    epd_resource_activity_t a = 0;
+    CHECK(epd_resource_activity_begin(&s, NULL, &a) == EPD_RESOURCE_ACCEPTED);
+    epd_resource_descriptor_t d = descriptor(9, 1);
+    epd_resource_ref_t ref = 0;
+    CHECK(epd_resource_acquire(a, prov, &d, NULL, NULL, EPD_RESOURCE_UI, &ref) == EPD_RESOURCE_ACCEPTED);
+    epd_resource_t rid = resource(ref);
+    /* Foreign account 2 must be denied on all mutators for account 1's handles. */
+    current = 2;
+    void *ptr = NULL;
+    CHECK(epd_resource_activity_end(a) == EPD_RESOURCE_DENIED);
+    CHECK(epd_resource_activity_dispose(a) == EPD_RESOURCE_DENIED);
+    CHECK(epd_resource_activity_forget(a) == EPD_RESOURCE_DENIED);
+    CHECK(epd_resource_provider_unregister(prov) == EPD_RESOURCE_DENIED);
+    CHECK(epd_resource_pin(ref, &ptr) == EPD_RESOURCE_DENIED);
+    CHECK(epd_resource_release(ref) == EPD_RESOURCE_DENIED);
+    CHECK(epd_resource_take(ref, &ptr) == EPD_RESOURCE_DENIED);
+    CHECK(epd_resource_invalidate(rid) == EPD_RESOURCE_DENIED);
+    CHECK(epd_resource_set_local_value(rid, 42) == EPD_RESOURCE_DENIED);
+    /* SYSTEM account (0) is allowed to manage and clean up handles. */
+    current = EPD_MEMORY_OWNER_SYSTEM;
+    CHECK(epd_resource_set_local_value(rid, 42) == EPD_RESOURCE_OK);
+    CHECK(epd_resource_invalidate(rid) == EPD_RESOURCE_OK);
+    CHECK(epd_resource_release(ref) == EPD_RESOURCE_OK);
+    CHECK(epd_resource_activity_dispose(a) == EPD_RESOURCE_ACCEPTED);
+    CHECK(epd_resource_provider_unregister(prov) == EPD_RESOURCE_PENDING ||
+          epd_resource_provider_unregister(prov) == EPD_RESOURCE_OK);
+    CHECK(epd_resource_binding_end(b1) == EPD_RESOURCE_PENDING);
+    drain();
+    CHECK(epd_resource_provider_unregister(prov) == EPD_RESOURCE_OK ||
+          epd_resource_provider_unregister(prov) == EPD_RESOURCE_STALE);
+    CHECK(!retained[1] && !tickets_live);
+}
 static const struct { const char *name; void (*run)(void); } cases[] = {
     {"accepted_failed_increase", accepted_and_failed_increase},
     {"shared_pins_ending", shared_pins_and_ending},
@@ -567,7 +709,11 @@ static const struct { const char *name; void (*run)(void); } cases[] = {
     {"cache_bank_async", cache_bank_async}, {"cache_bank_inline_completion", cache_bank_inline_completion},
     {"feedback_history", feedback_history}, {"feedback_selection", feedback_selection},
     {"feedback_expiry", feedback_expiry}, {"feedback_bank", feedback_bank},
-    {"feedback_class_protection", feedback_class_protection}
+    {"feedback_class_protection", feedback_class_protection},
+    {"binding_end_during_process", binding_end_during_process},
+    {"unreferenced_interactive_priority_drop", unreferenced_interactive_priority_drop},
+    {"cross_lane_non_hol_stall", cross_lane_non_hol_stall},
+    {"account_isolation_mutators", account_isolation_mutators}
 };
 int main(int argc, char **argv)
 {

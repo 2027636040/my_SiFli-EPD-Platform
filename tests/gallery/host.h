@@ -16,6 +16,20 @@
 #define RT_ALIGN(x,a) (((x)+(uintptr_t)(a)-1)&~((uintptr_t)(a)-1))
 #define LV_IMAGE_HEADER_MAGIC 25
 #define LV_COLOR_FORMAT_RGB565 1
+#define LV_COLOR_FORMAT_L8 2
+static inline bool epd_image_epic_gray_transform(const uint8_t *src, unsigned src_stride,
+                                                 unsigned crop_x, unsigned crop_y,
+                                                 unsigned crop_w, unsigned crop_h,
+                                                 uint8_t *dst, unsigned dst_w, unsigned dst_h,
+                                                 unsigned dst_stride_bytes, size_t dst_capacity,
+                                                 bool out_gray4, bool fsd_dither,
+                                                 bool (*cancel)(void *context), void *context)
+{
+    (void)src; (void)src_stride; (void)crop_x; (void)crop_y; (void)crop_w; (void)crop_h;
+    (void)dst; (void)dst_w; (void)dst_h; (void)dst_stride_bytes; (void)dst_capacity;
+    (void)out_gray4; (void)fsd_dither; (void)cancel; (void)context;
+    return false;
+}
 typedef struct { bool used; } epd_memory_retry_t;
 typedef struct {struct {unsigned magic,cf,w,h,stride;} header;const uint8_t *data;size_t data_size;} lv_image_dsc_t;
 typedef struct {uint8_t *data;size_t data_size;} lv_draw_buf_t;

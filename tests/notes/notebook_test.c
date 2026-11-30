@@ -67,6 +67,8 @@ static bool epd_memory_retry_wait(epd_memory_retry_t *retry, size_t bytes,
 { (void)bytes; (void)cancel; (void)context; retry->used = true; return false; }
 static bool epd_service_sleep_acquire(void *owner) { return owner != NULL; }
 static void epd_service_wake(void *owner) { (void)owner; }
+static void epd_service_ui_request(void *owner, uint32_t delay_ms) { (void)owner; (void)delay_ms; }
+void rt_thread_yield(void);
 static void epd_media_note_intent(void *owner) { (void)owner; }
 static void epd_ai_cancel_init(int *cancel) { *cancel = 0; }
 typedef struct { uint32_t milliseconds; bool paused; } epd_record_status_t;

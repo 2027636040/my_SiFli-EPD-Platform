@@ -10,6 +10,12 @@ uint32_t app_memory_pressure_request(size_t bytes)
 uint32_t app_memory_pressure_allocation_failed_block(size_t minimum,size_t physical)
 { (void)physical;return app_memory_pressure_request(minimum); }
 app_memory_pressure_status_t app_memory_pressure_query(void) {return sdk_pressure;}
+bool app_memory_pressure_query_generation(uint32_t generation, app_memory_pressure_status_t *out)
+{
+    if (!generation || !out || sdk_pressure.generation != generation) return false;
+    *out = sdk_pressure;
+    return true;
+}
 #include "recovery_sdk.inc"
 static epd_memory_owner_t page_owner;
 static size_t baseline[2];

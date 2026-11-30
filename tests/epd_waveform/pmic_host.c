@@ -114,6 +114,25 @@ int main(void)
     pg_at = raised_at + 501;
     CHECK(tps_wait_powerup() != RT_EOK && tick == raised_at + 500 && !pins[EPD_TPS_PWRCOM_PIN]);
     tps_enter_sleep();
-    puts("PASS: TPS production ramp, power-good polling, VCOM ordering and discharge guards");
+
+    /* STANDBY_HOT keeps WAKEUP high and retains registers across rail discharge. */
+    CHECK(tps_start_powerup() == RT_EOK);
+    pg_at = edges[EPD_TPS_PWRUP_PIN] + 6;
+    CHECK(tps_wait_powerup() == RT_EOK);
+    unsigned writes_before_standby = config_writes;
+    rt_tick_t vcom_stdby = tps_disable_vcom();
+    tps_finish_standby(vcom_stdby);
+    CHECK(pins[EPD_TPS_WAKEUP_PIN] && !pins[EPD_TPS_PWRUP_PIN] && tps_in_standby());
+    rt_tick_t hot_start = tick;
+    CHECK(tps_start_powerup() == RT_EOK);
+    CHECK(config_writes == writes_before_standby && edges[EPD_TPS_PWRUP_PIN] == hot_start);
+    pg_at = hot_start + 4;
+    CHECK(tps_wait_powerup() == RT_EOK);
+    tps_finish_standby(tps_disable_vcom());
+    rt_tick_t drop_at = tick;
+    tps_drop_standby();
+    CHECK(tick == drop_at && !pins[EPD_TPS_WAKEUP_PIN] && !tps_in_standby());
+
+    puts("PASS: TPS production ramp, power-good polling, VCOM ordering, STANDBY_HOT and discharge guards");
     return 0;
 }

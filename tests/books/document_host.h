@@ -22,7 +22,7 @@ typedef struct { uint32_t magic, cf, w, h, stride; } lv_image_header_t;
 typedef struct { lv_image_header_t header; const uint8_t *data; uint32_t data_size; } lv_image_dsc_t;
 typedef struct { uint8_t *data; uint32_t data_size; } lv_draw_buf_t;
 #define LV_IMAGE_HEADER_MAGIC 1
-#define LV_COLOR_FORMAT_RGB565 1
+#define LV_COLOR_FORMAT_L8 6
 #define RT_WAITING_FOREVER -1
 #define RT_TICK_PER_SECOND 1000
 #define RT_ALIGN(n, a) (((n) + (a) - 1) & ~((uintptr_t)(a) - 1))

@@ -5,6 +5,7 @@
 #include "app_memory_pressure.h"
 #include "epd_resource.h"
 #define RT_USING_FINSH
+#define EPD_DEBUG_CONSOLE 1
 #define MSH_CMD_EXPORT(command, description)
 
 #include "heap_fixture.h"
@@ -470,6 +471,43 @@ static void impossible_does_not_poison_live_request(void)
     CHECK(!background_blocked && !services && !allocations && !pins);
 }
 
+static void query_generation_concurrent_reject_and_history(void)
+{
+    epd_service_t *s = reclaimable("weather", &ai_definition);
+    low_memory();
+    uint32_t live = app_memory_pressure_request(1000);
+    CHECK(live);
+    uint32_t rejected = app_memory_pressure_request(SIZE_MAX);
+    CHECK(rejected && rejected != live);
+
+    /* Querying the live generation must not be hijacked by the concurrent rejection. */
+    app_memory_pressure_status_t st = {0};
+    CHECK(app_memory_pressure_query_generation(live, &st));
+    CHECK(st.generation == live && st.pending && st.min_available == 1000);
+    /* Querying the rejected generation must also report EXHAUSTED. */
+    CHECK(app_memory_pressure_query_generation(rejected, &st));
+    CHECK(st.generation == rejected && !st.pending && st.result == APP_MEMORY_PRESSURE_EXHAUSTED);
+
+    app_memory_pressure_process("books", false);
+    CHECK(s->stopping);
+    retire_stopped();
+    recovered(); app_memory_pressure_process("Main", true);
+    CHECK(app_memory_pressure_query_generation(live, &st));
+    CHECK(st.generation == live && !st.pending && st.result == APP_MEMORY_PRESSURE_SATISFIED);
+
+    /* Start a newer generation and ensure the completed generation remains queryable. */
+    low_memory();
+    uint32_t next = app_memory_pressure_request(500);
+    CHECK(next && next != live && next != rejected);
+    CHECK(app_memory_pressure_query_generation(live, &st));
+    CHECK(st.generation == live && !st.pending && st.result == APP_MEMORY_PRESSURE_SATISFIED);
+    CHECK(app_memory_pressure_query_generation(next, &st));
+    CHECK(st.generation == next && st.pending && st.min_available == 500);
+    recovered(); app_memory_pressure_process("Main", true);
+    advance_ms(5000); app_memory_pressure_process("Main", true);
+    CHECK(!background_blocked && !services && !allocations && !pins);
+}
+
 static void diagnostic_over_capacity_then_normal(void)
 {
     epd_service_t *s = reclaimable("weather", &ai_definition);
@@ -693,6 +731,7 @@ static const struct { const char *name; void (*run)(void); } pressure_cases[] = 
     {"diagnostic_invalid_numbers", diagnostic_invalid_numbers},
     {"impossible_api_then_normal", impossible_api_then_normal},
     {"impossible_does_not_poison_live_request", impossible_does_not_poison_live_request},
+    {"query_generation_concurrent_reject_and_history", query_generation_concurrent_reject_and_history},
     {"diagnostic_over_capacity_then_normal", diagnostic_over_capacity_then_normal},
     {"capacity_and_recovery_boundary", capacity_and_recovery_boundary}
 };

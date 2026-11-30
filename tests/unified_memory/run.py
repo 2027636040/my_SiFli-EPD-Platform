@@ -3,6 +3,7 @@
 """Compile the real manager, SDK bridge, memheap and thread implementations."""
 from pathlib import Path
 import os
+import shutil
 import subprocess
 import sys
 
@@ -11,8 +12,42 @@ ROOT = HERE.parents[1]
 SDK = ROOT / "SiFli-SDK/rtos/rtthread"
 
 
+def _decode_wsl_output(raw):
+    if not raw:
+        return ""
+    if b"\x00" in raw:
+        return raw.decode("utf-16-le", errors="replace").strip()
+    return raw.decode("utf-8", errors="replace").strip()
+
+
+def probe_wsl_linux(distro="Ubuntu"):
+    """Return (ok, reason) indicating whether WSL can execute Linux GCC + Python3."""
+    wsl = shutil.which("wsl.exe") or shutil.which("wsl")
+    if not wsl:
+        return False, "wsl.exe not found; run on Linux (ubuntu-latest CI) or install WSL2"
+    try:
+        res = subprocess.run(
+            [wsl, "-d", distro, "--exec", "sh", "-c", "command -v python3 >/dev/null && command -v gcc >/dev/null"],
+            capture_output=True,
+            timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired) as err:
+        return False, f"WSL probe failed ({err}); run in Linux or ubuntu-latest CI"
+    if res.returncode == 0:
+        return True, ""
+    detail = _decode_wsl_output(res.stderr or res.stdout)
+    first_line = next((line.strip() for line in detail.splitlines() if line.strip()), f"exit {res.returncode}")
+    if "HCS_E_HYPERV_NOT_INSTALLED" in detail:
+        return False, "WSL2 unavailable (Hyper-V/Virtual Machine Platform not enabled); run in Linux or ubuntu-latest CI"
+    return False, f"WSL distro {distro!r} unavailable or missing gcc/python3 ({first_line})"
+
+
 def main():
     if os.name == "nt":
+        ok, reason = probe_wsl_linux("Ubuntu")
+        if not ok:
+            print(f"SKIP unified-memory: {reason}", flush=True)
+            raise SystemExit(77)
         script = "/mnt/" + HERE.drive[0].lower() + HERE.as_posix()[2:] + "/run.py"
         raise SystemExit(subprocess.call(["wsl.exe", "-d", "Ubuntu", "--exec", "python3", script, *sys.argv[1:]]))
     build = HERE / ".build"

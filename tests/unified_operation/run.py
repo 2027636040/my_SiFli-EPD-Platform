@@ -35,8 +35,7 @@ def check_exports():
             'scope_open', 'scope_get', 'scope_close', 'scope_release', 'owner_drained',
             'submit', 'cancel', 'yield', 'complete', 'get', 'retry_delivery', 'release')},
         'epd_operation_runtime.c': {'epd_operation_runtime_executors'},
-        'epd_cold_state.c': {f'epd_cold_state_{s}' for s in (
-            'put', 'load', 'get', 'copy', 'retry', 'release', 'abandon', 'take', 'blob_release')},
+        'epd_cold_state.c': set(),
         'epd_cold_runtime.c': {f'epd_checkpoint_{s}' for s in (
             'register', 'register_edits', 'changed', 'get', 'restore', 'retry', 'unregister')},
     }
@@ -45,7 +44,7 @@ def check_exports():
         exported = set(re.findall(r'RTM_EXPORT\((\w+)\)', source))
         if exported != public:
             raise AssertionError(f'{name}: missing {public - exported}, unexpected {exported - public}')
-    print('PASS public export surface (29 business interfaces; resident scheduling excluded)')
+    print('PASS public export surface (20 business interfaces; resident scheduling and cold_state excluded)')
 
 
 def main():

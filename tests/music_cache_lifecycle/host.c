@@ -23,7 +23,7 @@ static void epd_app_free(void *p){if(p){CHECK(allocations);--allocations;free(p)
 #define music_model_free epd_app_free
 typedef struct {char *path,*name;} music_library_entry_t;
 typedef struct {music_library_entry_t *entries;size_t count,capacity,string_bytes;} music_library_t;
-typedef struct {uint16_t *pixels;unsigned width,height;} music_cover_image_t;
+typedef struct {uint8_t *pixels;unsigned width,height;} music_cover_image_t;
 typedef struct {uint32_t track_id;} cover_job_t;
 static struct {
     bool initialized,active,stopping;
@@ -59,8 +59,8 @@ static void populate(void)
 {
     CHECK(!allocations);memset(&cover,0,sizeof(cover));cover.initialized=true;
     cover.ready=epd_app_alloc(sizeof(*cover.ready),EPD_APP_PSRAM);cover.ready->track_id=7;
-    cover.image=(music_cover_image_t){epd_app_alloc(16,EPD_APP_PSRAM),4,2};
-    for(unsigned i=0;i<8;++i)cover.image.pixels[i]=(uint16_t)(i+100);
+    cover.image=(music_cover_image_t){epd_app_alloc(8,EPD_APP_PSRAM),4,2};
+    for(unsigned i=0;i<8;++i)cover.image.pixels[i]=(uint8_t)(i+100);
     library.entries=epd_app_alloc(sizeof(*library.entries),EPD_APP_PSRAM);library.count=library.capacity=1;
     library.entries[0].path=epd_app_alloc(32,EPD_APP_PSRAM);
     library.entries[0].name=epd_app_alloc(16,EPD_APP_PSRAM);

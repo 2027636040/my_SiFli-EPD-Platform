@@ -236,7 +236,6 @@ static void epd_reader_background_pause(bool paused) { (void)paused; }
 static void document_view_cancel_pending(void) {}
 static void document_view_seek(unsigned page) { (void)page; ++turns; }
 static void epd_reader_turn(int direction) { (void)direction; ++turns; }
-static bool epd_reader_render_image_init(void) { return true; }
 static void lv_draw_wait_for_finish(void) {}
 #include "cache_bridge.h"
 /* PRODUCTION */
@@ -249,6 +248,8 @@ static uint32_t open_trace_worker_begin(void) { return 0; }
 static void open_trace_worker_mark(uint32_t trace,unsigned stage) { (void)trace;(void)stage; }
 #define OPEN_SHELF_DONE 0
 #define OPEN_READER_DONE 1
+static void epd_reader_worker_bind(epd_service_t *service) { (void)service; }
+static rt_int32_t epd_reader_worker_delay(void) { return -1; }
 static bool epd_reader_worker_step(epd_service_t *service) {
     (void)service;CHECK(++priority_reader_rounds<200);
     CHECK(io_read_bytes>priority_read_mark&&io_read_bytes-priority_read_mark<=64u*1024u);

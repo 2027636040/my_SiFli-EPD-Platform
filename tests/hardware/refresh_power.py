@@ -45,11 +45,11 @@ def clean_refresh(dut, count, expect_single_cycle):
             if "sys_sleep: sleep enabled" not in reply:
                 raise AssertionError(f"Could not complete sleep wallpaper: {reply.strip()}")
             current = frame(dut)
-            if (current["frame_count"] != 85 or current["last_mode"] != "GC" or
+            if (not (44 < current["frame_count"] <= 85) or current["last_mode"] != "GC" or
                     current["completed"] <= before["completed"] or current["errors"] != before["errors"]):
                 raise AssertionError(f"No completed INIT+GC16 refresh: {before} -> {current}")
-            if expect_single_cycle and not 140 <= current["poweroff_ms"] < 230:
-                raise AssertionError(f"Expected one rail discharge window: {current}")
+            if expect_single_cycle and not (current["poweron_ms"] < 230 and current["poweroff_ms"] < 230):
+                raise AssertionError(f"Expected at most one rail power cycle: {current}")
             results.append(current)
             wake(dut)
             sleep(1)

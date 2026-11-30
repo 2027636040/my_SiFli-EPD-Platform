@@ -73,3 +73,9 @@ uint32_t app_memory_pressure_allocation_failed(size_t bytes) { return pressure_r
 uint32_t app_memory_pressure_allocation_failed_block(size_t bytes, size_t physical)
 { assert(physical); return app_memory_pressure_allocation_failed(bytes); }
 app_memory_pressure_status_t app_memory_pressure_query(void) { return pressure_status; }
+bool app_memory_pressure_query_generation(uint32_t generation, app_memory_pressure_status_t *out)
+{
+    if (!generation || !out || pressure_status.generation != generation) return false;
+    *out = pressure_status;
+    return true;
+}

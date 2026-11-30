@@ -1,0 +1,4 @@
+#ifndef NOTES_RECORD_HOST_RTM_H
+#define NOTES_RECORD_HOST_RTM_H
+#define RTM_EXPORT(x)
+#endif

@@ -21,7 +21,7 @@ void *epd_app_realloc(void *old,size_t bytes,epd_app_memory_t region)
 #define COVER_CHUNK 4096u
 #define ENTRY_IO_BYTES 4096u
 #define LV_IMAGE_HEADER_MAGIC 1
-#define LV_COLOR_FORMAT_RGB565 2
+#define LV_COLOR_FORMAT_L8 6
 typedef int epd_service_t;
 typedef int storage_volume_t;
 typedef struct { uint64_t used, total; } storage_info_t;

@@ -63,6 +63,12 @@ uint32_t app_memory_pressure_allocation_failed_block(size_t bytes, size_t physic
     return pressure_publish(bytes, true);
 }
 app_memory_pressure_status_t app_memory_pressure_query(void) { return pressure_status; }
+bool app_memory_pressure_query_generation(uint32_t generation, app_memory_pressure_status_t *out)
+{
+    if (!generation || !out || pressure_status.generation != generation) return false;
+    *out = pressure_status;
+    return true;
+}
 static rt_err_t recovery_sleep(rt_int32_t ms)
 {
     assert(!irq_depth && !heap_locks && !critical_depth);

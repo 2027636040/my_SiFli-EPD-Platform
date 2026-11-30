@@ -288,7 +288,7 @@ static struct tm *localtime_r(const time_t *t, struct tm *out) { return localtim
 typedef struct { unsigned magic, cf, w, h, stride; } host_image_header_t;
 typedef struct { host_image_header_t header; unsigned data_size; const uint8_t *data; } lv_image_dsc_t;
 #define LV_IMAGE_HEADER_MAGIC 0x19u
-#define LV_COLOR_FORMAT_RGB565 0x12u
+#define LV_COLOR_FORMAT_L8 0x06u
 #define DOCUMENT_COVER_WIDTH 168u
 #define DOCUMENT_COVER_HEIGHT 220u
 typedef struct { lv_image_dsc_t image; void *memory; } document_bitmap_t;
@@ -316,7 +316,7 @@ static document_t metadata_job;
 static unsigned metadata_opens, metadata_closes, image_drops;
 static bool display_busy;
 bool epd_app_refresh_done(void) { return !display_busy; }
-#define TEST_COVER_BYTES (112u * 146u * 2u)
+#define TEST_COVER_BYTES (112u * 146u)
 static document_t *document_metadata_open(const bookshelf_item_t *file)
 {
     CHECK(file->format == DOCUMENT_EPUB || file->format == DOCUMENT_SPLIT_EPUB);
@@ -332,7 +332,7 @@ static int document_metadata_take(document_t *d, char *title, size_t capacity, d
             CHECK(cover->memory);
             memset(cover->memory, 0x5a, TEST_COVER_BYTES);
             cover->image.data = cover->memory;
-            cover->image.header=(host_image_header_t){LV_IMAGE_HEADER_MAGIC,LV_COLOR_FORMAT_RGB565,112,146,224};
+            cover->image.header=(host_image_header_t){LV_IMAGE_HEADER_MAGIC,LV_COLOR_FORMAT_L8,112,146,112};
             cover->image.data_size=TEST_COVER_BYTES;
         }
     }

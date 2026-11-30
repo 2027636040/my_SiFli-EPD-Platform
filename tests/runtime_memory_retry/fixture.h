@@ -27,6 +27,13 @@ app_memory_pressure_status_t app_memory_pressure_query(void)
     s.min_available=memory_need; s.available=3000000;
     return s;
 }
+bool app_memory_pressure_query_generation(uint32_t generation, app_memory_pressure_status_t *out)
+{
+    app_memory_pressure_status_t s = app_memory_pressure_query();
+    if (!generation || !out || s.generation != generation) return false;
+    *out = s;
+    return true;
+}
 static void rt_thread_mdelay(unsigned milliseconds)
 {
     (void)milliseconds; ++memory_waits;

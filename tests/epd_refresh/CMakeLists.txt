@@ -21,7 +21,11 @@ if(EPD_TEST_SDK_DRIVER)
 else()
     target_include_directories(epd_refresh_tests PRIVATE "${ROOT}/SiFli-SDK/customer/peripherals/display/epd_e0470a03")
     target_compile_definitions(epd_refresh_tests PRIVATE LCD_FB_USING_NONE LCD_USING_EPD_E0470A03_V10_57)
-    set(DRIVER_CASE chunk_frame reader_landscape_prepared app_switch_prepared input_status_prepared retry_success retry_stop
+    set(DRIVER_CASE chunk_frame reader_landscape_prepared app_switch_prepared input_status_prepared
+        animation_pipe_prepared animation_pipe_abort_paths_prepared animation_pipe_idle_and_watchdog_prepared
+        animation_busy_status_mixed_prepared animation_refcount_and_app_scope_prepared slider_pipe_prepared
+        unlock_fast_settle_prepared
+        retry_success retry_stop
         retry_success_prepared retry_stop_prepared retry_stop_locked
         retry_stop_locked_prepared retry_newer_dirty retry_newer_prepared
         retry_external_during_retry retry_external_during_retry_prepared
@@ -41,7 +45,7 @@ endif()
 enable_testing()
 foreach(case ${DRIVER_CASE} idle_dirty busy_release flushing_gate sdk_busy_gate maintenance maintenance_rearm
              maintenance_paused lock_deadline lock_interaction lock_hold lock_background full_locked
-             slider_deadline slider_release one_shot synchronous_rearm empty_idle deferred modes app_switch
+             slider_deadline slider_release slider_a2_settle animation_a2_settle animation_busy_status_mixed one_shot synchronous_rearm empty_idle deferred modes app_switch
              input_regions input_status first_frame_deadline first_frame_interaction reader_landscape_fallback)
     add_test(NAME refresh_${case} COMMAND epd_refresh_tests "${case}")
     set_tests_properties(refresh_${case} PROPERTIES TIMEOUT 10)

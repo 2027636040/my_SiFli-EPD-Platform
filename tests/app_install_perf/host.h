@@ -66,9 +66,12 @@ typedef struct { const char *locale; } host_lang_t;
 typedef const host_lang_t *lv_i18n_lang_pack_t;
 typedef void *lv_ext_res_mng_t;
 #define LV_RES_OK 0
+#define EPD_APP_MAX_WIDGETS 2u
+typedef struct { char id[24]; char title[32]; uint8_t tpl; uint8_t size_mask; } epd_app_widget_decl_t;
 typedef struct {
     char id[32], name[48]; const void *icon; char icon_file[160];
-    bool has_settings, resources_only, background, handles_content, lockscreen;
+    bool has_settings, resources_only, background, handles_content, lockscreen, sleep_cover;
+    uint8_t widget_count; epd_app_widget_decl_t widgets[EPD_APP_MAX_WIDGETS];
     uint32_t version, data_version; char build_id[65]; storage_volume_t volume;
 } epd_app_entry_t;
 static int ui_icon_album;

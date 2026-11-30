@@ -281,7 +281,7 @@ static void check_redesign(const char *directory)
     AUDIT_CHECK(editor.y2<toolbar.y1,"long note titles must not push the editor underneath the toolbar");
     strcpy(page->note.title,original_title);
     page->status.recording=false;keyboard_close();page->mode=LIST;rebuild();lv_obj_update_layout(page->screen);
-    page->action=0;click_at(285,1138);AUDIT_CHECK(page->action==0,"floating toolbar gaps must not open a note underneath");page->action=0;
+    page->action=0;click_at(458,1138);AUDIT_CHECK(page->action==0,"floating toolbar gaps must not open a note underneath");page->action=0;
 
     strcpy(page->notebook,"工作");page->mode=NOTEBOOKS;rebuild();do_action(A_FILTER,2);rebuild();
     AUDIT_CHECK(!page->notebook[0],"drawer trash view must show notes from every notebook");
@@ -436,7 +436,7 @@ int main(int argc,char **argv){
         if(page->keyboard)check_shared_keyboard();
         if(page->composer){assert(page->composer->count>0);assert(lv_obj_get_height(page->composer->viewport)>100);}
         capture(argv[2],names[scene]);
-        if(scene==0){click_at(447,1138);assert(page->action==A_NEW);page->action=0;click_at(70,380);assert(page->action==A_OPEN);page->action=0;
+        if(scene==0){click_at(562,1138);assert(page->action==A_NEW);page->action=0;click_at(354,1138);assert(page->action==A_HOME_REC);page->action=0;click_at(70,380);assert(page->action==A_OPEN);page->action=0;
             assert(!back_requests);check_notebook_switching(argv[2]);check_notebook_background_updates();}
         if(scene==4){lv_area_t area;lv_obj_get_coords(page->composer->canvas,&area);click_at(area.x1+35,area.y1+15);assert(page->action==A_FOCUS);page->action=0;}
         if(scene==5){

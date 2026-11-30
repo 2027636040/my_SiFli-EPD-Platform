@@ -1,0 +1,4 @@
+#ifndef NOTES_RECORD_HOST_STORAGE_INTERNAL_H
+#define NOTES_RECORD_HOST_STORAGE_INTERNAL_H
+#include "storage.h"
+#endif

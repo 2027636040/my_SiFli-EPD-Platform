@@ -95,7 +95,7 @@ static void driver_stats_checks(void)
     CHECK(sends == sent && callbacks == completed);
     drain();
     CHECK(panel_stats.completed == 1 && panel_stats.gl == 1 &&
-          panel_stats.frame_count + panel_stats.skipped_frames == 29);
+          panel_stats.frame_count + panel_stats.skipped_frames == 44);
     CHECK(panel_stats.timing.scan == panel_stats.frame_count * 7);
     CHECK(panel_stats.elapsed_ms < host_tick - started);
     CHECK(panel_stats.elapsed_ms == panel_stats.timing.eof + 5);

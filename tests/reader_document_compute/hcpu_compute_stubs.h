@@ -115,7 +115,7 @@ int epd_reader_render_command(epd_reader_render_t r, const rr_command *command, 
     assert(r && !r->active && current_document->image_render == r);
     assert(!irq_depth && !storage_depth);
     r->active = true;
-    if (command->operation == RR_SCALE_GRAY4_TO_RGB565 && render_step_probe) render_step_probe();
+    if (command->operation == RR_SCALE_GRAY4 && render_step_probe) render_step_probe();
     if (r->cancelled || (cancel && cancel(u))) { r->active = false; return EPD_COMPUTE_CANCELLED; }
     rr_command c = *command; c.id = ++r->id;
     rr_result result; int rc;

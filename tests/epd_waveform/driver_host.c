@@ -101,8 +101,8 @@ static unsigned clean_bytes;
 static const int epd_e0470a03_gyd7n6_config=1;
 static unsigned sends,completions,fail_send_at,fail_complete_at,callbacks,power_ons,power_offs;
 static unsigned overflow_complete_at;
-static unsigned power_good_waits, vcom_resumes;
-static bool fail_power;
+static unsigned power_good_waits, vcom_resumes, standby_offs, standby_drops;
+static bool fail_power, mock_tps_standby;
 static rt_tick_t rail_start;
 static int modes_seen[1024];
 static void BSP_LCD_PowerUp(void){++power_ons;}
@@ -131,10 +131,23 @@ static void tps_finish_powerdown(rt_tick_t vcom_at){
     rt_tick_t elapsed=host_tick-vcom_at;
     if(elapsed<5)host_tick+=5-elapsed;
     host_tick+=155;
+    mock_tps_standby=false;
     ++power_offs;
 }
+static void tps_finish_standby(rt_tick_t vcom_at){
+    rt_tick_t elapsed=host_tick-vcom_at;
+    if(elapsed<5)host_tick+=5-elapsed;
+    host_tick+=155;
+    mock_tps_standby=true;
+    ++standby_offs;
+    ++power_offs;
+}
+static void tps_drop_standby(void){
+    if(mock_tps_standby){mock_tps_standby=false;++standby_drops;}
+}
+static bool tps_in_standby(void){return mock_tps_standby;}
 static void tps_enter_sleep(void){tps_finish_powerdown(tps_disable_vcom());}
-static int tps_start_powerup(void){rail_start=host_tick;host_tick+=3;return RT_EOK;}
+static int tps_start_powerup(void){rail_start=host_tick;if(!mock_tps_standby)host_tick+=3;return RT_EOK;}
 static int tps_wait_powerup(void){++power_good_waits;rt_tick_t elapsed=host_tick-rail_start;if(elapsed<17)host_tick+=17-elapsed;return fail_power?-1:RT_EOK;}
 static bool tps_rails_good(void){return !fail_power;}
 static void tps_enable_vcom(void){++vcom_resumes;host_tick+=2;}
@@ -144,6 +157,7 @@ static int rt_sem_take(struct rt_semaphore*s,int t){(void)t;CHECK(s->count);--s-
 static rt_thread_t rt_thread_create(const char*n,void(*f)(void*),void*p,int stack,int prio,int tick){(void)n;(void)f;(void)p;(void)stack;(void)prio;(void)tick;return (void*)1;}
 static int rt_thread_startup(rt_thread_t t){(void)t;return 0;}
 static void *epd_app_alloc(size_t n,int place){(void)place;return malloc(n);}
+static void epd_app_free(void *p){free(p);}
 static rt_device_t rt_device_find(const char*n){(void)n;return (void*)1;}
 static void rt_device_set_tx_complete(rt_device_t d,rt_err_t(*f)(rt_device_t,void*)){(void)d;(void)f;}
 static struct rt_device_graphic_ops *rt_graphix_ops(rt_device_t d){(void)d;return NULL;}
@@ -155,9 +169,9 @@ static LCDC_HandleTypeDef lcd;
 static void complete_callback(LCDC_HandleTypeDef*l){(void)l;++callbacks;}
 static void reset(void){
  fail_power=false;fail_send_at=fail_complete_at=overflow_complete_at=0;sends=completions=callbacks=power_ons=0;
- delay_hook=NULL;power_good_waits=vcom_resumes=0;
+ delay_hook=NULL;power_good_waits=vcom_resumes=standby_offs=standby_drops=0;mock_tps_standby=false;
  memset(&lcd,0,sizeof(lcd));lcd.Layer[0].data_format=LCDC_PIXEL_FORMAT_A4;lcd.XferCpltCallback=complete_callback;
- LCD_Init(&lcd);epd_display_set_rail_keepalive_ms(0);power_offs=0;memset(mixed,0x77,sizeof(mixed));shadow_known=true;
+ LCD_Init(&lcd);epd_display_set_rail_keepalive_ms(0);power_offs=0;standby_offs=0;standby_drops=0;memset(mixed,0x77,sizeof(mixed));shadow_known=true;
  epd_wave_submit_frame(EPD_DRAW_MODE_FULL);CHECK(epd_wave_table_get_frames(28,EPD_DRAW_MODE_AUTO)==44);epd_wave_finish_frame(NULL,0,true);
 }
 static unsigned at(unsigned y){return (PANEL_HEIGHT-1)*PANEL_WIDTH+y;}
@@ -190,9 +204,418 @@ static void expire_rail_timer(void)
 static void complete_peer_powerdown(void)
 {
     CHECK(powering_off && powered);
-    finish_power_off(last_vcom_off_at);
+    finish_power_off(last_vcom_off_at, standby_hot_enabled);
     powering_off = false;
     delay_hook = NULL;
+}
+static unsigned ingest_barrier_spins;
+static uint32_t ingest_barrier_idx;
+static void complete_inflight_ingest(void)
+{
+    ++ingest_barrier_spins;
+    /* Must NOT free pipe_tiles or retire mixed[] while an ingest is in flight! */
+    CHECK(pipe_closing && pipe_tiles != NULL && mixed[ingest_barrier_idx] != 0x00u);
+    /* New ingest/commit callers must be rejected immediately once pipe_closing is set. */
+    uint8_t px = 0x00u;
+    uint8_t before = mixed[0];
+    epd_display_pipe_l8_landscape(&px, 1, 0, 0, 0, 0);
+    epd_display_pipe_l8_portrait(&px, 1, 0, 0, 0, 0);
+    epd_display_pipe_commit();
+    CHECK(mixed[0] == before);
+    if (ingest_barrier_spins >= 2u)
+    {
+        pipe_ingest_busy = 0u;
+        delay_hook = NULL;
+    }
+}
+
+static void driver_p0_checks(void)
+{
+    /* 1. Default partial mode is GL16 (Mode 5, 44f with 10B+28W balanced erase),
+     * while explicit GL16_FAST keeps anti-stiction 4B+22W pre-shake by default
+     * (27 scanned, 2 skipped) and preshake=0 skips 9 leading HOLDs (19 scanned, 10 skipped). */
+    reset();
+    memset(mixed, 0xff, sizeof(mixed));
+    mixed[at(0)] = 0x00; /* black pixel to erase -> 0x0F */
+    request(0, 15, EPD_DRAW_MODE_AUTO);
+    drain();
+    CHECK(frame_succeeded && ref57_wave_get_selected_mode() == WAVE_MODE_PARTIAL);
+    CHECK(panel_stats.frame_count + panel_stats.skipped_frames == 44);
+
+    epd_wave_set_mode(EPD_WAVE_GL16_FAST);
+    mixed[at(0)] = 0x00;
+    request(0, 15, EPD_DRAW_MODE_AUTO);
+    drain();
+    CHECK(frame_succeeded && ref57_wave_get_selected_mode() == EPD_WAVE_GL16_FAST);
+    CHECK(panel_stats.frame_count == 27 && panel_stats.skipped_frames == 2);
+
+    ref57_wave_set_fast_profile(10, 14, 2, 4, 7, 0, false);
+    mixed[at(0)] = 0x00;
+    request(0, 15, EPD_DRAW_MODE_AUTO);
+    drain();
+    CHECK(frame_succeeded && panel_stats.frame_count == 19 && panel_stats.skipped_frames == 10);
+    ref57_wave_set_fast_profile(12, 14, 2, 4, 7, 3, true);
+    epd_wave_set_mode(-1);
+
+    /* 2. Strict zero-DC bipolar DU_FAST (12B / 2B+14W = 17 ph) and A2_ULTRA (4B / 3B+7W = 11 ph):
+     * verify Sigma-DC == 0 across 14 C / 28 C / 40 C, trailing HOLD trim, mandatory all-HOLD
+     * discharge, <10 C cold fallback, >=36 C warm scaling, zero-DC bipolar landing polish,
+     * and cumulative depolarization GC16 auto-promotion. */
+    reset();
+    memset(mixed, 0xff, sizeof(mixed));
+    uint32_t check_lut[256];
+    const int test_temps[] = {14, 28, 40};
+    for (unsigned ti = 0; ti < 3u; ++ti) {
+        epd_wave_set_temperature(test_temps[ti]);
+        for (int m = EPD_WAVE_DU_FAST; m <= EPD_WAVE_A2_ULTRA; ++m) {
+            CHECK(ref57_wave_prepare_mode(m) == 0);
+            uint32_t nf = ref57_wave_get_frames();
+            CHECK(nf >= 6u);
+            int dc_wb = 0, dc_bw = 0;
+            for (uint32_t f = 0; f < nf; ++f) {
+                ref57_wave_fill_lut(check_lut, f);
+                uint32_t c_wb = check_lut[0xf0] & 3u, c_bw = check_lut[0x0f] & 3u;
+                if (f + 1u == nf) {
+                    for (unsigned i = 0; i < 256u; ++i) CHECK((check_lut[i] & 3u) == 0u);
+                }
+                if (c_wb == 1u) ++dc_wb; else if (c_wb == 2u) --dc_wb;
+                if (c_bw == 1u) ++dc_bw; else if (c_bw == 2u) --dc_bw;
+            }
+            CHECK(dc_wb > 0 && dc_bw < 0 && dc_wb + dc_bw == 0); /* Strict Sigma-DC == 0! */
+        }
+    }
+    epd_wave_set_temperature(28);
+    request(0, 0, EPD_DRAW_MODE_FAST);
+    drain();
+    CHECK(frame_succeeded && ref57_wave_get_selected_mode() == EPD_WAVE_DU_FAST);
+    /* W->B only takes 12B + 1 HOLD = 13 phases (4 trailing HOLDs trimmed automatically). */
+    CHECK(panel_stats.frame_count == 13 && panel_stats.skipped_frames == 4);
+    int bw_b = 0, bw_w = 0, wb_b = 0;
+    for (uint32_t f = 0; f < 17u; ++f) {
+        ref57_wave_fill_lut(check_lut, f);
+        uint32_t c_bw = check_lut[0x0f] & 3u, c_wb = check_lut[0xf0] & 3u;
+        if (f == 16u) {
+            for (unsigned i = 0; i < 256u; ++i) CHECK((check_lut[i] & 3u) == 0u);
+        }
+        if (c_bw == 1u) ++bw_b; else if (c_bw == 2u) ++bw_w;
+        if (c_wb == 1u) ++wb_b;
+    }
+    CHECK(bw_b == 2 && bw_w == 14 && wb_b == 12 && wb_b + bw_b - bw_w == 0);
+
+    /* B->W via A2_ULTRA runs bipolar 3B + 7W + 1 HOLD = 11 phases (net -4 == -(4B)) and records polish. */
+    if (!fast_erased_mask) CHECK(epd_display_prepare_init());
+    request(0, 15, EPD_DRAW_MODE_A2);
+    drain();
+    CHECK(frame_succeeded && ref57_wave_get_selected_mode() == EPD_WAVE_A2_ULTRA);
+    CHECK(panel_stats.frame_count == 11 && panel_stats.skipped_frames == 0);
+    CHECK(fast_polish_pending && mixed[at(0)] == 0xff);
+    ref57_wave_fill_lut(check_lut, 10u);
+    for (unsigned i = 0; i < 256u; ++i) CHECK((check_lut[i] & 3u) == 0u);
+
+    /* Subsequent pure settle frame promotes to GL16 (zero full-screen flash) and runs
+     * vendor-calibrated strict zero-DC bipolar polish (+18B/-18W + 1 HOLD = 37 phases @ 28C). */
+    unsigned before_completed = panel_stats.completed;
+    request(0, 15, EPD_DRAW_MODE_AUTO);
+    CHECK(mixed[at(0)] == 0x0f && polish_slot == 0x0f && !fast_polish_pending);
+    int pol_dc = 0;
+    unsigned pol_b = 0, pol_w = 0;
+    uint32_t pol_total = ref57_wave_get_frames();
+    for (uint32_t f = 0; f < pol_total; ++f) {
+        epd_wave_table_fill_lut(check_lut, f);
+        apply_polish_lut_override(check_lut, f);
+        uint32_t c = check_lut[polish_slot] & 3u;
+        if (c == 1u) { ++pol_b; ++pol_dc; } else if (c == 2u) { ++pol_w; --pol_dc; }
+    }
+    CHECK(pol_b == 18 && pol_w == 18 && pol_dc == 0); /* Strict Sigma-DC == 0 vendor 18B/18W polish! */
+    drain();
+    CHECK(frame_succeeded && panel_stats.completed == before_completed + 1 &&
+          ref57_wave_get_selected_mode() == 5 &&
+          panel_stats.frame_count == 37 && mixed[at(0)] == 0xff && polish_slot == 0);
+
+    /* Mixed settle (real pixel change + fast-erased polish) picks a free polish slot (0xEF)
+     * without disturbing real transitions, and still enforces strict Sigma-DC == 0 on polish. */
+    request(1, 0, EPD_DRAW_MODE_A2); drain();
+    request(1, 15, EPD_DRAW_MODE_A2); drain();
+    CHECK(fast_polish_pending && mixed[at(1)] == 0xff);
+    request(2, 0, EPD_DRAW_MODE_AUTO); /* Real W->B on pixel 2 + polish on pixel 1! */
+    CHECK(polish_slot == 0xef && mixed[at(1)] == 0xef && mixed[at(2)] == 0xf0);
+    drain();
+    CHECK(frame_succeeded && mixed[at(1)] == 0xff && mixed[at(2)] == 0x00 && polish_slot == 0);
+
+    /* Cold (<10 C) auto-fallback from A2_ULTRA to vendor DU (Mode 1). */
+    epd_wave_set_temperature(5);
+    request(0, 0, EPD_DRAW_MODE_A2);
+    drain();
+    CHECK(frame_succeeded && ref57_wave_get_selected_mode() == 1);
+    CHECK(panel_stats.frame_count + panel_stats.skipped_frames == 58);
+
+    /* Warm (>=36 C) scaling keeps strict zero-DC: 4B vs 2B+6W -> 2+6+1=9 phases. */
+    epd_wave_set_temperature(38);
+    request(0, 15, EPD_DRAW_MODE_A2);
+    drain();
+    CHECK(frame_succeeded && ref57_wave_get_selected_mode() == EPD_WAVE_A2_ULTRA);
+    CHECK(panel_stats.frame_count == 9 && ref57_wave_polish_half_phases() == 12);
+    epd_wave_set_temperature(28);
+    CHECK(ref57_wave_polish_half_phases() == 18);
+    clear_fast_polish();
+
+    /* Cumulative depolarization guard: reaching threshold promotes next calm settle to GC16. */
+    fast_depol_budget = 0;
+    fast_depol_threshold = 3;
+    request(0, 0, EPD_DRAW_MODE_A2); drain();
+    request(0, 15, EPD_DRAW_MODE_A2); drain();
+    request(0, 0, EPD_DRAW_MODE_A2); drain();
+    CHECK(fast_depol_budget == 3);
+    request(0, 15, EPD_DRAW_MODE_AUTO);
+    drain();
+    CHECK(frame_succeeded && ref57_wave_get_selected_mode() == 0 && fast_depol_budget == 0);
+    fast_depol_threshold = EPD_DEPOL_THRESHOLD_DEFAULT;
+
+    /* 3. ACTIVE_VCOM short keepalive + STANDBY_HOT + epd_panel_sleep(). */
+    reset();
+    epd_display_set_rail_keepalive_ms(1250);
+    epd_display_set_vcom_keepalive_ms(150);
+    request(0, 0, EPD_DRAW_MODE_A2);
+    drain();
+    CHECK(frame_succeeded && powered && vcom_active && rail_idle_timer->armed && rail_idle_timer->period == 150);
+    request(1, 0, EPD_DRAW_MODE_A2);
+    CHECK(vcom_resumes == 0 && power_ons == 1 && power_good_waits == 1);
+    drain();
+    /* First timer expiry drops VCOM and re-arms remaining rail keepalive (1100 ms). */
+    expire_rail_timer();
+    CHECK(vcom_timeout_req && powered && vcom_active);
+    pump_finish();
+    CHECK(powered && !vcom_active && rail_idle_timer->armed && rail_idle_timer->period == 1100);
+    /* Second timer expiry enters STANDBY_HOT (rails off, WAKEUP stays high). */
+    expire_rail_timer();
+    CHECK(idle_poweroff_req && powered);
+    pump_finish();
+    CHECK(!powered && epd_panel_idle() && standby_offs == 1 && mock_tps_standby);
+    /* Deep sleep hook drops STANDBY_HOT to COLD_SLEEP immediately. */
+    epd_panel_sleep();
+    CHECK(!mock_tps_standby && standby_drops == 1);
+    puts("PASS: P0.5 GL16_FAST preshake default, asymmetric DU_FAST/A2_ULTRA, automatic settle polish, ACTIVE_VCOM and STANDBY_HOT");
+
+    /* 4. 85.4 Hz Pipelined Ring-LUT engine (30-42+ Hz animation):
+     * verify 240-state bijection, diagonal 16-gray preservation, overlapping
+     * multi-epoch drives, mid-flight reversal, wraparound retirement, and polish. */
+    reset();
+    if (!fast_erased_mask) CHECK(epd_display_prepare_init());
+    /* Verify bijection: every non-diagonal index 0..239 produces a unique non-diagonal byte. */
+    uint8_t seen[256] = {0};
+    for (uint32_t i = 0; i < 240u; ++i) {
+        uint8_t code = pipe_encode_idx(i);
+        CHECK((code >> 4) != (code & 15u));
+        CHECK(!seen[code]);
+        seen[code] = 1;
+    }
+    /* Set up screen: white everywhere, mid-gray 0x55 at (2, 0) untouched, black at (1, 0). */
+    memset(mixed, 0xff, sizeof(mixed));
+    mixed[0] = 0xff; /* landscape (0,0) white */
+    mixed[1] = 0x00; /* landscape (1,0) black */
+    mixed[2] = 0x55; /* landscape (2,0) untouched mid-gray */
+    epd_display_set_rail_keepalive_ms(1250);
+    epd_display_set_vcom_keepalive_ms(150);
+    CHECK(epd_display_pipe_begin(4, 7, 0));
+    CHECK(epd_display_pipe_active() && pipe_subframe == 0);
+    /* Inject pixel (0,0) -> BLACK at birth_sf=1 (landscape). */
+    uint8_t black_px = 0x00, white_px = 0xff;
+    epd_display_pipe_l8_landscape(&black_px, 1, 0, 0, 0, 0);
+    epd_display_pipe_commit();
+    CHECK(mixed[0] == pipe_encode_b(1) && (lut[mixed[0]] & 3u) == 0u); /* HOLD during sf=0! */
+    /* Advance to sf=1 -> pixel (0,0) starts BLACK drive (age 0 < 4). */
+    eof(); CHECK(pipe_subframe == 1 && (lut[mixed[0]] & 3u) == 1u);
+    /* Advance to sf=2 -> inject pixel (1,0) -> WHITE at birth_sf=3 while (0,0) is STILL driving BLACK! */
+    eof(); CHECK(pipe_subframe == 2 && (lut[mixed[0]] & 3u) == 1u);
+    epd_display_pipe_l8_landscape(&white_px, 1, 1, 0, 1, 0);
+    epd_display_pipe_commit();
+    CHECK(mixed[1] == pipe_encode_w(3) && fast_polish_pending);
+    /* sf=3: BOTH pixels active simultaneously! (0,0) is BLACK (age 2), (1,0) is WHITE (age 0), (2,0) is HOLD! */
+    eof(); CHECK(pipe_subframe == 3 && (lut[mixed[0]] & 3u) == 1u &&
+                 (lut[mixed[1]] & 3u) == 2u && (lut[mixed[2]] & 3u) == 0u);
+    /* Mid-flight reversal on (0,0): flip to WHITE at birth_sf=4 (after 3 of 4 BLACK phases). */
+    epd_display_pipe_l8_landscape(&white_px, 1, 0, 0, 0, 0);
+    epd_display_pipe_commit();
+    eof(); CHECK(pipe_subframe == 4 && (lut[mixed[0]] & 3u) == 2u && (lut[mixed[1]] & 3u) == 2u);
+    /* Request clean stop and drain tail until pipeline exits. */
+    epd_display_pipe_request_stop(true);
+    unsigned guard = 0;
+    while (epd_display_pipe_active()) {
+        CHECK(++guard < 40);
+        if (!finishing) eof();
+        else pump_finish();
+    }
+    CHECK(frame_succeeded && !pipe_active && mixed[0] == 0xff && mixed[1] == 0xff && mixed[2] == 0x55);
+    CHECK(fast_polish_pending && panel_stats.last_mode == EPD_STATS_PIPE);
+    /* Next GL16_FAST settle frame automatically polishes the erased pixels (0,0) & (1,0)
+     * with strict zero-DC bipolar +6B/-6W (0xEF slot, leaving (2,0) = 0x55)! */
+    request(3, 15, EPD_DRAW_MODE_AUTO);
+    CHECK(polish_slot == 0x0f && mixed[0] == 0x0f && mixed[1] == 0x0f && mixed[2] == 0x55 && !fast_polish_pending);
+    drain();
+    CHECK(frame_succeeded && ref57_wave_get_selected_mode() == 5 && panel_stats.frame_count == 37 &&
+          mixed[0] == 0xff && mixed[1] == 0xff && mixed[2] == 0x55);
+    /* Verify strict zero-DC default pipeline (4B vs 3B+7W -> Sigma-DC == 0), tear-free
+     * mid-flight W->B->W reversal (never back-dated into currently scanning subframe cur_sf),
+     * eager retirement across > PIPE_EPOCHS (140 subframes) with zero wraparound re-fire,
+     * and auto-idle watchdog (< PIPE_EPOCHS)! */
+    memset(mixed, 0xff, sizeof(mixed));
+    CHECK(epd_display_pipe_begin(0, 0, 0));
+    CHECK(pipe_drive_b == 4 && pipe_drive_w == 7 && pipe_pre_b == 3 &&
+          (int)pipe_drive_b + (int)pipe_pre_b - (int)pipe_drive_w == 0);
+    epd_display_pipe_l8_landscape(&black_px, 1, 0, 0, 0, 0); /* birth=1 */
+    epd_display_pipe_commit();
+    eof(); CHECK(pipe_subframe == 1 && (lut[mixed[0]] & 3u) == 1u); /* +1B */
+    eof(); CHECK(pipe_subframe == 2 && (lut[mixed[0]] & 3u) == 1u); /* +2B */
+    /* Reverse to WHITE at sf=2: MUST NOT be active in cur_sf=2 (zero mid-scan tearing),
+     * then launches cleanly at birth_sf=3 with full +3B pre-shake + -7W crisp erase! */
+    epd_display_pipe_l8_landscape(&white_px, 1, 0, 0, 0, 0);
+    epd_display_pipe_commit();
+    CHECK((lut[mixed[0]] & 3u) == 0u); /* Tear-free: HOLD during currently scanning sf=2! */
+    unsigned rev_b = 0, rev_w = 0;
+    for (unsigned s = 3; s <= 14; ++s) {
+        eof();
+        uint32_t c = lut[mixed[0]] & 3u;
+        if (c == 1u) ++rev_b; else if (c == 2u) ++rev_w;
+    }
+    CHECK(rev_b == pipe_pre_b && rev_w == pipe_drive_w);
+    /* Reverse back to BLACK, then continue committing past PIPE_EPOCHS (140 subframes):
+     * pixel (0,0) must retire cleanly to 0xff and NEVER wrap around to re-fire at sf=123! */
+    epd_display_pipe_l8_landscape(&black_px, 1, 1, 0, 1, 0);
+    epd_display_pipe_commit();
+    for (unsigned s = 15; s <= 140; ++s) {
+        eof();
+        if ((s % 10u) == 0u) {
+            uint8_t toggle = ((s / 10u) & 1u) ? 0x00u : 0xffu;
+            epd_display_pipe_l8_landscape(&toggle, 1, 2, 0, 2, 0);
+            epd_display_pipe_commit();
+        }
+        if (s >= 20) CHECK(mixed[0] == 0xffu && (lut[mixed[0]] & 3u) == 0u); /* Eagerly retired; never re-fires after wrap! */
+    }
+    /* Do NOT call pipe_request_stop: verify auto-idle watchdog shuts pipeline down cleanly (< PIPE_EPOCHS)! */
+    uint32_t last_commit = pipe_last_commit_sf;
+    unsigned idle_guard = 0;
+    while (epd_display_pipe_active()) {
+        CHECK(++idle_guard < 140);
+        if (!finishing) eof();
+        else pump_finish();
+    }
+    CHECK(frame_succeeded && !pipe_active && pipe_subframe <= last_commit + PIPE_IDLE_SUBFRAMES + 4u);
+    /* Verify 1-bpp portrait shadow XOR fast-path (unaligned + multi-word + skip + flip). */
+    memset(mixed, 0xff, sizeof(mixed));
+    CHECK(epd_display_pipe_begin(4, 7, 0));
+    uint8_t prow[70];
+    memset(prow, 0xff, sizeof(prow));
+    prow[0] = 0x00; prow[33] = 0x00; prow[69] = 0x00;
+    epd_display_pipe_l8_portrait(prow, 70, 5, 10, 74, 10);
+    epd_display_pipe_commit();
+    CHECK(mixed[(PANEL_HEIGHT - 1u - 5u) * PANEL_WIDTH + 10u] == pipe_encode_b(1));
+    CHECK(mixed[(PANEL_HEIGHT - 1u - 38u) * PANEL_WIDTH + 10u] == pipe_encode_b(1));
+    CHECK(mixed[(PANEL_HEIGHT - 1u - 74u) * PANEL_WIDTH + 10u] == pipe_encode_b(1));
+    CHECK(mixed[(PANEL_HEIGHT - 1u - 6u) * PANEL_WIDTH + 10u] == 0xff);
+    eof();
+    /* Flip x=38 back to white while leaving x=5,74 black -> only x=38 updates! */
+    prow[33] = 0xff;
+    epd_display_pipe_l8_portrait(prow, 70, 5, 10, 74, 10);
+    epd_display_pipe_commit();
+    CHECK(mixed[(PANEL_HEIGHT - 1u - 5u) * PANEL_WIDTH + 10u] == pipe_encode_b(1));
+    CHECK(mixed[(PANEL_HEIGHT - 1u - 38u) * PANEL_WIDTH + 10u] != pipe_encode_b(1));
+    CHECK((mixed[(PANEL_HEIGHT - 1u - 38u) * PANEL_WIDTH + 10u] & 0x80u) != 0u);
+    /* Verify clean stop & retirement sets final black/white pixels and polish mask. */
+    prow[33] = 0x00;
+    epd_display_pipe_l8_portrait(prow, 70, 5, 10, 74, 10);
+    epd_display_pipe_commit();
+    epd_display_pipe_request_stop(false);
+    guard = 0;
+    while (epd_display_pipe_active()) {
+        CHECK(++guard < 40);
+        if (!finishing) eof();
+        else pump_finish();
+    }
+    CHECK(frame_succeeded && mixed[(PANEL_HEIGHT - 1u - 5u) * PANEL_WIDTH + 10u] == 0x00 &&
+          mixed[(PANEL_HEIGHT - 1u - 38u) * PANEL_WIDTH + 10u] == 0x00 &&
+          mixed[(PANEL_HEIGHT - 1u - 74u) * PANEL_WIDTH + 10u] == 0x00);
+    /* Verify pipe_request_stop(false) preserves fast_polish_pending for later GL16 settle! */
+    clear_fast_polish();
+    mixed[0] = 0x00u;
+    CHECK(epd_display_pipe_begin(0, 0, 0));
+    epd_display_pipe_l8_landscape(&white_px, 1, 0, 0, 0, 0);
+    epd_display_pipe_commit();
+    epd_display_pipe_request_stop(false);
+    guard = 0;
+    while (epd_display_pipe_active()) {
+        CHECK(++guard < 40);
+        if (!finishing) eof();
+        else pump_finish();
+    }
+    CHECK(frame_succeeded && fast_polish_pending);
+    if (!prepared_pixels) CHECK(epd_display_prepare_init());
+    /* Non-white gray target (#EEEEEE -> gray 14) on a fast-erased pixel must
+     * re-seed source to 0 (0x0e full W->B->gray reset), not stay 0xfe! */
+    fast_depol_budget = 0u;
+    uint8_t surface_low = 0xeeu;
+    epd_display_prepare_l8_landscape(&surface_low, 1, 0, 0, 0, 0);
+    prepared_mode = EPD_DRAW_MODE_AUTO;
+    prepared_busy = prepared_in_flight = true;
+    LCD_WriteMultiplePixels(&lcd, (const uint8_t *)&prepared_token, 0, 0, 0, 0);
+    CHECK(mixed[0] == 0x0eu && !fast_polish_pending);
+    drain();
+    CHECK(prepared_complete(prepared_lcd, &prepared_token) == RT_EOK);
+    CHECK(frame_succeeded && mixed[0] == 0xeeu);
+    /* Mid-flight W->B reversal during pre_b must launch full black drive (not retire to 0x00). */
+    memset(mixed, 0xff, sizeof(mixed));
+    CHECK(epd_display_pipe_begin(12, 14, 2));
+    CHECK(pipe_drive_b == 12 && pipe_drive_w == 14 && pipe_pre_b == 2);
+    epd_display_pipe_l8_landscape(&black_px, 1, 0, 0, 0, 0);
+    epd_display_pipe_commit();
+    eof(); /* sf=1: 1 subframe of +B */
+    epd_display_pipe_l8_landscape(&white_px, 1, 0, 0, 0, 0); /* birth=2 */
+    epd_display_pipe_commit();
+    eof(); /* sf=2: inside pre_b */
+    eof(); /* sf=3: elapsed=1 < pre_b=2 */
+    epd_display_pipe_l8_landscape(&black_px, 1, 0, 0, 0, 0);
+    epd_display_pipe_commit();
+    CHECK(mixed[0] != 0x00u && (mixed[0] >> 4) != (mixed[0] & 15u));
+    CHECK(!epd_display_can_prepare() && !epd_display_can_direct());
+    epd_display_pipe_abort();
+    /* Aborting pipe allows overlapping next-screen preparation into prepared_pixels
+     * while direct_ready stays false until pipe_active clears. */
+    CHECK(epd_display_can_prepare() && !epd_display_can_direct());
+    uint8_t prep_px = 0x00u;
+    epd_display_prepare_l8_landscape(&prep_px, 1, 2, 0, 2, 0);
+    while (epd_display_pipe_active()) {
+        if (!finishing) eof();
+        else pump_finish();
+    }
+    CHECK(frame_succeeded && mixed[0] == 0x88u);
+    prepared_mode = EPD_DRAW_MODE_FAST;
+    prepared_busy = prepared_in_flight = true;
+    LCD_WriteMultiplePixels(&lcd, (const uint8_t *)&prepared_token, 0, 0, 0, 0);
+    drain();
+    CHECK(prepared_complete(prepared_lcd, &prepared_token) == RT_EOK);
+    CHECK(frame_succeeded && mixed[2] == 0x00u);
+    clear_fast_polish();
+    /* Verify P0-2 (can_prepare/panel_idle false while pipe_active) and P0-3 (cross-thread
+     * ingest barrier waits for pipe_ingest_busy==0 before retiring mixed[] or freeing pipe_tiles). */
+    if (!prepared_pixels) CHECK(epd_display_prepare_init());
+    CHECK(epd_display_can_prepare());
+    memset(mixed, 0xff, sizeof(mixed));
+    CHECK(epd_display_pipe_begin(0, 0, 0));
+    CHECK(!epd_display_can_prepare() && !epd_display_can_direct() && !epd_panel_idle());
+    CHECK(pipe_tiles != NULL && !pipe_closing && pipe_ingest_busy == 0u);
+    epd_display_pipe_l8_landscape(&black_px, 1, 1, 0, 1, 0);
+    epd_display_pipe_commit();
+    ingest_barrier_idx = 1u;
+    CHECK(mixed[ingest_barrier_idx] != 0x00u);
+    epd_display_pipe_request_stop(false);
+    while (!finishing) eof();
+    ingest_barrier_spins = 0u;
+    pipe_ingest_busy = 1u;
+    delay_hook = complete_inflight_ingest;
+    pump_finish();
+    CHECK(!delay_hook && ingest_barrier_spins == 2u && !pipe_active && !pipe_closing &&
+          pipe_tiles == NULL && pipe_ingest_busy == 0u && mixed[ingest_barrier_idx] == 0x00u);
+    CHECK(epd_display_can_prepare());
+    puts("PASS: 85.4 Hz Ring-LUT pipeline bijection, 16-gray preservation, concurrent overlap, mid-flight reversal, auto-polish and ingest barrier");
 }
 static void driver_rail_checks(void)
 {
@@ -232,17 +655,17 @@ static void drive_to_finish(void){unsigned guard=0;while(!finishing){CHECK(++gua
 #include "driver_gray_checks.inc"
 int main(int argc,char**argv){
  CHECK(argc==2);FILE*f=fopen(argv[1],"rb");CHECK(f);bin_size=fread(bin,1,sizeof(bin),f);fclose(f);
- reset();request(0,0,EPD_DRAW_MODE_AUTO);CHECK(mixed[at(0)]==0x70&&!frame_succeeded);drain();CHECK(mixed[at(0)]==0&&shadow_known&&frame_succeeded&&callbacks==1&&sends+request_skipped==29);
+ reset();request(0,0,EPD_DRAW_MODE_AUTO);CHECK(mixed[at(0)]==0x60&&!frame_succeeded);drain();CHECK(mixed[at(0)]==0&&shadow_known&&frame_succeeded&&callbacks==1&&sends+request_skipped==44);
  // An untouched panel keeps its old gray and retries pending targets outside the next dirty rectangle.
  reset();fail_power=true;request(0,0,EPD_DRAW_MODE_AUTO);drain();CHECK(!frame_succeeded&&shadow_known&&mixed[at(0)]==0x70&&callbacks==1&&!sends);
  fail_power=false;request(1,15,EPD_DRAW_MODE_INPUT);CHECK(mixed[at(0)]==0x70&&mixed[at(1)]==0x7f);drain();CHECK(frame_succeeded&&shadow_known&&mixed[at(0)]==0&&mixed[at(1)]==0xff&&callbacks==2&&sends+request_skipped==44&&modes_seen[0]==0);
  // Any attempted scan may have moved ink. INIT must finish before claiming a white source.
- reset();fail_complete_at=1;request(0,0,EPD_DRAW_MODE_AUTO);drain();CHECK(!frame_succeeded&&!shadow_known&&mixed[at(0)]==0x70&&callbacks==1);
- fail_complete_at=0;unsigned first=sends;request(1,15,EPD_DRAW_MODE_INPUT);CHECK(recovery_init&&modes_seen[first]==3&&mixed[at(0)]==0x70);
+ reset();fail_complete_at=1;request(0,0,EPD_DRAW_MODE_AUTO);drain();CHECK(!frame_succeeded&&!shadow_known&&mixed[at(0)]==0x60&&callbacks==1);
+ fail_complete_at=0;unsigned first=sends;request(1,15,EPD_DRAW_MODE_INPUT);CHECK(recovery_init&&modes_seen[first]==3&&mixed[at(0)]==0x60);
  drive_to_finish();CHECK(!shadow_known&&callbacks==1);--finished.count;finish_request();CHECK(shadow_known&&!recovery_init&&drawing&&mixed[at(0)]==0xf0&&mixed[at(1)]==0xff&&callbacks==1);
  drain();CHECK(frame_succeeded&&shadow_known&&mixed[at(0)]==0&&mixed[at(1)]==0xff&&mixed[at(2)]==0x77&&callbacks==2&&modes_seen[sends-1]==0);
  // Failure inside recovery INIT never creates a trustworthy white state.
- reset();fail_send_at=1;request(0,0,EPD_DRAW_MODE_AUTO);drain();CHECK(!shadow_known);fail_send_at=sends+1;request(1,15,EPD_DRAW_MODE_AUTO);drain();CHECK(!shadow_known&&!frame_succeeded&&mixed[at(0)]==0x70&&callbacks==2);
+ reset();fail_send_at=1;request(0,0,EPD_DRAW_MODE_AUTO);drain();CHECK(!shadow_known);fail_send_at=sends+1;request(1,15,EPD_DRAW_MODE_AUTO);drain();CHECK(!shadow_known&&!frame_succeeded&&mixed[at(0)]==0x60&&callbacks==2);
  fail_send_at=0;request(2,3,EPD_DRAW_MODE_AUTO);CHECK(recovery_init);drain();CHECK(frame_succeeded&&mixed[at(0)]==0&&mixed[at(1)]==0xff&&mixed[at(2)]==0x33&&callbacks==3);
  // If power-good is lost between a successful INIT and GC16, retain white
  // as the physical source and retry the desired pixels without another INIT.
@@ -256,7 +679,7 @@ int main(int argc,char**argv){
  // Overflow at either boundary must not commit even with valid PTM completion.
  for(unsigned last=0;last<=1;++last){
   reset();request(0,0,EPD_DRAW_MODE_AUTO);unsigned end=last?request_frames:1;overflow_complete_at=end;drain();
-  CHECK(!frame_succeeded&&!shadow_known&&mixed[at(0)]==0x70&&callbacks==1&&sends==end);
+  CHECK(!frame_succeeded&&!shadow_known&&mixed[at(0)]==0x60&&callbacks==1&&sends==end);
   CHECK(lcd.ErrorCode==HAL_LCDC_ERROR_OVERFLOW);
   overflow_complete_at=0;first=sends;request(1,15,EPD_DRAW_MODE_INPUT);
   CHECK(lcd.ErrorCode==HAL_LCDC_ERROR_NONE&&recovery_init&&modes_seen[first]==3);
@@ -275,5 +698,6 @@ int main(int argc,char**argv){
  driver_stats_checks();
  driver_gray_checks();
  driver_rail_checks();
+ driver_p0_checks();
  puts("PASS: production driver commit, pre-scan/scan/INIT/reconstruction failures, overflow at first/final EOF and both recovery stages, sticky ErrorCode reset, retained targets and single completion");return 0;
 }

@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "board": "sf32lb57-epd-gyd7n6_hcpu",
+  "recorded_at": "2026-11-28T21:40:15",
+  "recorded_build_id": "2d9dcca1e3ca0caaac8e5b75c539877914d96249256c76821228963200427a7a",
+  "recorded_variant": "debug",
+  "thresholds": {
+    "epd_errors_max": 0,
+    "mem_protocol_errors_max": 0,
+    "net_cyclic_timers_offline_max": 0,
+    "battery_status_samples_6s_max": 2,
+    "clean_poweron_ms_max": 230,
+    "clean_poweroff_ms_max": 230,
+    "clean_frame_count_min": 45,
+    "clean_frame_count_max": 85,
+    "clean_elapsed_ms_max": 1600,
+    "console_idle_max_reply_ms": 500.0,
+    "switch_ms": {
+      "settings": {
+        "baseline_ms": 208,
+        "max_ms": 608
+      },
+      "books": {
+        "baseline_ms": 777,
+        "max_ms": 1177
+      },
+      "gallery": {
+        "baseline_ms": 465,
+        "max_ms": 865
+      }
+    },
+    "heaps": {
+      "heap": {
+        "baseline_available": 55612,
+        "min_available": 44489,
+        "max_steady_drift_bytes": 16384
+      },
+      "lv_psram": {
+        "baseline_available": 951496,
+        "min_available": 761196,
+        "max_steady_drift_bytes": 16384
+      },
+      "app_imag": {
+        "baseline_available": 9313144,
+        "min_available": 7450515,
+        "max_steady_drift_bytes": 16384
+      }
+    }
+  },
+  "measured_snapshot": {
+    "switch_ms": {
+      "settings": 208,
+      "books": 777,
+      "gallery": 465
+    },
+    "steady_switch_ms": {
+      "settings": 123,
+      "books": 604,
+      "gallery": 276
+    },
+    "clean_refresh": {
+      "samples": 2,
+      "frame_count": 79,
+      "elapsed_ms_median": 1046.5,
+      "poweron_ms_max": 55,
+      "poweroff_ms_median": 0.0,
+      "poweroff_ms_max": 0,
+      "errors": 0
+    },
+    "idle_power": {
+      "sleep_mode": "Idle Mode",
+      "links_up": 0,
+      "cyclic_timers": 0,
+      "battery_status_samples_delta": 0
+    }
+  }
+}

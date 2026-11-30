@@ -144,7 +144,7 @@ int main(void) {
     unsigned opens_before=metadata_opens,hits=cache.hits;
     seed(4);ui_bookshelf_metadata_request(0,4);publish();pump(0);
     CHECK(!decoded&&metadata_opens==opens_before&&cache.hits==hits+4&&publications==1);
-    CHECK(books[0].cover.image.header.cf==LV_COLOR_FORMAT_RGB565);
+    CHECK(books[0].cover.image.header.cf==LV_COLOR_FORMAT_L8);
     puts("PASS cold extraction persists four covers; module teardown/reload restores pixels and titles with zero decoder opens and one page publication; no source hash");
 
     opens_before=metadata_opens;file_changed(find_file(books[0].file.path,false));
@@ -205,7 +205,7 @@ int main(void) {
     puts("PASS write/commit/space failures preserve published covers; provider reclaims idle shelf pixels, protects display, and admitted reads work below the former floor");
 
     document_bitmap_t full={0};full.memory=malloc(COVER_MAX_BYTES);CHECK(full.memory);
-    full.image.header=(host_image_header_t){LV_IMAGE_HEADER_MAGIC,LV_COLOR_FORMAT_RGB565,168,220,336};
+    full.image.header=(host_image_header_t){LV_IMAGE_HEADER_MAGIC,LV_COLOR_FORMAT_L8,168,220,168};
     full.image.data=full.memory;full.image.data_size=COVER_MAX_BYTES;memset(full.memory,0x5a,COVER_MAX_BYTES);
     v=book_file_version(books[0].file.path);books_cover_cache_save(&books[0].file,&v,"max",&full);
     CHECK(books_cover_cache_worker_step(&service,false));

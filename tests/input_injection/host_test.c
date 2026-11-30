@@ -29,7 +29,7 @@ static lv_point_t clicked_point;
 static lv_dir_t gesture_dir;
 static ui_nav_action_t nav_action;
 static volatile LONG wakes, notifications;
-static bool locked, refresh_hold;
+static bool locked, refresh_hold, refresh_anim;
 static struct { bool power, recent, nav_error, nav_visible, transient_status;
     uint32_t hide_status_at, navigation_scope, navigation_popup; ui_shell_gesture_t gesture; } shell;
 typedef struct { int id; bool foreground, popup; void *feature; } page_t;
@@ -75,6 +75,13 @@ static unsigned epd_input_scope_id(void) { return 1; }
 static unsigned navigation_popup(void) { return 0; }
 static bool ui_shell_modal_visible(void) { return false; }
 static void epd_refresh_set_lock_hold(bool active) { on_ui(); refresh_hold = active; }
+static void epd_refresh_set_animation(bool active) { on_ui(); refresh_anim = active; }
+static void epd_refresh_request_interaction(void) { on_ui(); }
+static void object_visible(lv_obj_t *obj, bool visible) {
+    if (!obj) return;
+    if (visible) lv_obj_remove_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+}
 static bool epd_lock_unlock(void) { on_ui(); CHECK(lv_indev_active() == pointer); ++unlocks; return true; }
 static bool epd_lock_active(void) { return locked; }
 #include "actual_handlers.inc"
@@ -176,16 +183,32 @@ static void tap_hold_cases(void)
 static void lock_cases(void)
 {
     reset(); locked = true;
-    lock_state_t lock = {0}; lock.unlock = lv_obj_create(content);
-    lv_obj_set_pos(lock.unlock, 240, 400); lv_obj_set_size(lock.unlock, 200, 120);
+    lock_state_t lock = {0};
+    lock.unlock = lv_obj_create(content);
+    lv_obj_set_pos(lock.unlock, 82, 1080); lv_obj_set_size(lock.unlock, 520, 88);
     lv_obj_remove_flag(lock.unlock, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_event_cb(lock.unlock, lock_unlock_event, LV_EVENT_ALL, NULL);
+    lock.slide_label = lv_label_create(lock.unlock);
+    lock.thumb = lv_obj_create(lock.unlock);
+    lv_obj_set_pos(lock.thumb, 7, 7); lv_obj_set_size(lock.thumb, 108, 74);
+    lv_obj_remove_flag(lock.thumb, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lock.thumb_min_x = 7; lock.thumb_max_x = 520 - 108 - 7;
+    lv_obj_add_event_cb(lock.unlock, lock_slider_event, LV_EVENT_ALL, NULL);
     page.id = UI_PAGE_LOCK; page.foreground = true; page.feature = &lock;
-    run(request(EPD_INPUT_TEST_TAP, 340, 460, 340, 460, 80)); CHECK(!unlocks && !refresh_hold);
-    run(request(EPD_INPUT_TEST_HOLD, 340, 460, 340, 460, 700)); CHECK(unlocks == 1 && !refresh_hold);
-    run(request(EPD_INPUT_TEST_SWIPE, 340, 460, 500, 460, 700)); CHECK(unlocks == 1 && !refresh_hold);
+    /* Short tap on thumb: rejected, motion released */
+    run(request(EPD_INPUT_TEST_TAP, 130, 1124, 130, 1124, 80));
+    CHECK(!unlocks && !refresh_hold && !refresh_anim);
+    /* Right-side accidental touch away from thumb: ignored */
+    run(request(EPD_INPUT_TEST_TAP, 540, 1124, 540, 1124, 80));
+    CHECK(!unlocks && !refresh_hold && !refresh_anim);
+    /* Partial slide (< 85%): springs back, does not unlock */
+    run(request(EPD_INPUT_TEST_SWIPE, 130, 1124, 310, 1124, 180));
+    for (unsigned i = 0; i < 30; ++i) { lv_timer_handler(); step(10); }
+    CHECK(!unlocks && !refresh_hold && !refresh_anim && lv_obj_get_x(lock.thumb) == lock.thumb_min_x);
+    /* Full slide (>= 85%): unlocks immediately and releases 42 Hz motion + lock hold */
+    run(request(EPD_INPUT_TEST_SWIPE, 130, 1124, 560, 1124, 240));
+    CHECK(unlocks == 1 && !refresh_hold && !refresh_anim);
     lv_obj_delete(lock.unlock); page.feature = NULL; locked = false;
-    puts("PASS production lock callback: short tap rejected, long hold unlocks, drag rejected");
+    puts("PASS production 42Hz slide-to-unlock: tap/right-edge/partial rejected, >=85% slide unlocks");
 }
 static void swipe_cases(void)
 {

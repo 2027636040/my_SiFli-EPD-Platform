@@ -13,6 +13,7 @@
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); abort(); } } while (0)
 enum { UI_SETTING_TOUCH };
+enum { shell_touch_unlocked };
 static bool epd_keyboard_back(lv_obj_t *owner);
 static bool ui_navigation_cancel(void) { return false; }
 static bool ui_shell_locked(void) { return false; }
@@ -20,6 +21,9 @@ static void ui_shell_lock(void) {}
 static void ui_shell_power_menu(void) {}
 static void frontlight_wake(void) {}
 static bool ui_settings_enabled(int setting) { (void)setting; return true; }
+static bool ui_settings_set(int setting, int value) { (void)setting; (void)value; return true; }
+static const char *epd_get_str(int id) { (void)id; return ""; }
+void epd_app_toast(const char *text, uint32_t duration_ms) { (void)text; (void)duration_ms; }
 static bool epd_power_sleeping(void) { return false; }
 static bool epd_power_key_wakeup(void) { return false; }
 static void epd_power_notify(void) {}
@@ -72,6 +76,10 @@ void epd_memory_owner_leave(epd_memory_owner_t previous)
         closed[1] = true;
     }
 }
+bool epd_memory_owner_retain_trusted(epd_memory_owner_t owner) { return epd_memory_owner_retain(owner); }
+void epd_memory_owner_release_trusted(epd_memory_owner_t owner) { epd_memory_owner_release(owner); }
+epd_memory_owner_t epd_memory_owner_enter_trusted(epd_memory_owner_t owner) { return epd_memory_owner_enter(owner); }
+void epd_memory_owner_leave_trusted(epd_memory_owner_t previous) { epd_memory_owner_leave(previous); }
 bool epd_memory_owner_get(epd_memory_owner_t owner, epd_memory_owner_snapshot_t *out)
 {
     if (owner >= 16 || (owner && !refs[owner])) return false;

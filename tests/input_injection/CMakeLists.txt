@@ -15,7 +15,7 @@ add_executable(input_injection_tests host_test.c "${GENERATED}/actual_handlers.i
     "${REPO}/src/ui/ui_shell_model.c")
 target_include_directories(input_injection_tests PRIVATE host "${GENERATED}" "${REPO}/src/platform" "${REPO}/src/ui")
 target_include_directories(input_injection_tests SYSTEM PRIVATE "${REPO}/SiFli-SDK/external/lvgl_v9")
-target_compile_definitions(input_injection_tests PRIVATE EPD_INPUT_TEST_ENABLED=1 RT_USING_FINSH)
+target_compile_definitions(input_injection_tests PRIVATE EPD_INPUT_TEST_ENABLED=1 RT_USING_FINSH EPD_DEBUG_CONSOLE=1)
 target_link_libraries(input_injection_tests PRIVATE lvgl_host)
 add_executable(input_injection_disabled disabled_test.c "${REPO}/src/platform/epd_input_test.c")
 target_include_directories(input_injection_disabled PRIVATE "${REPO}/src/platform")

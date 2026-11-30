@@ -114,7 +114,7 @@ static void pixels_equal(const epd_compute_buffer_t *frame,const void *expected,
 { assert(!memcmp(frame->data,expected,n)); }
 static void cache_cases(void)
 {
-    rr_frame f={800,1000,1600, RR_FORMAT_RGB565}; epd_compute_buffer_t frame, source;
+    rr_frame f={800,1000,800, RR_FORMAT_L8}; epd_compute_buffer_t frame, source;
     assert(epd_compute_buffer_alloc(&frame,f.stride*f.height));
     assert(epd_compute_buffer_alloc(&source,f.stride*f.height));
     cache_t *fm=mapping((uintptr_t)frame.data,frame.capacity), *sm=mapping((uintptr_t)source.data,source.capacity);
@@ -128,7 +128,7 @@ static void cache_cases(void)
         rr_command_init(&q,RR_BLIT_A8,f); q.width=q.src_width=32; q.height=q.src_height=32; q.src_stride=32;
         q.x=(int32_t)((i*37)%768); q.y=(int32_t)((i*29)%968);
         assert(command(client,&q,&source,1024)==0);
-        for(unsigned y=0;y<32;++y)memset(reference+(q.y+y)*f.stride+q.x*2,0,64);
+        for(unsigned y=0;y<32;++y)memset(reference+(q.y+y)*f.stride+q.x,0,32);
         if(!(i%17)) {
             int16_t in[32],out[32]; for(unsigned n=0;n<32;++n)in[n]=(int16_t)(n*17);
             assert(epd_pcm_convert(audio,in,32,out,NULL,NULL)==0 && !memcmp(in,out,sizeof(in)));
@@ -140,21 +140,23 @@ static void cache_cases(void)
     printf("BYTES glyphs=200 frame=%llu legacy=%llu ratio=%.6f transport_calls=%u\n",now,old,(double)now/(double)old,calls-before);
     for(unsigned i=0;i<source.capacity;++i)((uint8_t *)source.data)[i]=(uint8_t)(i*37+11);
     initial=fm->sync; uint64_t source_before=sm->sync;
-    rr_command_init(&q,RR_BLIT_RGB565,f); q.src_width=f.width; q.src_height=f.height; q.src_stride=f.stride;
-    assert(command(client,&q,&source,source.capacity)==0);
-    pixels_equal(&frame,source.data,frame.capacity);
-    assert(fm->sync-initial==(uint64_t)frame.capacity*5 && sm->sync-source_before==(uint64_t)source.capacity*3);
-    printf("BYTES rgb565 frame=%llu source=%llu legacy_frame=%llu legacy_source=%llu\n",fm->sync-initial,sm->sync-source_before,
-           (uint64_t)frame.capacity*5*32,(uint64_t)source.capacity*3*32);
-    rr_command_init(&q,RR_SCALE_GRAY4_TO_RGB565,f);
+    rr_command_init(&q,RR_BLIT_GRAY4,f); q.src_width=f.width; q.src_height=f.height; q.src_stride=f.width/2u;
+    assert(command(client,&q,&source,q.src_stride*q.src_height)==0);
+    for(unsigned y=0;y<f.height;++y)for(unsigned x=0;x<f.width;++x) {
+        unsigned b=((uint8_t *)source.data)[y*q.src_stride+x/2u];
+        unsigned gray=((b>>(x&1?0:4))&15u)*17u;
+        assert(((uint8_t *)frame.data)[y*f.stride+x]==gray);
+    }
+    assert(fm->sync-initial==(uint64_t)frame.capacity*5 && sm->sync-source_before==(uint64_t)q.src_stride*q.src_height*3);
+    printf("BYTES gray4 frame=%llu source=%llu\n",fm->sync-initial,sm->sync-source_before);
+    rr_command_init(&q,RR_SCALE_GRAY4,f);
     q.src_width=801; q.src_height=1001; q.flags=RR_GRAY4_CONTIGUOUS;
     source_before=sm->sync;
     assert(command(client,&q,&source,(801*1001+1)/2)==0);
     for(unsigned y=0;y<f.height;++y)for(unsigned x=0;x<f.width;++x) {
         unsigned sx=x*801/f.width,sy=y*1001/f.height,bit=sy*801+sx;
         unsigned gray=(((uint8_t *)source.data)[bit/2]>>(bit&1?0:4)&15)*17;
-        uint16_t color=(uint16_t)((gray/8)*2048+(gray/4)*32+gray/8);
-        assert(((uint16_t *)frame.data)[y*f.width+x]==color);
+        assert(((uint8_t *)frame.data)[y*f.stride+x]==gray);
     }
     assert(sm->sync-source_before<3ull*source.capacity);
     printf("BYTES gray4 scaled source=%llu legacy_source=%llu\n",sm->sync-source_before,3ull*((801*1001+1+63)/64*32)*32);
@@ -173,18 +175,18 @@ static void cache_cases(void)
 }
 static void partial_and_interleave(void)
 {
-    rr_frame f={13,70,28, RR_FORMAT_RGB565}; epd_compute_buffer_t frame[2]; epd_reader_render_t c[2];
+    rr_frame f={13,70,16, RR_FORMAT_L8}; epd_compute_buffer_t frame[2]; epd_reader_render_t c[2];
     for(unsigned i=0;i<2;++i) {
-        assert(epd_compute_buffer_alloc(frame+i,1960));
+        assert(epd_compute_buffer_alloc(frame+i,1120));
         assert(epd_reader_render_open(frame+i,f,EPD_COMPUTE_FOREGROUND,c+i)==0);
         plain(c[i],f,RR_INIT);
-        for(unsigned j=1960;j<frame[i].capacity;++j)assert(((uint8_t *)frame[i].data)[j]==0xa5);
+        for(unsigned j=1120;j<frame[i].capacity;++j)assert(((uint8_t *)frame[i].data)[j]==0xa5);
     }
-    rr_command q; rr_command_init(&q,RR_FILLRECT,f); q.fill_rgb565=0;
+    rr_command q; rr_command_init(&q,RR_FILLRECT,f); q.fill_l8=0;
     signal_count=0; cancel_after=4;
     assert(command(c[0],&q,NULL,0)==EPD_COMPUTE_CANCELLED); cancel_after=0;
     for(unsigned y=0;y<70;++y)for(unsigned x=0;x<13;++x)
-        assert(((uint16_t *)frame[0].data)[y*14+x]==(y<3?0:65535));
+        assert(((uint8_t *)frame[0].data)[y*16+x]==(y<3?0:255));
     assert(command(c[1],&q,NULL,0)==0); plain(c[1],f,RR_FINISH);
     for(unsigned i=0;i<2;++i) { assert(epd_reader_render_shutdown(c+i)==0); epd_compute_buffer_free(frame+i); }
     puts("PASS cache ownership: partial row cancellation, padding/tail lines, two sessions and CLOSE failure");
@@ -192,41 +194,39 @@ static void partial_and_interleave(void)
 
 static void sampled_rows_cases(void)
 {
-    rr_frame f={13,70,28, RR_FORMAT_RGB565}; epd_compute_buffer_t frame={0},src={0}; epd_reader_render_t c;
-    assert(epd_compute_buffer_alloc(&frame,1960) && epd_compute_buffer_alloc(&src,8192));
+    rr_frame f={13,70,16, RR_FORMAT_L8}; epd_compute_buffer_t frame={0},src={0}; epd_reader_render_t c;
+    assert(epd_compute_buffer_alloc(&frame,1120) && epd_compute_buffer_alloc(&src,8192));
     assert(epd_reader_render_open(&frame,f,EPD_COMPUTE_BACKGROUND,&c)==0);
-    for(unsigned mode=0;mode<4;++mode) {
+    for(unsigned mode=0;mode<3;++mode) {
         plain(c,f,RR_INIT);
         for(unsigned i=0;i<src.capacity;++i)((uint8_t *)src.data)[i]=mode==2?(i%3?255:0):(uint8_t)(i*73+mode*19);
-        rr_command q; rr_command_init(&q,mode<2?RR_SCALE_GRAY4_TO_RGB565:mode==2?RR_BLIT_A8:RR_BLIT_RGB565,f);
+        rr_command q; rr_command_init(&q,mode<2?RR_SCALE_GRAY4:RR_BLIT_A8,f);
         q.x=-3; q.y=-19; q.width=mode<2?21:17; q.height=100;
         q.clip_x=2; q.clip_y=3; q.clip_w=9; q.clip_h=65;
         q.src_width=17; q.src_height=137;
-        q.flags=mode==0?RR_GRAY4_CONTIGUOUS:0; q.src_stride=mode==0?0:mode==1?14:mode==2?19:39;
+        q.flags=mode==0?RR_GRAY4_CONTIGUOUS:0; q.src_stride=mode==0?0:mode==1?14:19;
         size_t bytes; assert(rr_source_bytes(&q,&bytes)==0);
         rr_result result;
         int status=epd_reader_render_command_shared(c,&q,&src,(uint32_t)bytes,NULL,NULL,&result);
         if(status)fprintf(stderr,"sampled mode=%u status=%d kernel=%d rows=%u/%u\n",mode,status,result.status,result.rows_done,result.rows_total);
         assert(status==0);
-        for(unsigned y=0;y<70;++y)for(unsigned x=0;x<14;++x) {
-            uint16_t color=65535;
+        for(unsigned y=0;y<70;++y)for(unsigned x=0;x<16;++x) {
+            uint8_t color=255;
             if(y>=3 && y<68 && x>=2 && x<11) {
                 unsigned sx=x+3,sy=y+19;
                 if(mode<2) {
                     sx=sx*17/21; sy=sy*137/100;
                     unsigned bit=mode==0?sy*17+sx:sy*14*2+sx;
-                    unsigned gray=(((uint8_t *)src.data)[bit/2]>>(bit&1?0:4)&15)*17;
-                    color=(uint16_t)((gray/8)*2048+(gray/4)*32+gray/8);
-                } else if(mode==2)color=((uint8_t *)src.data)[sy*19+sx]?0:65535;
-                else { uint8_t *p=(uint8_t *)src.data+sy*39+sx*2; color=(uint16_t)(p[0]+256u*p[1]); }
+                    color=(uint8_t)((((uint8_t *)src.data)[bit/2]>>(bit&1?0:4)&15)*17);
+                } else color=((uint8_t *)src.data)[sy*19+sx]?0:255;
             }
-            assert(((uint16_t *)frame.data)[y*14+x]==color);
+            assert(((uint8_t *)frame.data)[y*16+x]==color);
         }
-        for(unsigned i=1960;i<frame.capacity;++i)assert(((uint8_t *)frame.data)[i]==0xa5);
+        for(unsigned i=1120;i<frame.capacity;++i)assert(((uint8_t *)frame.data)[i]==0xa5);
     }
     assert(epd_reader_render_shutdown(&c)==0);
     epd_compute_buffer_free(&src); epd_compute_buffer_free(&frame);
-    puts("PASS sampled source rows: negative destination, clipped batches, contiguous odd gray4, padded gray4/A8/RGB565");
+    puts("PASS sampled source rows: negative destination, clipped batches, contiguous odd gray4, padded gray4/A8");
 }
 
 static void monochrome_glyph_cases(void)
@@ -242,11 +242,11 @@ static void monochrome_glyph_cases(void)
     plain(client, format, RR_INIT);
     rr_command command;
     rr_command_init(&command, RR_FILLRECT, format);
-    command.fill_rgb565 = 0x8410;
+    command.fill_l8 = 132;
     assert(epd_reader_render_command(client, &command, NULL, 0, NULL, NULL, NULL) == 0);
     const uint8_t *pixels = frame.data;
     const uint8_t gray = pixels[0];
-    assert(gray > 0 && gray < 255);
+    assert(gray == 132);
 
     for (uint32_t y = 0; y < format.height; ++y) {
         rr_command_init(&command, RR_BLIT_A8, format);
@@ -285,21 +285,21 @@ static void bad_command(rr_command *q,rr_frame f,unsigned fault)
     case 5: q->clip_w=RR_MAX_DIM+1; break;
     case 6: q->flags=UINT32_MAX; break;
     case 7: q->flags=RR_GRAY4_CONTIGUOUS; break;
-    case 8: q->fill_rgb565=65536; break;
+    case 8: q->fill_l8=256; break;
     case 9: q->operation=99; break;
     case 10: q->src_stride=UINT32_MAX; break;
     case 11: q->src_height=0; break;
     case 12: q->src_width=0; break;
     case 13: q->src_stride=7; break;
-    case 14: q->operation=RR_SCALE_GRAY4_TO_RGB565; q->flags=RR_A8_WHITE_BG; break;
+    case 14: q->operation=RR_SCALE_GRAY4; q->flags=RR_A8_WHITE_BG; break;
     case 15: q->src_height=RR_MAX_DIM+1; break;
     }
 }
 static void malformed_cases(void)
 {
-    rr_frame f={13,70,28, RR_FORMAT_RGB565}; epd_compute_buffer_t frame,src,ctrl;
+    rr_frame f={13,70,16, RR_FORMAT_L8}; epd_compute_buffer_t frame,src,ctrl;
     epd_reader_render_t c; rr_command q;
-    assert(epd_compute_buffer_alloc(&frame,1960) && epd_compute_buffer_alloc(&src,64));
+    assert(epd_compute_buffer_alloc(&frame,1120) && epd_compute_buffer_alloc(&src,64));
     assert(epd_reader_render_open(&frame,f,EPD_COMPUTE_BACKGROUND,&c)==0);
     unsigned before=calls, clean_before=cleans, invalidate_before=invalidates;
     LONG windows=window_calls;
@@ -324,11 +324,11 @@ static void malformed_cases(void)
      * window derivation, even when there is no client validator. */
     assert(epd_compute_buffer_alloc(&ctrl,128));
     epd_compute_region_t regions[3]={epd_compute_buffer_region(&ctrl,128,3),
-        epd_compute_buffer_region(&frame,1960,3),epd_compute_buffer_region(&src,64,1)};
+        epd_compute_buffer_region(&frame,1120,3),epd_compute_buffer_region(&src,64,1)};
     epd_compute_wire_t w={0}; w.regions=(uint32_t)(uintptr_t)regions; w.region_count=3;
     w.params=(epd_compute_ref_t){0,0,sizeof(rr_open_wire)};
     w.result=(epd_compute_ref_t){0,96,sizeof(rr_result)};
-    rr_open_wire open={RR_VERSION,sizeof(open),{1,0,1960},{13,70,28, RR_FORMAT_RGB565}};
+    rr_open_wire open={RR_VERSION,sizeof(open),{1,0,1120},{13,70,16, RR_FORMAT_L8}};
     memcpy(ctrl.data,&open,sizeof(open)); void *state=NULL;
     assert(epd_reader_render_remote_ops.open(&state,&w)==0 && state);
     w.params.length=sizeof(rr_command_wire); windows=window_calls;
@@ -357,7 +357,7 @@ static void malformed_cases(void)
             memcpy(ctrl.data,&bad,sizeof(bad));
             assert(epd_reader_render_remote_ops.step(state,&w)==EPD_COMPUTE_INVALID);
             regions[1].address=frame_base+pixels.offset;
-            for(unsigned i=row*28;i<frame.capacity;++i)assert(((uint8_t *)frame.data)[i]==0xa5);
+            for(unsigned i=row*16;i<frame.capacity;++i)assert(((uint8_t *)frame.data)[i]==0xa5);
         }
         memcpy(ctrl.data,&p,sizeof(p));
         assert(epd_reader_render_remote_ops.step(state,&w)==(row<64?EPD_COMPUTE_MORE:EPD_COMPUTE_OK));
@@ -389,9 +389,9 @@ static DWORD WINAPI run_render(LPVOID arg)
 { render_job *j=arg; j->status=command(j->client,&j->q,NULL,0); return 0; }
 static void concurrent_cases(void)
 {
-    rr_frame f={13,70,28, RR_FORMAT_RGB565}; epd_compute_buffer_t frame[2]; render_job j[2]={0}; HANDLE threads[2];
+    rr_frame f={13,70,16, RR_FORMAT_L8}; epd_compute_buffer_t frame[2]; render_job j[2]={0}; HANDLE threads[2];
     for(unsigned i=0;i<2;++i) {
-        assert(epd_compute_buffer_alloc(frame+i,1960));
+        assert(epd_compute_buffer_alloc(frame+i,1120));
         assert(epd_reader_render_open(frame+i,f,EPD_COMPUTE_BACKGROUND,&j[i].client)==0);
         plain(j[i].client,f,RR_INIT);
         rr_command_init(&j[i].q,RR_FILLRECT,f); j[i].q.height=1;
@@ -409,7 +409,7 @@ static void concurrent_cases(void)
         for(unsigned i=0;i<2;++i) {
             assert(WaitForSingleObject(threads[i],5000)==WAIT_OBJECT_0); CloseHandle(threads[i]);
             assert(j[i].status==(cancel && i?EPD_COMPUTE_CANCELLED:EPD_COMPUTE_OK));
-            for(unsigned x=0;x<13;++x)assert(((uint16_t *)frame[i].data)[cancel*14+x]==(cancel && i?65535:0));
+            for(unsigned x=0;x<13;++x)assert(((uint8_t *)frame[i].data)[cancel*16+x]==(cancel && i?255:0));
         }
         assert(calls==(cancel?1u:2u)); gate_off();
     }

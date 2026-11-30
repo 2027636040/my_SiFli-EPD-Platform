@@ -1,0 +1,347 @@
+{
+  "schema_version": 1,
+  "suites": [
+    {
+      "id": "sap-preflight",
+      "entry": "tests/sap_preflight/run.py",
+      "platform": "windows",
+      "groups": ["quick", "full"],
+      "timeout_s": 120,
+      "risks": ["APP-01", "APP-EXT-01"],
+      "covers": [
+        "tools/check_community_sap.py",
+        "tools/check_app_imports.py",
+        "tools/package_app.py",
+        "src/ui/platform/app_package.c",
+        "src/ui/platform/app_package.h",
+        "src/ui/platform/app_sap.c",
+        "tests/sap_preflight/"
+      ]
+    },
+    {
+      "id": "epd-dev",
+      "entry": "tests/epd_dev/run.py",
+      "platform": "windows",
+      "groups": ["quick", "full"],
+      "timeout_s": 60,
+      "risks": ["APP-EXT-01", "APP-01"],
+      "covers": [
+        "tools/epd_dev.py",
+        "tools/build_app_sdk.py",
+        "tools/build_release.py",
+        "docs/examples/",
+        "tests/epd_dev/"
+      ]
+    },
+    {
+      "id": "board-model",
+      "entry": "tests/board_model/run.py",
+      "platform": "windows",
+      "groups": ["quick", "full"],
+      "timeout_s": 120,
+      "risks": ["APP-02"],
+      "covers": [
+        "modules/board/",
+        "tools/preview_board.py",
+        "tests/board_model/"
+      ]
+    },
+    {
+      "id": "ai-speech-protocol",
+      "entry": "tests/ai_speech_protocol/run.py",
+      "platform": "windows",
+      "groups": ["quick", "full"],
+      "timeout_s": 120,
+      "risks": ["NET-01"],
+      "covers": [
+        "src/services/ai/",
+        "src/services/speech/",
+        "src/platform/epd_ai.h",
+        "src/platform/epd_speech.h",
+        "docs/examples/ai_summary/",
+        "tests/ai_speech_protocol/"
+      ]
+    },
+    {
+      "id": "wlan",
+      "entry": "tests/wlan_recovery/run.py",
+      "platform": "windows",
+      "groups": ["quick", "full"],
+      "timeout_s": 180,
+      "risks": ["NET-01", "PWR-01"],
+      "covers": [
+        "components/wlan/",
+        "src/services/net/wlan_service.c",
+        "tests/wlan_recovery/"
+      ]
+    },
+    {
+      "id": "preferences",
+      "entry": "tests/preference_store/run.py",
+      "platform": "windows",
+      "groups": ["quick", "full"],
+      "timeout_s": 180,
+      "risks": ["STO-01"],
+      "covers": [
+        "src/services/preference_store.c",
+        "src/services/device_identity.c",
+        "src/services/system_time.c",
+        "src/ui/platform/epd_locale.c",
+        "tests/preference_store/"
+      ]
+    },
+    {
+      "id": "reader-cache",
+      "entry": "tests/reader_prefetch/cache_run.py",
+      "platform": "windows",
+      "groups": ["quick", "full"],
+      "timeout_s": 180,
+      "risks": ["READ-01", "PERF-01"],
+      "covers": [
+        "modules/common/reader/",
+        "modules/books/",
+        "tests/reader_prefetch/"
+      ]
+    },
+    {
+      "id": "reader-position",
+      "entry": "tests/books/run_reader_save_tests.py",
+      "platform": "windows",
+      "groups": ["quick", "full"],
+      "timeout_s": 180,
+      "risks": ["READ-01"],
+      "covers": [
+        "modules/books/ui_bookshelf_data.c",
+        "modules/books/document/document_view.c",
+        "modules/books/pages.c",
+        "modules/common/reader/reader_view.c",
+        "tests/books/"
+      ]
+    },
+    {
+      "id": "font-cache",
+      "entry": "tests/font_cache/run.py",
+      "platform": "windows",
+      "groups": ["quick", "full"],
+      "timeout_s": 180,
+      "risks": ["READ-01", "MEM-01"],
+      "covers": [
+        "src/ui/ui_reader_font",
+        "src/services/reading_font",
+        "src/platform/epd_resource.c",
+        "tests/font_cache/"
+      ]
+    },
+    {
+      "id": "app-install",
+      "entry": "tests/app_install_perf/run_tests.py",
+      "platform": "windows",
+      "groups": ["full"],
+      "timeout_s": 240,
+      "risks": ["APP-01", "MEM-01"],
+      "covers": [
+        "src/ui/platform/app_installer.c",
+        "src/ui/platform/app_package.c",
+        "src/ui/platform/app_module.c",
+        "src/ui/platform/app_sap.c",
+        "src/ui/platform/app_catalog.c",
+        "src/ui/platform/app_library.c",
+        "src/ui/apps/app_management.c",
+        "src/services/storage_watch.c",
+        "tests/app_install_perf/"
+      ]
+    },
+    {
+      "id": "app-service-ids",
+      "entry": "tests/app_service_ids/run.py",
+      "platform": "windows",
+      "groups": ["full"],
+      "timeout_s": 240,
+      "risks": ["APP-01", "MEM-01"],
+      "covers": [
+        "src/services/app_service.c",
+        "src/services/app_background.c",
+        "src/platform/epd_memory_manager.c",
+        "tests/app_service_ids/"
+      ]
+    },
+    {
+      "id": "navigation-startup",
+      "entry": "tests/navigation_switch/startup_run.py",
+      "platform": "windows",
+      "groups": ["full"],
+      "timeout_s": 120,
+      "risks": ["UI-01", "MEM-01"],
+      "covers": [
+        "src/ui/ui_navigation_switch.c",
+        "src/ui/platform/app_memory_context.c",
+        "src/ui/platform/app_memory.c",
+        "tests/navigation_switch/"
+      ]
+    },
+    {
+      "id": "unified-operation",
+      "entry": "tests/unified_operation/run.py",
+      "platform": "windows",
+      "groups": ["full"],
+      "timeout_s": 240,
+      "risks": ["MEM-01", "CPU-01"],
+      "covers": [
+        "src/platform/epd_operation",
+        "src/platform/epd_cold_",
+        "src/services/app_background",
+        "src/ui/ui_settings_store.c",
+        "docs/examples/managed_app/",
+        "docs/examples/managed_operation/",
+        "tests/unified_operation/"
+      ]
+    },
+    {
+      "id": "music-progress",
+      "entry": "tests/music_progress/run.py",
+      "platform": "windows",
+      "groups": ["full"],
+      "timeout_s": 180,
+      "risks": ["STO-01", "APP-02"],
+      "covers": [
+        "modules/music/",
+        "tests/music_progress/"
+      ]
+    },
+    {
+      "id": "storage-io",
+      "entry": "tests/storage_perf/io_run.py",
+      "platform": "windows",
+      "groups": ["full"],
+      "timeout_s": 180,
+      "risks": ["STO-01"],
+      "covers": [
+        "src/services/storage_file.c",
+        "src/services/storage_watch.c",
+        "src/services/storage.c",
+        "tests/storage_perf/"
+      ]
+    },
+    {
+      "id": "file-page",
+      "entry": "tests/storage_perf/file_page_run.py",
+      "platform": "windows",
+      "groups": ["full"],
+      "timeout_s": 180,
+      "risks": ["STO-01", "PERF-01"],
+      "covers": [
+        "src/ui/apps/app_files.c",
+        "src/ui/apps/file_page_index.h",
+        "src/ui/apps/ui_pages.c",
+        "src/ui/launcher.c",
+        "src/services/storage_watch.c",
+        "tests/storage_perf/"
+      ]
+    },
+    {
+      "id": "sdcard-release",
+      "entry": "tests/sdcard_release/run.py",
+      "platform": "windows",
+      "groups": ["full"],
+      "timeout_s": 120,
+      "risks": ["STO-01"],
+      "covers": [
+        "components/sdcard/",
+        "tests/sdcard_release/"
+      ]
+    },
+    {
+      "id": "gallery",
+      "entry": "tests/gallery/run.py",
+      "platform": "windows",
+      "groups": ["full"],
+      "timeout_s": 180,
+      "risks": ["APP-02"],
+      "covers": [
+        "modules/gallery/",
+        "modules/common/image/",
+        "tests/gallery/"
+      ]
+    },
+    {
+      "id": "notes",
+      "entry": "tests/notes/run.py",
+      "platform": "windows",
+      "groups": ["full"],
+      "timeout_s": 300,
+      "risks": ["APP-02", "NET-01"],
+      "covers": [
+        "modules/notes/",
+        "src/services/speech/speech_record.c",
+        "src/ui/apps/ui_ai_settings.c",
+        "tests/notes/"
+      ]
+    },
+    {
+      "id": "input",
+      "entry": "tests/input_injection/run.py",
+      "platform": "windows",
+      "groups": ["full"],
+      "timeout_s": 300,
+      "risks": ["UI-01"],
+      "covers": [
+        "src/platform/epd_input_test.c",
+        "src/ui/ui_shell.c",
+        "src/ui/ui_app.c",
+        "tests/input_injection/"
+      ]
+    },
+    {
+      "id": "lv-context",
+      "entry": "tests/unified_lv_context/run.py",
+      "platform": "windows",
+      "groups": ["full"],
+      "timeout_s": 300,
+      "risks": ["UI-01", "MEM-01"],
+      "covers": [
+        "src/ui/platform/epd_input.c",
+        "tests/unified_lv_context/"
+      ]
+    },
+    {
+      "id": "refresh",
+      "entry": "tests/epd_refresh/run.py",
+      "platform": "windows",
+      "groups": ["full"],
+      "timeout_s": 300,
+      "risks": ["UI-01", "PERF-01"],
+      "covers": [
+        "src/ui/platform/epd_refresh.c",
+        "src/ui/platform/epd_display_prepare",
+        "tests/epd_refresh/"
+      ]
+    },
+    {
+      "id": "panel-driver",
+      "entry": "tests/epd_waveform/driver_run.py",
+      "platform": "windows",
+      "groups": ["full"],
+      "timeout_s": 180,
+      "risks": ["UI-01", "PWR-01"],
+      "covers": [
+        "src/boards/epd_e0470a03_57x/",
+        "tests/epd_waveform/"
+      ]
+    },
+    {
+      "id": "unified-memory",
+      "entry": "tests/unified_memory/run.py",
+      "platform": "linux-asan",
+      "groups": ["full"],
+      "timeout_s": 300,
+      "risks": ["MEM-01"],
+      "covers": [
+        "src/platform/epd_memory_manager.c",
+        "src/platform/epd_memory_sdk.c",
+        "src/platform/epd_resource_runtime.c",
+        "src/ui/platform/app_memory.c",
+        "tests/unified_memory/"
+      ]
+    }
+  ]
+}

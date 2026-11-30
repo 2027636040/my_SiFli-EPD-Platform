@@ -2,7 +2,7 @@
 #define LV_CONF_H
 #include <stdlib.h>
 #include <stdio.h>
-#define LV_COLOR_DEPTH 16
+#define LV_COLOR_DEPTH 8
 #define LV_USE_STDLIB_MALLOC LV_STDLIB_CLIB
 #define LV_USE_STDLIB_STRING LV_STDLIB_CLIB
 #define LV_USE_STDLIB_SPRINTF LV_STDLIB_CLIB
