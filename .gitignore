@@ -18,6 +18,9 @@ modules/*/codecs/*/packages/
 
 # Generated test files and local test projects
 /tests/**/build/
+/tests/**/.build/
+/tests/**/last-*.stdout.txt
+/tests/**/last-*.stderr.txt
 /tools/tests/
 /components/*/tests/
 /modules/*/tests/
