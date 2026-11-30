@@ -2,6 +2,9 @@
 #include "dfu_records.h"
 #include "ptab.h"
 #include <string.h>
+#if defined(BF0_HCPU)
+#include "bf0_hal.h"
+#endif
 
 #define STATE_SECTOR (DFU_LOADER_START_ADDR + DFU_LOADER_SIZE - 2 * DFU_SECTOR_SIZE)
 #define REQUEST_SECTOR (STATE_SECTOR + DFU_SECTOR_SIZE)
@@ -20,6 +23,21 @@ typedef struct { uint32_t value, inverse; } state_record_t;
 
 uint32_t dfu_crc32(uint32_t crc, const void *data, size_t size)
 {
+#if defined(HAL_CRC_MODULE_ENABLED) && defined(BF0_HCPU)
+    if (!data || size == 0)
+        return crc;
+#ifdef RCC_MOD_CRC1
+    HAL_RCC_EnableModule(RCC_MOD_CRC1);
+#elif defined(RCC_MOD_CRC)
+    HAL_RCC_EnableModule(RCC_MOD_CRC);
+#endif
+    CRC_HandleTypeDef hcrc;
+    hcrc.Instance = hwp_crc;
+    hcrc.Lock = HAL_UNLOCKED;
+    hcrc.State = HAL_CRC_STATE_READY;
+    hcrc.Mode = CRC_32;
+    return ~HAL_CRC_Update_CRC32_Raw(&hcrc, ~crc, (const uint8_t *)data, (uint32_t)size);
+#else
     static const uint32_t nibble[16] = {
         0x00000000, 0x1db71064, 0x3b6e20c8, 0x26d930ac,
         0x76dc4190, 0x6b6b51f4, 0x4db26158, 0x5005713c,
@@ -35,6 +53,7 @@ uint32_t dfu_crc32(uint32_t crc, const void *data, size_t size)
         crc = (crc >> 4) ^ nibble[crc & 15];
     }
     return ~crc;
+#endif
 }
 
 static bool path_valid(const char *path, const char *extension)

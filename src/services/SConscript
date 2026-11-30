@@ -1,13 +1,17 @@
 # for module compiling
 import os
 from building import *
+from SCons.Script import ARGUMENTS
 import rtconfig
 
 cwd = GetCurrentDir()
 
 src = Glob('*.c')
 CPPPATH = [cwd]
-objs = DefineGroup('services', src, depend = [''], CPPPATH = CPPPATH)
+test_options = {}
+if ARGUMENTS.get('TEST_DEBUG') == '1':
+    test_options['LOCAL_CPPDEFINES'] = ['EPD_TEST_DEBUG']
+objs = DefineGroup('services', src, depend = [''], CPPPATH = CPPPATH, **test_options)
 dfu_dir = os.path.abspath(os.path.join(cwd, '../../project/dfu'))
 VariantDir('dfu_common', dfu_dir, duplicate=0)
 objs += DefineGroup('dfu_records', [File('dfu_common/dfu_records.c')],

@@ -10,6 +10,36 @@ if not SIFLI_SDK:
 from building import *
 sys.path.insert(0, os.path.abspath('../tools'))
 
+# Build profile switches:
+#   TEST_DEBUG=1    -> IDLE sleep (keeps UART RX awake) + EPD_DEBUG_CONSOLE=1
+#   DEBUG_CONSOLE=1 -> Enables platform MSH debug/diag commands (same build_id as release)
+#   RELEASE_SLIM=1  -> Strips FinSH/MSH, BT_FINSH, RYM, HAL/LVGL asserts & logs, memtrace
+test_debug = ARGUMENTS.get('TEST_DEBUG') == '1'
+release_slim = ARGUMENTS.get('RELEASE_SLIM') == '1'
+debug_console = test_debug or (ARGUMENTS.get('DEBUG_CONSOLE') == '1')
+if release_slim and (test_debug or ARGUMENTS.get('DEBUG_CONSOLE') == '1'):
+    raise ValueError('RELEASE_SLIM=1 cannot be combined with TEST_DEBUG=1 or DEBUG_CONSOLE=1')
+
+if release_slim:
+    import building as _epd_building
+    import subprocess as _epd_subproc
+    _orig_resolve_board_config = _epd_building.ResolveBoardConfig
+    def _slim_resolve_board_config(bsp_root, build_dir, board):
+        slim_conf = os.path.join(bsp_root, 'proj_release_slim.conf')
+        if not os.path.isfile(slim_conf):
+            return _orig_resolve_board_config(bsp_root, build_dir, board)
+        _orig_call = _epd_subproc.call
+        def _patched_call(cmd, *a, **kw):
+            if isinstance(cmd, list) and any('kconfig.py' in str(x) for x in cmd):
+                cmd = list(cmd) + [slim_conf]
+            return _orig_call(cmd, *a, **kw)
+        _epd_subproc.call = _patched_call
+        try:
+            return _orig_resolve_board_config(bsp_root, build_dir, board)
+        finally:
+            _epd_subproc.call = _orig_call
+    _epd_building.ResolveBoardConfig = _slim_resolve_board_config
+
 # Prepare environment.
 PrepareEnv()
 if GetBoardName() != 'sf32lb57-epd-gyd7n6_hcpu':
@@ -35,6 +65,10 @@ env = Environment(tools = ['mingw'],
     AR = rtconfig.AR, ARFLAGS = '-rc',
     LINK = rtconfig.LINK, LINKFLAGS = rtconfig.LFLAGS)
 env.PrependENVPath('PATH', rtconfig.EXEC_PATH)
+if debug_console:
+    env.Append(CPPDEFINES=['EPD_DEBUG_CONSOLE=1'])
+if release_slim:
+    env.Append(CPPDEFINES=['EPD_RELEASE_SLIM=1'])
 if ARGUMENTS.get('INPUT_TEST') == '1':
     env.Append(CPPDEFINES=['EPD_INPUT_TEST_ENABLED=1'])
 if ARGUMENTS.get('APP_RECOVERY') == '1':
@@ -73,15 +107,28 @@ if GetDepend('PKG_USING_EPD_SDCARD'):
 if GetDepend('LVGL_V9'):
     import building
     speed_sources = []
+    sw_blend_sources = []
     for group in building.Projects:
         selected = [source for source in group['src']
                     if (group['name'] == 'LVGL' and source.name == 'lv_tiny_ttf.c') or
                        (group['name'] == 'miniz' and source.name == 'miniz.c')]
         speed_sources += selected
-        group['src'] = [source for source in group['src'] if source not in selected]
+        blend_sel = [source for source in group['src']
+                     if group['name'] == 'LVGL' and source.name.startswith('lv_draw_sw_blend') and source.name.endswith('.c')]
+        sw_blend_sources += blend_sel
+        removed = set(selected) | set(blend_sel)
+        if removed:
+            group['src'] = [source for source in group['src'] if source not in removed]
     if len(speed_sources) != 2:
         raise ValueError('Expected the UI font rasterizer and font block decoder')
     DefineGroup('ui_font_cpu', speed_sources, depend=[], LOCAL_CCFLAGS=' -O2')
+    if sw_blend_sources:
+        DefineGroup('lvgl_sw_blend_o2', sw_blend_sources, depend=[], LOCAL_CCFLAGS=' -O2')
+    if not GetDepend('RT_USING_FINSH'):
+        # SiFli-SDK app_mem.c omits #ifdef RT_USING_FINSH around three mem_log checks.
+        for group in building.Projects:
+            if any(source.name == 'app_mem.c' for source in group['src']):
+                group['LOCAL_CPPDEFINES'] = group.get('LOCAL_CPPDEFINES', []) + ['mem_log=0']
 
 # Retained protocol pools are initialized after PSRAM hardware is available.
 if GetDepend('RT_USING_LWIP'):
@@ -168,7 +215,7 @@ if GetDepend('AUDIO_LOCAL_MUSIC'):
     if len(resampler_sources) != 1:
         raise ValueError('Expected exactly one SDK audio resampler source')
     DefineGroup('audio_resample_psram', resampler_sources, depend=[],
-                LOCAL_CCFLAGS=' -include "' + decoder_allocator + '"')
+                LOCAL_CCFLAGS=' -O2 -include "' + decoder_allocator + '"')
     control_allocator = os.path.abspath('../src/platform/epd_audio_control_alloc.h').replace('\\', '/')
     for source_name, group_name, definitions in (
             ('audio_mp3ctrl.c', 'audio_controller_psram', ['EPD_AUDIO_CONTROLLER_ALLOC=1']),

@@ -47,7 +47,7 @@ __RAM_BASE = HPSYS_RAM0_BASE;
 __RAM_SIZE = HCPU_RAM_DATA_SIZE;
 
 /* The main image copies retained code after leaving the bootloader. */
-__epd_retm_ram1_start__ = HPSYS_RAM1_BASE + 0x8d20;
+__epd_retm_ram1_start__ = HPSYS_RAM1_BASE + 0xf800;
 __epd_retm_ram1_limit__ = HPSYS_RAM1_BASE + HPSYS_RAM1_SIZE;
 
 /*--------------------- Stack / Heap Configuration ----------------------------
@@ -210,7 +210,6 @@ SECTIONS
     KEEP(*(.EPD_IMG_EZIP_HEADER*))
     KEEP(*(.EPD_IMG_EZIP*))
     KEEP(*(.EPD_SOUND))
-    KEEP(*(.EPD_WEB))
     /* GBK lookup tables are immutable resources, shared by FatFs and TXT. */
     *(.rodata.oem2uni936)
     *(.rodata.uni2oem936)
@@ -232,6 +231,7 @@ SECTIONS
 #else
     *(.text*)
     *(.rodata*)
+    KEEP(*(.EPD_WEB))
 
     KEEP(*(.init))
     KEEP(*(.fini))
@@ -466,6 +466,11 @@ SECTIONS
     /* DMA bounce buffers are filled before use; the SDK maintains their cache. */
     . = ALIGN(32);
     *drv_sdio.o (.bss.retm_bss_cache_buf_pool)
+#endif
+#ifdef PKG_CHERRYUSB_DEVICE_MSC
+    /* Zeroed by usbd_msc_init_intf(); keep the 16 KB MSC transfer buffer in PSRAM. */
+    . = ALIGN(32);
+    *usbd_msc.o (.bss.g_usbd_msc)
 #endif
     . = ALIGN(4);
     __rw_psram1_end__ = .;
