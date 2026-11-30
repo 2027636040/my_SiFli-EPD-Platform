@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define RR_VERSION 4u
+#define RR_VERSION 5u
 #define RR_ROWS_PER_STEP 32u
 #define RR_INPUT_BYTES (16u * 1024u)
 #define RR_MAX_DIM 8192u
@@ -11,7 +11,7 @@
 #define RR_REMOTE_STATE_MAX 256u
 
 enum { RR_INIT = 1, RR_BLIT_A8, RR_BLIT_GRAY4, RR_FINISH,
-       RR_SCALE_GRAY4_TO_RGB565, RR_FILLRECT, RR_BLIT_RGB565, RR_BATCH_A8 };
+       RR_SCALE_GRAY4, RR_FILLRECT, RR_BATCH_A8 };
 enum { RR_OK = 0, RR_MORE = 1, RR_CANCELLED = -1, RR_INVALID = -2, RR_BAD_STATE = -3 };
 #define RR_A8_WHITE_BG 1u
 #define RR_A8_WHITE_INK 4u
@@ -23,11 +23,11 @@ enum { RR_OK = 0, RR_MORE = 1, RR_CANCELLED = -1, RR_INVALID = -2, RR_BAD_STATE 
  * permits src_stride=0. Otherwise every row starts in the high nibble. */
 #define RR_GRAY4_CONTIGUOUS 2u
 
-/* L8 is opaque luminance: 0=black, 255=white. Zero selects RGB565. */
-enum { RR_FORMAT_RGB565 = 0, RR_FORMAT_L8 = 1 };
+/* L8 is opaque luminance: 0=black, 255=white. */
+enum { RR_FORMAT_L8 = 1 };
 typedef struct { uint32_t width, height, stride, format; } rr_frame;
 static inline uint32_t rr_pixel_bytes(rr_frame frame)
-{ return frame.format == RR_FORMAT_L8 ? 1u : 2u; }
+{ (void)frame; return 1u; }
 typedef struct { uint32_t left, top, right, rows; } rr_bounds;
 typedef struct { uint32_t offset, bytes; } rr_window;
 typedef struct {
@@ -37,12 +37,8 @@ typedef struct {
     int32_t clip_x, clip_y;
     uint32_t clip_w, clip_h;
     uint32_t src_width, src_height, src_stride;
-    uint32_t fill_rgb565;
+    uint32_t fill_l8;
 } rr_command;
-/* RR_BLIT_RGB565 takes little-endian pixels without alpha.
- * flags=0, src_stride>=src_width*2; width/height must fit source dimensions.
- * Source rows may have padding. Command/wire layouts and existing opcodes are
- * unchanged; RGB565 is opcode 7. L8 destinations receive luminance directly. */
 typedef struct {
     uint32_t version, bytes, id;
     int32_t status;
@@ -64,7 +60,7 @@ typedef struct {
     int active, initialized, finished, poisoned;
 } rr_kernel;
 
-/* RGB565 is little-endian. Stride is a multiple of 4 and >=width*pixel_bytes.
+/* Stride is a multiple of 4 and >= width (1 byte per L8 pixel).
  * INIT writes the background to every frame byte, including row padding. */
 int rr_kernel_bind(rr_kernel *kernel, rr_frame frame, void *pixels, size_t capacity);
 /* Defaults the clipping rectangle to the complete frame, flags/source to zero.

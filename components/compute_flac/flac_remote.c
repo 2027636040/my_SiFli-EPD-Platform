@@ -81,15 +81,22 @@ static FLAC__StreamDecoderWriteStatus write_frame(const FLAC__StreamDecoder *dec
         frame->header.sample_rate != s->rate || frame->header.bits_per_sample != s->bits ||
         frame->header.number_type != FLAC__FRAME_NUMBER_TYPE_SAMPLE_NUMBER)
         return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
-    int64_t divisor = (s->bits == 24 ? 256 : 1) * s->channels;
+    uint32_t shift = (s->bits == 24u ? 8u : 0u) + (s->channels == 2u ? 1u : 0u);
+    int32_t half = shift ? (int32_t)(1u << (shift - 1u)) : 0;
+    const FLAC__int32 *ch0 = input[0];
+    const FLAC__int32 *ch1 = (s->channels == 2u) ? input[1] : NULL;
     for (uint32_t i = 0; i < count; ++i)
     {
-        if (!(i & 255) && interrupted(s)) return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
-        int64_t value = input[0][i];
-        if (s->channels == 2) value += input[1][i];
-        value = value < 0 ? -((-value + divisor / 2) / divisor) : (value + divisor / 2) / divisor;
+        if (!(i & 255u) && interrupted(s)) return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
+        int32_t value = ch0[i];
+        if (ch1) value += ch1[i];
+        if (shift)
+        {
+            value = value < 0 ? -(int32_t)((uint32_t)(-value + half) >> shift)
+                              : (int32_t)((uint32_t)(value + half) >> shift);
+        }
         if (value > INT16_MAX) value = INT16_MAX;
-        if (value < INT16_MIN) value = INT16_MIN;
+        else if (value < INT16_MIN) value = INT16_MIN;
         s->pcm[i] = (int16_t)value;
     }
     s->decoded.samples = count;

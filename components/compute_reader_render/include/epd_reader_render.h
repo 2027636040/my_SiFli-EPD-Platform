@@ -34,7 +34,7 @@ int epd_reader_render_open_wait(const epd_compute_buffer_t *frame, rr_frame form
 int epd_reader_render_command(epd_reader_render_t client, const rr_command *command,
                               const void *source, size_t source_bytes,
                               bool (*cancelled)(void *), void *user, rr_result *result);
-/* For larger GRAY4/RGB565 images, borrow an immutable shared source instead of copying it.
+/* For larger GRAY4 images, borrow an immutable shared source instead of copying it.
  * source_bytes must match rr_source_bytes. A8 remains limited to 16KiB.
  * The shared source must remain live and unchanged until this call returns. */
 int epd_reader_render_command_shared(epd_reader_render_t client, const rr_command *command,

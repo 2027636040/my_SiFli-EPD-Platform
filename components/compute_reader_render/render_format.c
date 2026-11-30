@@ -28,19 +28,19 @@ void rr_sync_windows(rr_frame f, const rr_command *c, uint32_t row, rr_window *p
     rr_bounds b = rr_command_bounds(f, c);
     *pixels = (rr_window){0, 0};
     bool has_source = c->operation == RR_BLIT_A8 || c->operation == RR_BLIT_GRAY4 ||
-                      c->operation == RR_BLIT_RGB565 || c->operation == RR_SCALE_GRAY4_TO_RGB565;
+                      c->operation == RR_SCALE_GRAY4;
     /* Even a fully clipped source command carries its base identity. */
     *source = (rr_window){0, has_source ? 32u : 0u};
     if (row >= b.rows) return;
     uint32_t rows = b.rows - row;
     if (rows > RR_ROWS_PER_STEP) rows = RR_ROWS_PER_STEP;
-    uint32_t begin = (b.top + row) * f.stride + b.left * rr_pixel_bytes(f);
+    uint32_t begin = (b.top + row) * f.stride + b.left;
     uint32_t end = (b.top + row + rows - 1u) * f.stride +
-                   (c->operation == RR_INIT ? f.stride : b.right * rr_pixel_bytes(f));
+                   (c->operation == RR_INIT ? f.stride : b.right);
     *pixels = window(begin, end);
     if (has_source) {
         uint32_t first = (uint32_t)((int64_t)b.top + row - c->y), last = first + rows - 1u;
-        if (c->operation == RR_SCALE_GRAY4_TO_RGB565) {
+        if (c->operation == RR_SCALE_GRAY4) {
             first = (uint32_t)((uint64_t)first * c->src_height / c->height);
             last = (uint32_t)((uint64_t)last * c->src_height / c->height);
         }
@@ -69,15 +69,14 @@ int rr_source_bytes(const rr_command *c, size_t *out)
     if (c->operation == RR_INIT || c->operation == RR_FINISH || c->operation == RR_FILLRECT)
         return !c->src_width && !c->src_height && !c->src_stride ? RR_OK : RR_INVALID;
     if (c->operation != RR_BLIT_A8 && c->operation != RR_BLIT_GRAY4 &&
-        c->operation != RR_SCALE_GRAY4_TO_RGB565 && c->operation != RR_BLIT_RGB565) return RR_INVALID;
+        c->operation != RR_SCALE_GRAY4) return RR_INVALID;
     if (!c->src_width || !c->src_height || c->src_width > RR_MAX_DIM || c->src_height > RR_MAX_DIM)
         return RR_INVALID;
     if (c->flags & RR_GRAY4_CONTIGUOUS) {
-        if (c->operation == RR_BLIT_A8 || c->operation == RR_BLIT_RGB565 || c->src_stride) return RR_INVALID;
+        if (c->operation == RR_BLIT_A8 || c->src_stride) return RR_INVALID;
         bytes = ((uint64_t)c->src_width * c->src_height + 1u) / 2u;
     } else {
-        minimum = c->operation == RR_BLIT_A8 ? c->src_width :
-            c->operation == RR_BLIT_RGB565 ? c->src_width * 2u : (c->src_width + 1u) / 2u;
+        minimum = c->operation == RR_BLIT_A8 ? c->src_width : (c->src_width + 1u) / 2u;
         if (c->src_stride < minimum) return RR_INVALID;
         bytes = (uint64_t)c->src_stride * c->src_height;
     }
@@ -91,12 +90,12 @@ int rr_validate_command(const rr_command *c, size_t *source_bytes)
     if (!c || !source_bytes) return RR_INVALID;
     uint32_t flags = c->operation == RR_BLIT_A8 ? RR_A8_WHITE_BG | RR_A8_WHITE_INK | RR_A8_MONO :
         c->operation == RR_INIT ? RR_INIT_BLACK : c->operation == RR_FILLRECT ? RR_FILL_DOTTED :
-        (c->operation == RR_BLIT_GRAY4 || c->operation == RR_SCALE_GRAY4_TO_RGB565) ? RR_GRAY4_CONTIGUOUS : 0;
+        (c->operation == RR_BLIT_GRAY4 || c->operation == RR_SCALE_GRAY4) ? RR_GRAY4_CONTIGUOUS : 0;
     if (c->version != RR_VERSION || c->bytes != sizeof(*c) || !c->id ||
-        c->operation < RR_INIT || c->operation > RR_BLIT_RGB565 || (c->flags & ~flags) ||
+        c->operation < RR_INIT || c->operation > RR_FILLRECT || (c->flags & ~flags) ||
         c->width > RR_MAX_DIM || c->height > RR_MAX_DIM || c->clip_w > RR_MAX_DIM ||
-        c->clip_h > RR_MAX_DIM || c->fill_rgb565 > 65535u) return RR_INVALID;
-    if ((c->operation == RR_BLIT_A8 || c->operation == RR_BLIT_GRAY4 || c->operation == RR_BLIT_RGB565) &&
+        c->clip_h > RR_MAX_DIM || c->fill_l8 > 255u) return RR_INVALID;
+    if ((c->operation == RR_BLIT_A8 || c->operation == RR_BLIT_GRAY4) &&
         (c->width > c->src_width || c->height > c->src_height)) return RR_INVALID;
     return rr_source_bytes(c, source_bytes);
 }

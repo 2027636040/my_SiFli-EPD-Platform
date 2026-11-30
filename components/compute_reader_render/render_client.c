@@ -64,7 +64,7 @@ static int open_client(const epd_compute_buffer_t *frame, rr_frame format,
     if (!out) return EPD_COMPUTE_INVALID;
     *out = NULL;
     if (!format.width || !format.height || format.width > RR_MAX_DIM || format.height > RR_MAX_DIM ||
-        format.format > RR_FORMAT_L8 || format.stride < format.width * rr_pixel_bytes(format) ||
+        format.format != RR_FORMAT_L8 || format.stride < format.width ||
         (format.stride & 3u) || bytes > RR_MAX_BUFFER_BYTES || !buffer_valid(frame, (size_t)bytes) ||
         (purpose != EPD_COMPUTE_FOREGROUND && purpose != EPD_COMPUTE_BACKGROUND))
         return EPD_COMPUTE_INVALID;
@@ -240,7 +240,7 @@ static int open_client(const epd_compute_buffer_t *frame, rr_frame format,
     if (!out) return EPD_COMPUTE_INVALID;
     *out = NULL;
     if (!format.width || !format.height || format.width > RR_MAX_DIM || format.height > RR_MAX_DIM ||
-        format.format > RR_FORMAT_L8 || format.stride < format.width * rr_pixel_bytes(format) || (format.stride & 3u) || bytes > RR_MAX_BUFFER_BYTES ||
+        format.format != RR_FORMAT_L8 || format.stride < format.width || (format.stride & 3u) || bytes > RR_MAX_BUFFER_BYTES ||
         !buffer_valid(frame, (size_t)bytes) ||
         (purpose != EPD_COMPUTE_FOREGROUND && purpose != EPD_COMPUTE_BACKGROUND)) return EPD_COMPUTE_INVALID;
     status = epd_compute_query(EPD_READER_RENDER_COMPONENT, EPD_READER_RENDER_VERSION, &capability);

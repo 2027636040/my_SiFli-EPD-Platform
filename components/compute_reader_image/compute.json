@@ -39,7 +39,7 @@
       "PNG_ARM_NEON_OPT": 0
     },
     "cflags": [
-      "-Oz",
+      "-O2",
       "-fexceptions"
     ],
     "system_libraries": [

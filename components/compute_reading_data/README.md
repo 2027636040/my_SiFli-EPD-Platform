@@ -1,50 +1,75 @@
-# Reading-data 组件
+# 阅读数据校验组件（`epd/reading-data`）
 
-`epd/reading-data` 版本 1 在 ACPU 执行增量 FNV-1a、reader v2索引及document-cache v3元数据校验。HCPU只打包输入和检查返回值，没有本地算法fallback。每个STEP最多处理 `min(step_limit, 4096)` 字节，remote每64字节检查取消。会话只保留固定大小的解析状态；host复用4160字节输入和32字节输出缓冲区。
+`epd/reading-data`（协议版本 `1`）在 ACPU 上执行增量 FNV-1a 哈希、阅读排版索引（v2）校验与文档缓存元数据帧（v3 `dc4`）校验。HCPU 客户端仅负责打包分块输入与校验响应状态，不提供 HCPU 本地计算回退。
 
-产品组件列表加入 `components/compute_reading_data`；板级策略需启用 ready、`step_shared=true`，推荐 `step_limit=4096`。支持 foreground/background。`compute.json` 分别提供 HCPU app、HCPU firmware 和 ACPU 源文件；HCPU 不编入 `reading_data_remote.c`。固件构建导出客户端 RTM 符号，动态模块用 `BUILD_DLMODULE`。
+- **单步预算与取消粒度**：每个 `STEP` 最多处理 `min(step_limit, 4096)` 字节（推荐板级配置 `step_limit = 4096`、`step_shared = true`），ACPU 远端每处理 64 字节检查一次取消信号。
+- **固定会话开销**：ACPU 会话仅维护定长解析状态；HCPU 客户端复用 4,160 字节输入缓冲与 32 字节输出缓冲。
+- **构建分工**：由 [compute.json](compute.json) 分别声明 `hcpu_app`、`hcpu_firmware` 与 `acpu` 源文件（HCPU 不编入 `reading_data_remote.c`）；主固件通过 `RTM_EXPORT` 导出客户端符号，动态模块定义 `BUILD_DLMODULE` 消费固件符号。
 
-## 增量签名
+## 一、增量文件签名（FNV-1a）
 
-包含 `epd_reading_data.h`。创建不会等待 compute 准入，首次非空哈希才调用可取消的 `epd_compute_open_wait`。一个客户端可连续处理多个存储块，直到 owner 关闭会话。
+公共头文件为 [include/epd_reading_data.h](include/epd_reading_data.h)。调用 `epd_reading_data_create()` 不会阻塞等待计算槽位；首次执行非空哈希时才通过可取消的 `epd_compute_open_wait()` 申请准入，同一客户端可连续处理多个存储分块直至显式关闭：
 
 ```c
-epd_reading_data_t client = NULL;
-int status = epd_reading_data_create(EPD_COMPUTE_BACKGROUND, &client);
-if (status == EPD_COMPUTE_OK) {
-    /* Publish client to the task's cancellation owner before hashing. */
-    bool ok = storage_file_signature_with(path, &signature,
-        epd_reading_data_signature_update, client);
-    /* After the worker and cancellation callers have returned: */
-    status = epd_reading_data_close(&client);
-    /* Retain client for cleanup retry when status != EPD_COMPUTE_OK. */
+#include <stdbool.h>
+#include <stdint.h>
+#include "epd_reading_data.h"
+#include "services/storage_file.h"
+
+static bool compute_book_signature(const char *path, uint32_t *out_sig)
+{
+    epd_reading_data_t client = NULL;
+    if (epd_reading_data_create(EPD_COMPUTE_BACKGROUND, &client) != EPD_COMPUTE_OK) {
+        return false;
+    }
+    /* 在开始哈希前可将 client 发布给任务取消持有者以便调用 epd_reading_data_cancel(client) */
+    bool ok = storage_file_signature_with(path, out_sig,
+                                          epd_reading_data_signature_update, client);
+    /* 工作线程与取消调用方均退出后关闭会话；若返回非 EPD_COMPUTE_OK 须保留 client 供后续重试关闭 */
+    if (epd_reading_data_close(&client) != EPD_COMPUTE_OK) {
+        return false;
+    }
+    return ok;
 }
 ```
 
-`epd_reading_data_signature_update(void *, const void *, size_t, uint32_t *)` 与 `storage_signature_update_t` 类型一致。输入 hash 是上一段的 FNV seed；整次调用成功后才更新 hash，失败不发布部分结果。`epd_reading_data_hash` 提供相同操作的 compute 状态码返回值。`hash_skip` 排除一个连续字节区间，可跨 STEP 边界。
+### 接口与并发规则
 
-同一客户端由 worker 串行调用。取消所有者可并发执行 `epd_reading_data_cancel(client)`；客户端内部持有 OPEN 的 wait handle，取消在准入、OPEN 交接和 STEP 阶段均有效。取消为粘性。操作失败后关闭客户端，再为新任务创建客户端。`epd_reading_data_status` 返回客户端错误或取消状态。CLOSE 失败保留句柄及缓冲区，成功将调用方句柄置空；重复关闭空句柄成功。
+- **签名回调兼容**：`epd_reading_data_signature_update(void *, const void *, size_t, uint32_t *)` 与 `storage_signature_update_t` 签名完全匹配。输入 `hash` 为上一段 FNV 种子，整次调用成功后才写回更新结果。
+- **状态码入口与区间跳过**：`epd_reading_data_hash()` 返回 `epd_compute_status_t` 状态码；`epd_reading_data_hash_skip()` 支持跨 `STEP` 边界跳过一段连续字节区间（用于排除头部 `checksum` 字段自身）。
+- **串行执行与粘性取消**：同一 `client` 须在单一工作线程串行调用；取消持有者可并发调用 `epd_reading_data_cancel(client)`（在准入排队、`OPEN` 交接与 `STEP` 阶段均生效且具粘性）。
+- **用途调整与关闭契约**：`epd_reading_data_set_purpose()` 在不重新 `OPEN` 的前提下切换前后台优先级；`epd_reading_data_close(&client)` 成功时置空句柄（重复传入空句柄安全成功），若因传输忙失败则保留原句柄与共享缓冲供后续重试，**严禁提前释放**。
 
-`epd_reading_data_set_purpose` 更新已有会话用途，不重新 OPEN。普通 hash/index 是 worker 同步接口。
+## 二、已持有其他计算会话时的防死锁规则
 
-## 持有其他 compute 会话的 provider
+当调用方**已经持有一个活跃的 `epd/reader-document` 会话**并需要顺带计算依赖资源哈希时，**必须**使用非阻塞准入接口 `epd_reading_data_try_open(client)`，仅在返回 `EPD_COMPUTE_OK` 后执行哈希：
 
-provider 必须先调用 `epd_reading_data_try_open(client)`，仅在成功后执行 hash。该接口使用非阻塞准入；BUSY 不改变客户端错误状态，可以稍后重试。持有 document 会话时不能转为等待准入：FIFO 队首的独占请求可能正在等待该 document 会话释放。
+- **原因**：计算调度器队列头部可能正有一个独占请求在等待当前 `document` 会话释放；若此时阻塞调用 `open_wait`，将形成跨会话排队死锁。
+- **降级处理**：`epd_reading_data_try_open()` 返回 `EPD_COMPUTE_BUSY` 时不会污染客户端错误状态；文档缓存层据此跳过本次可选持久化缓存写入，当前正文转换继续正常完成。
+- **会话复用与短锁**：单次文件签名的所有读取块以及依赖观察期（`observe_end` 前）的多个资源共用同一 `data` 会话；大依赖载荷的哈希在 `storage_lock()` 之外执行，提交前再次复核资源版本号。
 
-document cache 使用非阻塞准入。BUSY 或哈希失败禁用本次可选缓存持久化，转换仍可继续。`document_cache_file_signature` 通过 storage 的公共签名 LRU 读取签名；缓存命中不创建 data 客户端。每次文件哈希的所有读取块共用一个会话。dependency 观察期间多个资源也共用同一个 data 会话，在 observe_end 关闭。大 dependency payload 的 identity hash 在 storage_lock 外执行，提交前重新验证资源版本。
+## 三、阅读排版索引校验（Reader Index v2）
 
-## 索引
+`epd_reading_data_index_check(client, blob, bytes, &spec)` 在 ACPU 流式校验阅读器 v2 排版索引结构（所有字段均为小端 `uint32_t`）：
 
-`epd_reading_data_index_check(client, blob, bytes, &spec)` 校验现有 reader v2 布局：36 字节 header、`count+1` 个 `{record, byte}`、`toc_count` 个 `{record, level}`，字段均为小端 32 位整数。`epd_reading_index_spec_t` 指定 magic/version/layout/end/page_max/text_limit。
+| 区域 | 结构与校验规则 |
+| --- | --- |
+| 头部（36 字节） | 核对 `epd_reading_index_spec_t` 指定的 `magic`、`version`、`layout`、`end`、`page_max`、`text_limit` 及全包 `checksum` |
+| 分页游标表 | `count + 1` 项 `{record, byte}`，校验游标边界与严格单调递增关系（空文档允许 `complete`、`count = 1`、`end = 0` 的两个零游标） |
+| 目录映射表 | `toc_count` 项 `{record, level}`，校验 `record` 范围与顺序 |
 
-remote 校验完整长度、checksum、header 标识、游标范围与严格递增关系、TOC record 范围和顺序。空文档允许 complete、count=1、end=0 的两个零游标。跨块解析保留未完整的字段和上一条游标，输入在调用返回后不再被借用。
+保存索引时以 `EPD_READING_DATA_FNV_SEED` 为初始种子，调用 `epd_reading_data_hash_skip(client, blob, bytes, offsetof(epd_reading_index_header_t, checksum), sizeof(uint32_t), &hash)` 计算校验值后再回填 `checksum`。
 
-索引保存时以 `EPD_READING_DATA_FNV_SEED` 为 seed，调用 `epd_reading_data_hash_skip(client, blob, bytes, offsetof(epd_reading_index_header_t, checksum), sizeof(uint32_t), &hash)`，成功后再写 checksum。
+## 四、文档缓存元数据帧校验（Document Cache v3）
 
-索引校验完成后汇总输出 `backend=ACPU`、payload bytes、实际对齐的 tx/rx bytes。增量 FNV 默认不打印日志，避免存储每 4 KiB 回调引发同步串口输出；调试时定义 `EPD_READING_DATA_TRACE=1` 可开启每次 hash 调用的详细汇总。响应必须包含 ACPU 标识及对应 sequence，错误响应不会发布结果。
+`epd_reading_data_cache_check(client, blob, bytes, &spec, &checksum)`（线协议操作码 `RD_CACHE_BEGIN = 4`、`RD_CACHE_DATA = 5`）流式校验 `dc4` 文档缓存 v3 元数据负载并返回自 `EPD_READING_DATA_FNV_SEED` 计算的 FNV-1a 校验值（调用失败时不修改 `checksum`）：
 
-## 文档缓存元数据
+| 限制项 | 上限与规则 |
+| --- | --- |
+| 元数据总负载 / 依赖条数 | ≤ `64 KiB` / ≤ `512` 项 |
+| `source` / `title` 定长字段 | ≤ `256` 字节 / ≤ `128` 字节（由 `spec` 指定数组容量与显式身份标志） |
+| 单条依赖记录 | 5 个小端 `uint32_t` 字段 + 含 `\0` 终止符的相对路径（≤ `256` 字节），ACPU 校验总长、字段范围、字符串终止与合法路径段 |
 
-`epd_reading_data_cache_check(client, blob, bytes, &spec, &checksum)` 流式校验document-cache v3负载并返回FNV-1a值。spec给出source/title定长数组容量及显式身份标志。负载包含12个小端uint32字段、source/title数组和依赖条目；每项为5个uint32字段及含终止符的相对路径。ACPU检查总长度、条目数量、字段范围、字符串终止和路径段，最后返回从 `EPD_READING_DATA_FNV_SEED` 开始计算的校验值。调用失败不修改checksum。
+### 诊断日志
 
-负载最多64KiB、依赖最多512项、source最多256字节、title最多128字节，依赖路径含终止符最多256字节。wire新增 `RD_CACHE_BEGIN=4`、`RD_CACHE_DATA=5`，原有请求/响应尺寸和组件版本保持不变。HCPU和ACPU需一起集成新增操作；没有该操作时缓存未命中，不在HCPU执行替代校验。
+索引校验（`epd_reading_data_index_check()`）与文档缓存元数据校验（`epd_reading_data_cache_check()`）完成后均输出单行汇总日志 `[reading-data] backend=ACPU op=...`（含 `payload` 字节数与对齐后的 `tx`/`rx` 字节数）。常规增量 FNV 默认静默以避免每 4 KiB 块触发串口同步输出；排障时定义编译宏 `EPD_READING_DATA_TRACE=1` 可开启逐次哈希跟踪。
