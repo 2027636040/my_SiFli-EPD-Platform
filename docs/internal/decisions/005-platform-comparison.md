@@ -50,7 +50,7 @@ title: "ADR-005：平台定位与差异化"
 
 ## 相关文档
 
-- [系统架构总览](../architecture.md)
+- [系统架构总览](../../content/architecture/architecture.md)
 - [ADR-001：双核架构与任务分工](001-dual-core-architecture.md)
 - [ADR-004：动态应用模型](004-dynamic-application-model.md)
 - [ADR-007：便携式 App SDK 与 Stage B 预检](007-portable-sdk-and-stage-b-preflight.md)

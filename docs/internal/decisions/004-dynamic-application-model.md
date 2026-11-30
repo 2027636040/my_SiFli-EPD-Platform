@@ -26,7 +26,7 @@ title: "ADR-004：动态应用模型"
    - `epd_app_info`（应用只读元信息结构）
    - `epd_app_background`（仅当 `app.json` 声明 `"background": true` 时必需）
 3. **统一应用清单（`app.json`）**：声明 1–7 位小写字母/数字/下划线的唯一 `id`、名称、`version`、`data_version`、`"abi": 2`、后台能力、文件类型关联（`file_extensions` / `file_volume`）及锁屏封面/桌面小组件能力（`sleep_cover` / `widgets`）等字段；打包工具自动写入配套板型 `target` 与完整构建溯源哈希 `build_id`。
-4. **受控平台导出接口**：应用不直接链接固件私有符号，只能调用固件通过 `RTM_EXPORT` 公开的平台 C API（`epd_app.h`、`storage.h`、`network.h`、`epd_memory.h` 等）与运行库导出符号（含 `app_runtime_exports.c` 486 项增量自动导出，完整清单见 [导出符号与头文件索引](../../reference/api-index.md)）；32 个平台内部记账结算与受信任上下文原语（`PRIVATE_MEMORY_IMPORTS`）被构建工具与安装器双重拦截，未记账的 libc `malloc`/`free` 则不纳入固件导出表。
+4. **受控平台导出接口**：应用不直接链接固件私有符号，只能调用固件通过 `RTM_EXPORT` 公开的平台 C API（`epd_app.h`、`storage.h`、`network.h`、`epd_memory.h` 等）与运行库导出符号（含 `app_runtime_exports.c` 486 项增量自动导出，完整清单见 [导出符号与头文件索引](../../content/reference/api-index.md)）；32 个平台内部记账结算与受信任上下文原语（`PRIVATE_MEMORY_IMPORTS`）被构建工具与安装器双重拦截，未记账的 libc `malloc`/`free` 则不纳入固件导出表。
 5. **灵活安装位置与预装叠加**：`.sap` 支持通过 Web Portal、`epd_dev.py push` 或设备文件管理器安装到 `/flash` 或 `/sdcard`，也支持在固件构建期经 `PREINSTALL=... STORAGE_IMAGE=1` 预装进 `fs_root.bin`。
 
 ## 理由
@@ -55,7 +55,7 @@ title: "ADR-004：动态应用模型"
 
 ## 相关文档
 
-- [应用运行时与安装事务](../application-runtime.md)
-- [应用清单（app.json）](../../reference/app-manifest.md)
-- [SAP 安装包格式与预检](../../reference/sap-format.md)
+- [应用运行时与安装事务](../../content/architecture/application-runtime.md)
+- [应用清单（app.json）](../../content/reference/app-manifest.md)
+- [SAP 安装包格式与预检](../../content/reference/sap-format.md)
 - [ADR-007：便携式 App SDK 与 Stage B 预检](007-portable-sdk-and-stage-b-preflight.md)

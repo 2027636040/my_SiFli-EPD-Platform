@@ -134,4 +134,3 @@ if (ready == 1) {
 
 - [受管异步操作与冷状态](managed-operations.md)
 - [内存治理与存储体系](../architecture/memory-storage.md)
-- [ADR-009：记账内存治理与冷状态检查点](../architecture/decisions/009-memory-accounting-and-cold-state.md)

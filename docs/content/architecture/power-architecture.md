@@ -74,4 +74,3 @@ title: "电源状态机与恢复"
 - [电源管理与休眠锁](../services/power-management.md)
 - [显示快路径、输入与调度](display-input.md)
 - [日常调试与构建变体](../troubleshooting/development-debugging.md)
-- [ADR-008：固件构建变体与裁剪策略](decisions/008-firmware-build-profiles.md)

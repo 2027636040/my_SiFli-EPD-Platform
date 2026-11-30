@@ -30,10 +30,9 @@
     {
       "id": "architecture",
       "title": "系统架构",
-      "description": "深入理解双核协同、HCPU 本地阅读渲染与墨水屏刷新快路径、记账内存模型、架构决策记录（ADR）与计算组件协议。",
+      "description": "深入理解双核协同、HCPU 本地阅读渲染与墨水屏刷新快路径、记账内存模型与计算组件协议。",
       "groups": [
         "subsystems",
-        "decisions",
         "components"
       ]
     },
@@ -319,64 +318,6 @@
           "architecture/network-audio.md",
           "网络、Portal 与音频",
           "统一网络仲裁、Portal HTTP 控制面、软件混音、蓝牙音频与语音服务架构。"
-        ]
-      ]
-    },
-    {
-      "id": "decisions",
-      "section": "architecture",
-      "title": "架构决策记录（ADR）",
-      "description": "记录平台关键架构选择的背景、权衡与演进脉络。",
-      "documents": [
-        [
-          "architecture/decisions/README.md",
-          "架构决策记录索引",
-          "全部 ADR 的状态总览、修订关系与编写规范。"
-        ],
-        [
-          "architecture/decisions/001-dual-core-architecture.md",
-          "ADR-001：双核架构与任务分工",
-          "HCPU 与 ACPU 协同分工原则及其在阅读渲染上的演进说明。"
-        ],
-        [
-          "architecture/decisions/002-memory-partitioning.md",
-          "ADR-002：内存分区策略",
-          "445.75 KiB HCPU SRAM、13.5 MiB + 2.5 MiB PSRAM 与 16 MiB Flash 的分区权衡。"
-        ],
-        [
-          "architecture/decisions/003-technology-stack.md",
-          "ADR-003：技术栈选型",
-          "SiFli SDK、RT-Thread、LVGL 9、LittleFS 与 CherryUSB 的选型依据与取舍。"
-        ],
-        [
-          "architecture/decisions/004-dynamic-application-model.md",
-          "ADR-004：动态应用模型",
-          "基于 RT-Thread dlmodule 与 .sap 包的动态应用加载、校验与隔离模型。"
-        ],
-        [
-          "architecture/decisions/005-platform-comparison.md",
-          "ADR-005：平台定位与差异化",
-          "与通用嵌入式框架及消费级电子书方案的架构定位对比。"
-        ],
-        [
-          "architecture/decisions/006-hcpu-render-and-epd-fastpath.md",
-          "ADR-006：HCPU 本地光栅化与刷新快路径",
-          "阅读页面光栅化迁回 HCPU 与 L8 旁路 / DU_FAST / HV 与 VCOM 保活的性能优化决策。"
-        ],
-        [
-          "architecture/decisions/007-portable-sdk-and-stage-b-preflight.md",
-          "ADR-007：便携式 App SDK 与 Stage B 预检",
-          "独立 epd-app-sdk、零代码膨胀运行库增量导出、build_id 溯源与安装前 ELF32 校验决策。"
-        ],
-        [
-          "architecture/decisions/008-firmware-build-profiles.md",
-          "ADR-008：固件构建变体与裁剪策略",
-          "default release、DEBUG_CONSOLE=1、TEST_DEBUG=1 与 RELEASE_SLIM=1 的职责划分。"
-        ],
-        [
-          "architecture/decisions/009-memory-accounting-and-cold-state.md",
-          "ADR-009：记账内存治理与冷状态检查点",
-          "作用域记账、资源准入与 16 槽位持久化检查点对系统稳定性的保障设计。"
         ]
       ]
     },

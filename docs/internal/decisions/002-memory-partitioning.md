@@ -70,7 +70,7 @@ SF32LB57GYD7N6 平台具备 16 MiB PSRAM、片上高速 SRAM 与 16 MiB NOR Flas
 
 ## 相关文档
 
-- [内存治理与存储体系](../memory-storage.md)
-- [构建配置与分区表](../../build/build-configuration.md)
+- [内存治理与存储体系](../../content/architecture/memory-storage.md)
+- [构建配置与分区表](../../content/build/build-configuration.md)
 - [ADR-006：HCPU 本地光栅化与刷新快路径](006-hcpu-render-and-epd-fastpath.md)
 - [ADR-009：记账内存治理与冷状态检查点](009-memory-accounting-and-cold-state.md)

@@ -39,7 +39,7 @@ SiFli EPD Platform 是面向 SiFli SF32LB57 墨水屏设备构建的嵌入式应
 | **LCPU**（无线低功耗核） | 蓝牙协议栈与低功耗调度 | 由 SiFli SDK 统一托管蓝牙扫描、连接、音频链路与睡眠协同 |
 
 ::: info 阅读渲染为什么回归 HCPU 本地执行？
-早期架构将全部阅读阶段都放在 ACPU。实际分析表明，单页文本合成需要数十次小字形绘制，若每次跨核执行都会产生 50 次以上的 IPC 与缓存同步开销。现行架构在 HCPU 上直接本地执行纯 L8 版 `epd/reader-render`（协议 `RR_VERSION=5` / 组件注册 v4，4 个行级热点函数 `render_mono_row` / `render_l8_a8_row` / `render_gray4_row` / `render_row` 标注 `-O2`），将单页光栅化时间从约 250–550 ms 降至约 15–25 ms，同时将文档解析、字体栅格化、分页排版与图像/SVG 解码继续保留在 ACPU，兼顾低延迟翻页与主核响应性。详见 [ADR-006](decisions/006-hcpu-render-and-epd-fastpath.md)。
+早期架构将全部阅读阶段都放在 ACPU。实际分析表明，单页文本合成需要数十次小字形绘制，若每次跨核执行都会产生 50 次以上的 IPC 与缓存同步开销。现行架构在 HCPU 上直接本地执行纯 L8 版 `epd/reader-render`（协议 `RR_VERSION=5` / 组件注册 v4，4 个行级热点函数 `render_mono_row` / `render_l8_a8_row` / `render_gray4_row` / `render_row` 标注 `-O2`），将单页光栅化时间从约 250–550 ms 降至约 15–25 ms，同时将文档解析、字体栅格化、分页排版与图像/SVG 解码继续保留在 ACPU，兼顾低延迟翻页与主核响应性。
 :::
 
 ## 硬件分区与内存基线
@@ -76,7 +76,7 @@ SiFli EPD Platform 是面向 SiFli SF32LB57 墨水屏设备构建的嵌入式应
 - **构建溯源 `build_id` 与跨版本兼容**：`tools/app_profile.py` 对包含 `platform_commit`、`sdk_commit`、编译器与参数、`rtconfig.h`/`cconfig.h`、56 个公开 `.h` 及计算组件接口的完整 profile 计算 SHA-256（同一提交下的 `release` 与 `DEBUG_CONSOLE=1` 共享同一 `build_id`）。固件升级后存量 `.sap` 的兼容性由 `abi == 2`、`target` 匹配与 Stage B 符号校验共同保障，不要求 `build_id` 逐字一致。
 - **Stage B 流式安装预检**：安装器在停用旧版应用之前即完成 `target` 核对、`.sap` SHA-256 完整性校验、ELF32 重定位符号解析（含弱符号检查与 32 个平台内部记账结算/受信任上下文原语拦截）及必需入口检查，失败时旧版本不受中断。
 
-详见[应用运行时与安装事务](application-runtime.md)与 [ADR-007](decisions/007-portable-sdk-and-stage-b-preflight.md)。
+详见[应用运行时与安装事务](application-runtime.md)。
 
 ### 2. 记账内存治理与冷状态恢复
 
@@ -84,7 +84,7 @@ SiFli EPD Platform 是面向 SiFli SF32LB57 墨水屏设备构建的嵌入式应
 - `epd_resource` 通过分层准入余量（非关键预取预留 1 MiB 平台安全水位）与后台服务压力回收机制保护前台应用。
 - 平台底层 `epd_cold_state` 维护最多 16 个有界 4 KiB 持久化槽位，并通过 `epd_checkpoint_*`（`epd_cold_runtime.h`）向动态应用暴露标准化检查点读写接口，支持在模块彻底卸载或内存回收后无损恢复关键断点。
 
-详见[内存治理与存储体系](memory-storage.md)与 [ADR-009](decisions/009-memory-accounting-and-cold-state.md)。
+详见[内存治理与存储体系](memory-storage.md)。
 
 ### 3. 墨水屏低延迟刷新快路径
 
@@ -95,7 +95,7 @@ SiFli EPD Platform 是面向 SiFli SF32LB57 墨水屏设备构建的嵌入式应
 3. **两级动态供电保活（HV + VCOM + TPS65185 热待机）**：快速连翻期间动态保持高压轨（1250 ms / 250 ms / 0 ms）并启用 150 ms VCOM 保活，配合 TPS65185 热待机（~150 µA）避免重复冷启动面板供电。
 4. **首尾无损 HOLD 帧跳过**：在提交物理波形前扫描实际灰阶跃迁，同时裁剪前导全 HOLD 相位与尾部冗余 HOLD 相位（仅保留 1 拍必要的 0 V 放电 HOLD 相位）。
 
-详见[显示快路径、输入与调度](display-input.md)与 [ADR-006](decisions/006-hcpu-render-and-epd-fastpath.md)。
+详见[显示快路径、输入与调度](display-input.md)。
 
 ### 4. 固件构建变体矩阵
 
@@ -108,7 +108,7 @@ SiFli EPD Platform 是面向 SiFli SF32LB57 墨水屏设备构建的嵌入式应
 | `debug` | `TEST_DEBUG=1` | 开发与串口自动化测试；运行态普通空闲采用 `IDLE` 睡眠保持 UART RX 在线（系统休眠仍为 `DEEP`），开启 29 条调试命令与日志（加 `INPUT_TEST=1` 后合计 32 条） |
 | `release-slim` | `RELEASE_SLIM=1` | Flash 精简发布版；移除 FinSH/MSH/RYM、断言与 LVGL 日志，保留最小 ULOG（保障 `ulog_output` 符号兼容）及 `CONFIG_BT_FINSH` |
 
-详见[构建配置与分区表](../build/build-configuration.md)与 [ADR-008](decisions/008-firmware-build-profiles.md)。
+详见[构建配置与分区表](../build/build-configuration.md)。
 
 ## 深入阅读
 
@@ -120,7 +120,6 @@ SiFli EPD Platform 是面向 SiFli SF32LB57 墨水屏设备构建的嵌入式应
 - [电源状态机与恢复](power-architecture.md)：锁屏、前台待机、空闲与深度休眠及关机墙纸兜底
 - [网络、Portal 与音频](network-audio.md)：WLAN/PAN 仲裁、Web Portal HTTP 控制面与软件混音
 
-**决策与协议**：
-- [架构决策记录索引](decisions/README.md)：ADR-001 至 ADR-009 的背景、权衡与演进脉络
+**构建与接口**：
 - [构建配置与分区表](../build/build-configuration.md)：构建变体、分区布局与发布配套
 - [平台接口总览与导出规则](../reference/api-reference.md)：公开 C API 与运行库导出边界

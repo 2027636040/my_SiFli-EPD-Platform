@@ -112,4 +112,3 @@ if (epd_checkpoint_changed(model->checkpoint)) {
 - [标准受管应用示例（`memdemo`）](../../examples/managed_app/README.md)
 - [应用内存与资源准入](application-memory.md)
 - [应用生命周期与后台服务](application-lifecycle.md)
-- [ADR-009：记账内存治理与冷状态检查点](../architecture/decisions/009-memory-accounting-and-cold-state.md)

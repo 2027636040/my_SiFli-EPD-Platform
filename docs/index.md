@@ -79,14 +79,14 @@ sections:
         link: /reference/portal-api/
   - title: 系统架构
     link: /architecture/
-    description: 多核异构分工（HCPU/ACPU/LCPU）、HCPU 本地光栅化与 L8 旁路刷新、记账内存模型、ADR 决策与计算组件协议。
+    description: 多核异构分工（HCPU/ACPU/LCPU）、HCPU 本地光栅化与 L8 旁路刷新、记账内存模型与计算组件协议。
     links:
       - text: 系统架构总览
         link: /architecture/architecture/
       - text: 显示快路径、输入与调度
         link: /architecture/display-input/
-      - text: 架构决策记录（ADR-001 ~ 009）
-        link: /architecture/decisions/
+      - text: 内存治理与存储体系
+        link: /architecture/memory-storage/
       - text: 计算组件协议
         link: /architecture/components/document/
   - title: 调试与排错

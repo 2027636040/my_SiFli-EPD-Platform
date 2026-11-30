@@ -60,7 +60,7 @@ title: "ADR-006：HCPU 本地光栅化与刷新快路径"
 
 ## 相关文档
 
-- [阅读引擎与异构计算](../reading-architecture.md)
-- [显示快路径、输入与调度](../display-input.md)
-- [页面合成组件](../../../../components/compute_reader_render/README.md)
+- [阅读引擎与异构计算](../../content/architecture/reading-architecture.md)
+- [显示快路径、输入与调度](../../content/architecture/display-input.md)
+- [页面合成组件](../../../components/compute_reader_render/README.md)
 - [ADR-001：双核架构与任务分工](001-dual-core-architecture.md)

@@ -36,7 +36,7 @@ title: "架构决策记录索引"
 
 ## 相关文档
 
-- [系统架构总览](../architecture.md)
-- [阅读引擎与异构计算](../reading-architecture.md)
-- [应用运行时与安装事务](../application-runtime.md)
-- [内存治理与存储体系](../memory-storage.md)
+- [系统架构总览](../../content/architecture/architecture.md)
+- [阅读引擎与异构计算](../../content/architecture/reading-architecture.md)
+- [应用运行时与安装事务](../../content/architecture/application-runtime.md)
+- [内存治理与存储体系](../../content/architecture/memory-storage.md)

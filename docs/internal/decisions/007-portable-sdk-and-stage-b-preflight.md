@@ -63,8 +63,8 @@ title: "ADR-007：便携式 App SDK 与 Stage B 预检"
 
 ## 相关文档
 
-- [应用开发快速开始](../../getting-started/quick-start.md)
-- [应用运行时与安装事务](../application-runtime.md)
-- [SAP 安装包格式与预检](../../reference/sap-format.md)
-- [设备 Portal HTTP API](../../reference/portal-api.md)
-- [版本发布与配套打包](../../build/release.md)
+- [应用开发快速开始](../../content/getting-started/quick-start.md)
+- [应用运行时与安装事务](../../content/architecture/application-runtime.md)
+- [SAP 安装包格式与预检](../../content/reference/sap-format.md)
+- [设备 Portal HTTP API](../../content/reference/portal-api.md)
+- [版本发布与配套打包](../../content/build/release.md)

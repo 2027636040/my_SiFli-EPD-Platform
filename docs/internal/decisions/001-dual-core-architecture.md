@@ -63,6 +63,6 @@ SiFli SF32LB57 集成了主处理器 HCPU、计算协处理器 ACPU 以及无线
 
 ## 相关文档
 
-- [阅读引擎与异构计算](../reading-architecture.md)
+- [阅读引擎与异构计算](../../content/architecture/reading-architecture.md)
 - [ADR-002：内存分区策略](002-memory-partitioning.md)
 - [ADR-006：HCPU 本地光栅化与刷新快路径](006-hcpu-render-and-epd-fastpath.md)

@@ -107,4 +107,3 @@ HV 轨保活期间显示子系统持有 `PM_SLEEP_MODE_IDLE` 约束；泄放后 
 - [界面、输入与系统集成](../development/touch-ui.md)
 - [界面控件与刷新 API](../reference/api-ui-controls.md)
 - [阅读引擎与异构计算](reading-architecture.md)
-- [ADR-006：HCPU 本地光栅化与刷新快路径](decisions/006-hcpu-render-and-epd-fastpath.md)

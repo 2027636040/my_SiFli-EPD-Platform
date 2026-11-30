@@ -54,7 +54,7 @@ title: "内存治理与存储体系"
 - **常驻存储后端（`epd_cold_state`，仅固件内部可用）**：分配 **16 个固定槽位**，单槽上限 **4,096 字节**，带校验头与版本标记，防止无节制写爆内部 Flash。`epd_cold_state_*` 不向动态 `.sap` 模块导出。
 - **动态应用协议（`epd_checkpoint_*`，`epd_cold_runtime.h`）**：动态应用注册 `capture` / `restore` / `detach` 回调（有效载荷上限 **4,084 字节**，`4096 - 12` 字节头），修改业务状态前调用 `epd_checkpoint_changed()` 并声明 `EPD_APP_BG_STATE`；当实例被淘汰或模块关闭时，由平台在 GUI 线程经 `app_background_prepare_close()` 自动调用 `capture()` 落盘，下次拉起时再经 `restore()` 无缝续接。
 
-详见[受管异步操作与冷状态](../development/managed-operations.md)与 [ADR-009](decisions/009-memory-accounting-and-cold-state.md)。
+详见[受管异步操作与冷状态](../development/managed-operations.md)。
 
 ## 双存储卷体系与介质隔离
 
@@ -84,5 +84,3 @@ title: "内存治理与存储体系"
 - [应用内存与资源准入](../development/application-memory.md)
 - [应用存储与持久化](../development/application-storage.md)
 - [存储与文件 API](../reference/api-storage.md)
-- [ADR-002：内存分区策略](decisions/002-memory-partitioning.md)
-- [ADR-009：记账内存治理与冷状态检查点](decisions/009-memory-accounting-and-cold-state.md)

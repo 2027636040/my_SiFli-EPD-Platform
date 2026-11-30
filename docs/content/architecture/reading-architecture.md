@@ -97,6 +97,4 @@ HCPU 与 ACPU 之间通过 `src/platform/epd_compute.h` 及 `epd_compute_pipe.h`
 - [系统架构总览](architecture.md)
 - [显示快路径、输入与调度](display-input.md)
 - [内存治理与存储体系](memory-storage.md)
-- [ADR-001：双核架构与任务分工](decisions/001-dual-core-architecture.md)
-- [ADR-006：HCPU 本地光栅化与刷新快路径](decisions/006-hcpu-render-and-epd-fastpath.md)
 - 计算组件详细线协议：[文档转换](../../../modules/books/compute/README.md)、[阅读字体](../../../components/compute_reader_font/README.md)、[阅读图像](../../../components/compute_reader_image/README.md)、[页面合成](../../../components/compute_reader_render/README.md)、[阅读数据](../../../components/compute_reading_data/README.md)

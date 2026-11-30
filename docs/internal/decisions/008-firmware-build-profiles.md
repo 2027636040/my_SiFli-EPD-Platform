@@ -56,7 +56,7 @@ title: "ADR-008：固件构建变体与裁剪策略"
 ### 负面影响与应对
 
 - **四种变体共用默认输出目录**：切换变体构建前应先归档已有产物，或使用 `tools/build_release.py` 规范化输出目录。
-- **新增调试命令必须遵守门控规范**：已纳入[扩展平台能力与导出规范](../../contributing/platform-development.md)与代码审查清单。
+- **新增调试命令必须遵守门控规范**：已纳入[扩展平台能力与导出规范](../../content/contributing/platform-development.md)与代码审查清单。
 
 ## 替代方案
 
@@ -64,6 +64,6 @@ title: "ADR-008：固件构建变体与裁剪策略"
 
 ## 相关文档
 
-- [构建配置与分区表](../../build/build-configuration.md)
-- [日常调试与构建变体](../../troubleshooting/development-debugging.md)
-- [扩展平台能力与导出规范](../../contributing/platform-development.md)
+- [构建配置与分区表](../../content/build/build-configuration.md)
+- [日常调试与构建变体](../../content/troubleshooting/development-debugging.md)
+- [扩展平台能力与导出规范](../../content/contributing/platform-development.md)

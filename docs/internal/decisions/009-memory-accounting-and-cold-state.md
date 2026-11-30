@@ -59,7 +59,7 @@ title: "ADR-009：记账内存治理与冷状态检查点"
 
 ## 相关文档
 
-- [内存治理与存储体系](../memory-storage.md)
-- [应用内存与资源准入](../../development/application-memory.md)
-- [受管异步操作与冷状态](../../development/managed-operations.md)
+- [内存治理与存储体系](../../content/architecture/memory-storage.md)
+- [应用内存与资源准入](../../content/development/application-memory.md)
+- [受管异步操作与冷状态](../../content/development/managed-operations.md)
 - [ADR-002：内存分区策略](002-memory-partitioning.md)

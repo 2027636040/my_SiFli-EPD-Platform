@@ -93,5 +93,3 @@ SiFli EPD Platform 的动态应用子系统基于 RT-Thread `dlmodule` 机制构
 - [应用生命周期与后台服务](../development/application-lifecycle.md)
 - [SAP 安装包格式与预检](../reference/sap-format.md)
 - [应用清单（app.json）](../reference/app-manifest.md)
-- [ADR-004：动态应用模型](decisions/004-dynamic-application-model.md)
-- [ADR-007：便携式 App SDK 与 Stage B 预检](decisions/007-portable-sdk-and-stage-b-preflight.md)

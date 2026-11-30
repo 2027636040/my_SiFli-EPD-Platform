@@ -82,5 +82,3 @@ python tools/check_community_sap.py project/build_sf32lb57-epd-gyd7n6_hcpu/app-p
 
 - [固件与应用构建指南](building.md)
 - [构建配置与分区表](build-configuration.md)
-- [ADR-007：便携式 App SDK 与 Stage B 预检](../architecture/decisions/007-portable-sdk-and-stage-b-preflight.md)
-- [ADR-008：固件构建变体与裁剪策略](../architecture/decisions/008-firmware-build-profiles.md)

@@ -72,4 +72,3 @@ MSH_CMD_EXPORT(my_diag_cmd, show diagnostic snapshot);
 - [SDK 配套与板级适配](sdk-board.md)
 - [参与贡献指南](contributing.md)
 - [平台接口总览与导出规则](../reference/api-reference.md)
-- [ADR-007：便携式 App SDK 与 Stage B 预检](../architecture/decisions/007-portable-sdk-and-stage-b-preflight.md)

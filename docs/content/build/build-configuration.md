@@ -79,4 +79,3 @@ description: "Kconfig 配置叠加顺序、4 种固件构建变体（含 RELEASE
 - [固件与应用构建指南](building.md)
 - [版本发布与配套打包](release.md)
 - [日常调试与构建变体](../troubleshooting/development-debugging.md)
-- [ADR-008：固件构建变体与裁剪策略](../architecture/decisions/008-firmware-build-profiles.md)

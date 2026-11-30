@@ -67,7 +67,7 @@ LVGL 9 通过 SDK 统一集成并支持原生 EPIC 硬件 2D 加速。平台在�
 
 ## 相关文档
 
-- [系统架构总览](../architecture.md)
-- [SDK 配套与板级适配](../../contributing/sdk-board.md)
-- [阅读字体组件](../../../../components/compute_reader_font/README.md)
+- [系统架构总览](../../content/architecture/architecture.md)
+- [SDK 配套与板级适配](../../content/contributing/sdk-board.md)
+- [阅读字体组件](../../../components/compute_reader_font/README.md)
 - [ADR-008：固件构建变体与裁剪策略](008-firmware-build-profiles.md)
