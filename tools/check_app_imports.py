@@ -1,4 +1,7 @@
 """Check native module format, firmware imports and application entry symbols."""
+import argparse
+import json
+import shutil
 import subprocess
 from pathlib import Path
 from package_app import elf_load_bytes
@@ -47,10 +50,44 @@ def parse_firmware_exports(symbol_table):
     return sorted(symbols)
 
 
+def load_exports(source, nm=None):
+    """Load firmware exported symbols from either a lightweight exports.json or main.elf."""
+    source = Path(source)
+    if source.suffix.lower() == '.json':
+        data = json.loads(source.read_text(encoding='utf-8'))
+        symbols = data.get('exports')
+        if not isinstance(symbols, list) or not symbols or not all(isinstance(s, str) for s in symbols):
+            raise ValueError(f'Invalid exports table: {source}')
+        return sorted(set(symbols))
+    if not nm:
+        nm = shutil.which('arm-none-eabi-nm')
+    if not nm:
+        raise ValueError('arm-none-eabi-nm is required to read firmware ELF exports')
+    return parse_firmware_exports(subprocess.check_output([str(nm), str(source)], text=True))
+
+
+def write_exports_json(firmware, nm, output, profile=None):
+    """Extract firmware RTM exports into a compact, portable JSON table."""
+    symbols = load_exports(firmware, nm)
+    payload = {
+        'schema_version': 1,
+        'target': profile.get('board', '') if isinstance(profile, dict) else '',
+        'build_id': profile.get('build_id', '') if isinstance(profile, dict) else '',
+        'export_count': len(symbols),
+        'exports': symbols,
+        'private_blocked': sorted(PRIVATE_MEMORY_IMPORTS),
+    }
+    output = Path(output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    encoded = (json.dumps(payload, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+    if not output.exists() or output.read_bytes() != encoded:
+        output.write_bytes(encoded)
+    return payload
+
+
 def verify(module, firmware, nm, application=False):
     elf_load_bytes(Path(module).read_bytes())
-    exports = set(parse_firmware_exports(
-        subprocess.check_output([str(nm), str(firmware)], text=True)))
+    exports = set(load_exports(firmware, nm))
     imports = [line.split()[-1] for line in subprocess.check_output(
         [str(nm), '-D', '--undefined-only', str(module)], text=True).splitlines() if line.split()]
     private = sorted(set(imports) & PRIVATE_MEMORY_IMPORTS)
@@ -66,3 +103,31 @@ def verify(module, firmware, nm, application=False):
         if missing_entries:
             raise ValueError('Missing application entry symbols: ' + ', '.join(missing_entries))
     print(f'{Path(module).name}: {len(imports)} imports resolved in firmware RTM table')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest='command', required=True)
+    p_export = sub.add_parser('export', help='Extract exports.json from main.elf')
+    p_export.add_argument('--firmware', type=Path, required=True)
+    p_export.add_argument('--output', type=Path, required=True)
+    p_export.add_argument('--profile', type=Path)
+    p_export.add_argument('--nm', default=shutil.which('arm-none-eabi-nm') or 'arm-none-eabi-nm')
+
+    p_verify = sub.add_parser('verify', help='Verify a .so against exports.json or main.elf')
+    p_verify.add_argument('--module', type=Path, required=True)
+    p_verify.add_argument('--exports', type=Path, required=True)
+    p_verify.add_argument('--application', action='store_true')
+    p_verify.add_argument('--nm', default=shutil.which('arm-none-eabi-nm') or 'arm-none-eabi-nm')
+
+    args = parser.parse_args()
+    if args.command == 'export':
+        profile = json.loads(args.profile.read_text(encoding='utf-8')) if args.profile and args.profile.is_file() else None
+        payload = write_exports_json(args.firmware, args.nm, args.output, profile=profile)
+        print(f'Wrote {payload["export_count"]} firmware exports to {args.output}')
+    else:
+        verify(args.module, args.exports, args.nm, application=args.application)
+
+
+if __name__ == '__main__':
+    main()

@@ -162,6 +162,12 @@ def merge_tables(paths, default_locale, c_locales=None):
 
 
 def sdk_generator_path():
+    import os
+    env_sdk = os.environ.get('SIFLI_SDK')
+    if env_sdk:
+        candidate = Path(env_sdk).resolve() / 'tools/build/lang_excel_pack.py'
+        if candidate.is_file():
+            return candidate
     return Path(__file__).resolve().parents[1] / 'SiFli-SDK/tools/build/lang_excel_pack.py'
 
 
@@ -310,7 +316,7 @@ def add_module_resources(objects, module):
     generated, nodes = add_resources(env, module_sources(module), module / 'output/i18n', default,
                                      module_name=metadata['id'], manifest=manifest)
     env.Depends(objects, nodes)
-    env.Append(LINKFLAGS=' -Wl,-Bsymbolic -Wl,--version-script=' + str(module / 'exports.map'))
+    env.Append(LINKFLAGS=' -Wl,-Bsymbolic "-Wl,--version-script=' + str(module / 'exports.map') + '"')
     return objects + generated
 
 

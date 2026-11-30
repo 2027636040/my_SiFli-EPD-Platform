@@ -61,7 +61,7 @@ def add_selected_packages(env, sdk, repo, names, dictionary=None):
         application_directory(repo, name)
     config = (Path(env['build_dir']) / 'rtconfig.h').read_text(encoding='utf-8')
     defines = dict(re.findall(r'^#define[ \t]+(\w+)[ \t]*([^\r\n]*)', config, re.MULTILINE))
-    rgb565 = defines.get('LV_COLOR_DEPTH', '').strip() == '16'
+    rgb565 = defines.get('LV_COLOR_DEPTH', '').strip() in ('8', '16')
     palette = (1 if 'EZIP_PAL_SUPPORT_1' in defines else 0) if 'EZIP_PAL_SUPPORT' in defines else None
     packages = {}
     for name in names:

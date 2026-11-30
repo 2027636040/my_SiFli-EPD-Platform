@@ -1,0 +1,153 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SiFli-EPD-Platform Application Manifest (app.json)",
+  "type": "object",
+  "required": [
+    "abi",
+    "id",
+    "version",
+    "data_version",
+    "name"
+  ],
+  "properties": {
+    "abi": {
+      "type": "integer",
+      "const": 2,
+      "description": "平台应用 ABI 版本，当前固定为 2。"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9_]{1,7}$",
+      "description": "1-7 位小写字母、数字或下划线；禁止使用保留名称（all/none/Main/settings/files/portal）。"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295,
+      "description": "递增正整数版本号，原地更新时必须大于已安装版本。"
+    },
+    "data_version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295,
+      "description": "数据格式版本号，原地更新须与已安装版本一致。"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 47,
+      "description": "默认显示名称（注意：底层校验按 UTF-8 编码 1-47 字节计数，多字节中文须相应更短）。"
+    },
+    "default_locale": {
+      "type": "string",
+      "pattern": "^[a-z]{2,3}_[a-z]{2}$",
+      "description": "默认语言代码（如 zh_cn、en_us）；须与 localized_names 成对出现并覆盖 i18n/*.json 全部语言。"
+    },
+    "localized_names": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 47
+      },
+      "description": "各语言显示名称映射（每项 UTF-8 编码 1-47 字节），须包含 default_locale 并与翻译文件语言集合完全一致。"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "module",
+        "resources"
+      ],
+      "description": "包类型；当前 package_app.py 打包标准动态应用为 module。"
+    },
+    "settings": {
+      "type": "boolean",
+      "description": "是否在系统设置中注册应用设置入口。"
+    },
+    "background": {
+      "type": "boolean",
+      "description": "是否提供受管后台服务（为 true 时须在 exports.map 中导出 epd_app_background）。"
+    },
+    "lockscreen": {
+      "type": "boolean",
+      "description": "是否可作为交互式动态锁屏应用（kind 为 resources 时禁止设为 true）。"
+    },
+    "sleep_cover": {
+      "type": "boolean",
+      "description": "是否声明支持休眠封面发布协议（为 true 时出现在系统“壁纸 → 休眠封面来源”列表中，可通过 epd_app_publish_cover_* 在无需加载 .so 的情况下展示休眠封面）。"
+    },
+    "widgets": {
+      "type": "array",
+      "maxItems": 2,
+      "description": "可选的桌面小工具声明列表（每个应用最多生效 2 个；运行时通过 platform/epd_widget.h 发布快照或 L8 画布，桌面无需常驻加载 .so）。",
+      "items": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,23}$",
+            "description": "小工具标识（1-23 字节，允许字母、数字、下划线与连字符）。"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 31,
+            "description": "可选显示标题（UTF-8 最多 31 字节，省略或为空时回退至应用显示名称）。"
+          },
+          "template": {
+            "type": "string",
+            "enum": [
+              "metric",
+              "progress",
+              "list",
+              "media",
+              "actions",
+              "canvas"
+            ],
+            "default": "metric",
+            "description": "小工具展示模板类型；省略或未知值默认回退为 metric。"
+          },
+          "sizes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "2x1",
+                "2x2",
+                "4x1",
+                "4x2"
+              ]
+            },
+            "uniqueItems": true,
+            "description": "支持的桌面网格跨度（列×行）；省略或无有效值时默认回退为 [\"2x1\"]。"
+          }
+        }
+      }
+    },
+    "file_extensions": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9]+$"
+      },
+      "uniqueItems": true,
+      "description": "关联打开的文件扩展名列表（小写无前导点）。"
+    },
+    "file_volume": {
+      "type": "string",
+      "enum": [
+        "flash",
+        "sdcard"
+      ],
+      "description": "限定文件关联匹配的存储卷；不限卷时请省略此字段。"
+    },
+    "target": {
+      "type": "string",
+      "maxLength": 47,
+      "description": "打包器自动注入的目标板标识（如 sf32lb57-epd-gyd7n6_hcpu）。"
+    }
+  }
+}

@@ -223,6 +223,10 @@ def build_package(manifest_path, module_path, profile_path, destination, resourc
         raise ValueError('settings must be boolean')
     if type(metadata.get('lockscreen', False)) is not bool:
         raise ValueError('lockscreen must be boolean')
+    if type(metadata.get('sleep_cover', False)) is not bool:
+        raise ValueError('sleep_cover must be boolean')
+    if 'widgets' in metadata and not isinstance(metadata['widgets'], list):
+        raise ValueError('widgets must be a list')
     if metadata.get('kind') == 'resources' and metadata.get('lockscreen', False):
         raise ValueError('Resource packages cannot provide a lock screen')
     profile = json.loads(Path(profile_path).read_text(encoding='utf-8'))
@@ -272,12 +276,18 @@ def build_package(manifest_path, module_path, profile_path, destination, resourc
         package.update(default_locale=metadata['default_locale'], localized_names=metadata['localized_names'])
     package.update(package_format=1, build_id=profile['build_id'], files_sha256=sha256(index),
                    settings=metadata.get('settings', False), background=metadata.get('background', False), load_bytes=load_bytes)
+    if isinstance(profile.get('board'), str) and profile['board']:
+        package['target'] = profile['board']
     if 'file_extensions' in metadata:
         package['file_extensions'] = extensions
     if 'file_volume' in metadata:
         package['file_volume'] = metadata['file_volume']
     if 'lockscreen' in metadata:
         package['lockscreen'] = metadata['lockscreen']
+    if 'sleep_cover' in metadata:
+        package['sleep_cover'] = metadata['sleep_cover']
+    if 'widgets' in metadata:
+        package['widgets'] = metadata['widgets']
     if icon:
         package['icon'] = 'icon.ezip'
     if library_spans:
