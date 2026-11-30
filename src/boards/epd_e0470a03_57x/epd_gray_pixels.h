@@ -67,15 +67,8 @@ static inline bool epd_gray_next_span(const epd_gray_dirty_t *dirty, unsigned *n
     return true;
 }
 
-static inline uint8_t epd_gray_rgb565(uint16_t pixel)
-{
-    return (uint8_t)(((((pixel >> 8) & 0xf8u) * 77u +
-                       ((pixel >> 3) & 0xfcu) * 150u +
-                       ((pixel << 3) & 0xf8u) * 29u) >> 12));
-}
-
 /* Spans start at a cache-line boundary. */
-static inline void epd_gray_settle_span(uint8_t *dst, unsigned length)
+static inline EPD_GRAY_HOT void epd_gray_settle_span(uint8_t *dst, unsigned length)
 {
     for (unsigned i = 0; i < length; i += 4u)
     {
@@ -95,41 +88,6 @@ static inline int epd_gray_store(uint8_t *mixed, epd_gray_dirty_t *dirty,
     mixed[offset] = (old & 0xf0u) | gray;
     epd_gray_mark(dirty, offset);
     return (gray != (old >> 4)) - ((old & 15u) != (old >> 4));
-}
-
-/* Two 16-bit lanes: each weighted sum is at most 64088, so neither the
- * products nor their sum carry into the adjacent pixel. */
-static inline uint32_t epd_gray_rgb565_pair(uint32_t pixels)
-{
-    uint32_t red = (pixels >> 11) & 0x001f001fu;
-    uint32_t green = (pixels >> 5) & 0x003f003fu;
-    uint32_t blue = pixels & 0x001f001fu;
-    uint32_t luma = red * 616u + green * 600u + blue * 232u;
-    return (luma >> 12) & 0x000f000fu;
-}
-
-static inline EPD_GRAY_HOT void epd_gray_rgb565_tile(const uint8_t *source, uint32_t stride,
-                                       unsigned width, unsigned height,
-                                       uint8_t tile[EPD_GRAY_TILE_W][EPD_GRAY_TILE_H])
-{
-    for (unsigned y = 0; y < height; ++y)
-    {
-        unsigned x = 0;
-        for (; x + 1u < width; x += 2u)
-        {
-            uint32_t pair;
-            memcpy(&pair, source + y * stride + x * 2u, sizeof(pair));
-            uint32_t gray = epd_gray_rgb565_pair(pair);
-            tile[x][y] = (uint8_t)gray;
-            tile[x + 1u][y] = (uint8_t)(gray >> 16);
-        }
-        if (x < width)
-        {
-            uint16_t rgb;
-            memcpy(&rgb, source + y * stride + x * 2u, sizeof(rgb));
-            tile[x][y] = epd_gray_rgb565(rgb);
-        }
-    }
 }
 
 /* Count nonzero low nibbles in four independent bytes. */
@@ -158,7 +116,7 @@ static inline int32_t epd_gray_store_word(uint8_t *mixed, epd_gray_dirty_t *dirt
 #define EPD_GRAY_COVERAGE_BYTES (EPD_GRAY_BYTES / 8u)
 #define EPD_GRAY_PREPARE_BYTES (EPD_GRAY_BYTES / 2u + EPD_GRAY_COVERAGE_BYTES)
 
-static inline void epd_gray_cover_span(uint8_t *coverage, epd_gray_dirty_t *dirty,
+static inline EPD_GRAY_HOT void epd_gray_cover_span(uint8_t *coverage, epd_gray_dirty_t *dirty,
                                         unsigned offset, unsigned length)
 {
     unsigned end = offset + length;
@@ -180,7 +138,7 @@ static inline void epd_gray_cover_span(uint8_t *coverage, epd_gray_dirty_t *dirt
     }
 }
 
-static inline void epd_gray_repaint_span(uint8_t *mixed, epd_gray_dirty_t *dirty,
+static inline EPD_GRAY_HOT void epd_gray_repaint_span(uint8_t *mixed, epd_gray_dirty_t *dirty,
                                          const uint8_t *coverage, const uint8_t *indices,
                                          unsigned offset, unsigned length)
 {
@@ -245,47 +203,8 @@ static inline EPD_GRAY_HOT void epd_gray_prepare_span(uint8_t *prepared, unsigne
         epd_gray_prepare_pixel(prepared, valid, offset++, *pixels++);
 }
 
-/* Landscape LVGL coordinates already match the panel's scan order. */
-static inline EPD_GRAY_HOT void epd_gray_prepare_rgb565_native(uint8_t *prepared,
-    epd_gray_dirty_t *dirty, const uint8_t *source, uint32_t stride, const epd_gray_area_t *area)
-{
-    uint8_t *valid = prepared + EPD_GRAY_BYTES / 2u;
-    for (unsigned y = area->y0; y <= area->y1; ++y)
-    {
-        unsigned offset = y * EPD_GRAY_NATIVE_WIDTH + area->x0;
-        unsigned end = y * EPD_GRAY_NATIVE_WIDTH + area->x1 + 1u;
-        for (unsigned block = offset & ~(EPD_GRAY_BLOCK_BYTES - 1u); block < end;
-             block += EPD_GRAY_BLOCK_BYTES)
-            epd_gray_mark(dirty, block);
-
-        const uint8_t *pixel = source + (y - area->y0) * stride;
-        while (offset < end)
-        {
-            if (!(offset & 7u) && end - offset >= 8u)
-            {
-                for (unsigned i = 0; i < 4; ++i)
-                {
-                    uint32_t pair;
-                    memcpy(&pair, pixel + i * 4u, sizeof(pair));
-                    pair = epd_gray_rgb565_pair(pair);
-                    prepared[offset / 2u + i] = (uint8_t)(pair | (pair >> 12));
-                }
-                valid[offset / 8u] = 0xffu;
-                pixel += 16u; offset += 8u;
-            }
-            else
-            {
-                uint16_t rgb;
-                memcpy(&rgb, pixel, sizeof(rgb));
-                epd_gray_prepare_pixel(prepared, valid, offset++, epd_gray_rgb565(rgb));
-                pixel += 2u;
-            }
-        }
-    }
-}
-
-/* Opt 1: Landscape L8 (0=black..255=white) directly matches panel scan order. */
-static inline void epd_gray_prepare_l8_native(uint8_t *prepared,
+/* Landscape L8 (0=black..255=white) directly matches panel scan order. */
+static inline EPD_GRAY_HOT void epd_gray_prepare_l8_native(uint8_t *prepared,
     epd_gray_dirty_t *dirty, const uint8_t *source, uint32_t stride, const epd_gray_area_t *area)
 {
     uint8_t *valid = prepared + EPD_GRAY_BYTES / 2u;
@@ -302,9 +221,14 @@ static inline void epd_gray_prepare_l8_native(uint8_t *prepared,
         {
             if (!(offset & 7u) && offset + 8u <= end)
             {
-                uint8_t *out = prepared + offset / 2u;
-                for (unsigned k = 0; k < 4u; ++k)
-                    out[k] = (uint8_t)((pixel[k * 2u] >> 4) | (pixel[k * 2u + 1u] & 0xf0u));
+                uint32_t w0, w1;
+                memcpy(&w0, pixel, 4u);
+                memcpy(&w1, pixel + 4u, 4u);
+                uint32_t p0 = ((w0 >> 4) & 0x000f000fu) | ((w0 >> 8) & 0x00f000f0u);
+                uint32_t p1 = ((w1 >> 4) & 0x000f000fu) | ((w1 >> 8) & 0x00f000f0u);
+                uint32_t packed = (p0 & 0xffu) | ((p0 >> 8) & 0xff00u) |
+                                  ((p1 & 0xffu) << 16) | ((p1 & 0xff0000u) << 8);
+                memcpy(prepared + offset / 2u, &packed, 4u);
                 valid[offset / 8u] = 0xffu;
                 offset += 8u;
                 pixel += 8u;
@@ -516,57 +440,6 @@ static inline EPD_GRAY_HOT void epd_gray_prepare_l8_packed(uint8_t *prepared,
     }
 }
 
-/* Packed transpose for spans whose endpoints cover whole coverage bytes. */
-static inline EPD_GRAY_HOT void epd_gray_prepare_rgb565_packed(uint8_t *prepared,
-    const uint8_t *source, uint32_t stride, const epd_gray_area_t *area)
-{
-    uint8_t tile[EPD_GRAY_TILE_W][EPD_GRAY_PACKED_TILE_H / 2u];
-    for (unsigned ty = area->y0; ty <= area->y1; ty += EPD_GRAY_PACKED_TILE_H)
-    {
-        unsigned height = area->y1 - ty + 1u;
-        if (height > EPD_GRAY_PACKED_TILE_H) height = EPD_GRAY_PACKED_TILE_H;
-        for (unsigned tx = area->x0; tx <= area->x1; tx += EPD_GRAY_TILE_W)
-        {
-            unsigned width = area->x1 - tx + 1u;
-            if (width > EPD_GRAY_TILE_W) width = EPD_GRAY_TILE_W;
-            const uint8_t *pixels = source + (ty - area->y0) * stride + (tx - area->x0) * 2u;
-            for (unsigned y = 0; y < height; y += 2u)
-            {
-                unsigned x = 0;
-                for (; x + 1u < width; x += 2u)
-                {
-                    uint32_t a, b;
-                    memcpy(&a, pixels + y * stride + x * 2u, sizeof(a));
-                    memcpy(&b, pixels + (y + 1u) * stride + x * 2u, sizeof(b));
-                    uint32_t packed = epd_gray_rgb565_pair(a) | (epd_gray_rgb565_pair(b) << 4);
-                    tile[x][y / 2u] = (uint8_t)packed;
-                    tile[x + 1u][y / 2u] = (uint8_t)(packed >> 16);
-                }
-                if (x < width)
-                {
-                    uint16_t a, b;
-                    memcpy(&a, pixels + y * stride + x * 2u, sizeof(a));
-                    memcpy(&b, pixels + (y + 1u) * stride + x * 2u, sizeof(b));
-                    tile[x][y / 2u] = epd_gray_rgb565(a) | (epd_gray_rgb565(b) << 4);
-                }
-            }
-            for (unsigned x = 0; x < width; ++x)
-            {
-                unsigned offset = (EPD_GRAY_NATIVE_HEIGHT - 1u - tx - x) * EPD_GRAY_NATIVE_WIDTH + ty;
-                uint8_t *out = prepared + offset / 2u;
-                uint8_t *valid = prepared + EPD_GRAY_BYTES / 2u + offset / 8u;
-                for (unsigned n = 0; n < height / 8u; ++n)
-                {
-                    uint32_t v;
-                    memcpy(&v, tile[x] + n * 4u, 4u);
-                    memcpy(out + n * 4u, &v, 4u);
-                    valid[n] = 0xffu;
-                }
-            }
-        }
-    }
-}
-
 static inline uint32_t epd_gray_expand4(const uint8_t *packed)
 {
     uint16_t pair;
@@ -612,53 +485,6 @@ static inline EPD_GRAY_HOT int32_t epd_gray_apply_prepared(uint8_t *mixed, epd_g
             if (mask & (1u << k))
                 changed += epd_gray_store(mixed, dirty, i + k,
                                           (prepared[(i + k) / 2u] >> ((k & 1u) * 4u)) & 15u);
-    }
-    return changed;
-}
-
-/* Portrait RGB565 -> panel (y, 683-x). Keep the displayed high nibble stable
- * across overlapping chunks. Return the change in the number of pixels that
- * differ from the displayed image; a later chunk may restore earlier pixels. */
-static inline int32_t epd_gray_copy_rgb565(uint8_t *mixed, epd_gray_dirty_t *dirty,
-                                      const uint8_t *source,
-                                      uint32_t stride,
-                                      const epd_gray_area_t *source_area,
-                                      const epd_gray_area_t *clip,
-                                      uint8_t tile[EPD_GRAY_TILE_W][EPD_GRAY_TILE_H])
-{
-    int32_t changed = 0;
-    for (uint32_t ty = clip->y0; ty <= clip->y1; ty += EPD_GRAY_TILE_H)
-    {
-        uint32_t height = clip->y1 - ty + 1u;
-        if (height > EPD_GRAY_TILE_H) height = EPD_GRAY_TILE_H;
-        for (uint32_t tx = clip->x0; tx <= clip->x1; tx += EPD_GRAY_TILE_W)
-        {
-            uint32_t width = clip->x1 - tx + 1u;
-            if (width > EPD_GRAY_TILE_W) width = EPD_GRAY_TILE_W;
-            epd_gray_rgb565_tile(source + (ty - source_area->y0) * stride +
-                                  (tx - source_area->x0) * 2u, stride, width, height, tile);
-            for (uint32_t x = 0; x < width; ++x)
-            {
-                uint8_t *dst = mixed + (EPD_GRAY_NATIVE_HEIGHT - 1u - tx - x) *
-                                      EPD_GRAY_NATIVE_WIDTH + ty;
-                uint32_t y = 0;
-                while (y < height && ((uintptr_t)(dst + y) & 3u))
-                {
-                    changed += epd_gray_store(mixed, dirty, (unsigned)(dst + y - mixed), tile[x][y]);
-                    ++y;
-                }
-                for (; y + 4u <= height; y += 4u)
-                {
-                    uint32_t gray;
-                    memcpy(&gray, &tile[x][y], sizeof(gray));
-                    changed += epd_gray_store_word(mixed, dirty, (unsigned)(dst + y - mixed), gray);
-                }
-                for (; y < height; ++y)
-                {
-                    changed += epd_gray_store(mixed, dirty, (unsigned)(dst + y - mixed), tile[x][y]);
-                }
-            }
-        }
     }
     return changed;
 }

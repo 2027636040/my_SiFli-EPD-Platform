@@ -15,4 +15,8 @@ bool epd_panel_last_frame_succeeded(void);
 /* Mark the controller for restoration before the next scan. Safe in the PM
  * notification with interrupts masked; hardware access runs in lcd_task. */
 void epd_panel_resume(void);
+
+/* Drop TPS65185 from 150 uA STANDBY_HOT into 10 uA COLD_SLEEP before entering
+ * system DEEP sleep or foreground standby. Non-blocking when rails are idle. */
+void epd_panel_sleep(void);
 #endif

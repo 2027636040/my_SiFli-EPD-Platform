@@ -32,6 +32,38 @@ void bsp_frontlight_power_off(void)
     frontlight_percent = 0;
 }
 
+/* 101-step strictly monotonic perceptual Gamma 2.2 LUT over 0..1024 (11-bit).
+ * 1% starts at hardware level 1 (true moonlight for pitch-dark reading),
+ * 50% maps to ~223 (~22% current = ~50% CIE perceived lightness), 100% = 1024. */
+static const uint16_t frontlight_gamma_lut[101] = {
+       0,    1,    2,    3,    4,    5,    6,    7,    8,    9,
+      10,   11,   13,   15,   17,   19,   21,   23,   25,   28,
+      30,   33,   37,   40,   44,   49,   53,   57,   62,   67,
+      72,   78,   83,   89,   95,  102,  108,  115,  122,  129,
+     136,  144,  152,  160,  168,  177,  186,  194,  204,  213,
+     223,  233,  243,  253,  264,  275,  286,  297,  309,  321,
+     333,  345,  358,  371,  384,  397,  410,  424,  438,  453,
+     467,  482,  497,  512,  528,  544,  560,  576,  593,  610,
+     627,  644,  662,  680,  698,  716,  735,  754,  773,  792,
+     812,  832,  852,  873,  894,  915,  936,  958,  979, 1002,
+    1024
+};
+
+static uint16_t frontlight_level_for(uint8_t percent, frontlight_mode_t mode)
+{
+    if (percent == 0) return 0;
+    if (percent > 100) percent = 100;
+    uint16_t level = frontlight_gamma_lut[percent];
+    /* MIXED drives both cool & warm LED strings in parallel; scale by 0.54x
+     * so switching COOL <-> MIXED <-> WARM preserves constant perceived brightness. */
+    if (mode == FRONTLIGHT_MIXED)
+    {
+        uint32_t balanced = ((uint32_t)level * 54u + 50u) / 100u;
+        level = balanced > 0u ? (uint16_t)balanced : 1u;
+    }
+    return level;
+}
+
 static uint8_t channel_current(frontlight_mode_t mode)
 {
     uint8_t channels = mode == FRONTLIGHT_COOL ? 0x04 :
@@ -108,8 +140,8 @@ static rt_size_t frontlight_write(rt_device_t dev, rt_off_t pos,
             goto failed;
     }
 
-    /* Logical 0-100% uses the lower half of the hardware brightness range. */
-    level = ((uint32_t)percent * 2047 + 100) / 200;
+    /* Perceptual Gamma 2.2 + dual-channel constant-brightness compensation. */
+    level = frontlight_level_for(percent, frontlight_mode);
     /* The chip latches the 11-bit brightness when LEDMSB is written. */
     if (aw99703_write(AW99703_LEDLSB, level & 0x07) != RT_EOK ||
         aw99703_write(AW99703_LEDMSB, level >> 3) != RT_EOK ||
@@ -139,11 +171,17 @@ static rt_err_t frontlight_control(rt_device_t dev, int command, void *argument)
     if (command != FRONTLIGHT_CTRL_SET_MODE) return -RT_ENOSYS;
     if ((unsigned)*mode >= FRONTLIGHT_MODE_COUNT) return -RT_EINVAL;
     if (*mode == frontlight_mode) return RT_EOK;
-    if (frontlight_percent && aw99703_write(AW99703_LEDCUR, channel_current(*mode)) != RT_EOK)
+    if (frontlight_percent)
     {
-        rt_pin_write(AW99703_ENABLE_PIN, PIN_LOW);
-        frontlight_percent = 0;
-        return -RT_EIO;
+        uint16_t level = frontlight_level_for(frontlight_percent, *mode);
+        if (aw99703_write(AW99703_LEDCUR, channel_current(*mode)) != RT_EOK ||
+            aw99703_write(AW99703_LEDLSB, level & 0x07) != RT_EOK ||
+            aw99703_write(AW99703_LEDMSB, level >> 3) != RT_EOK)
+        {
+            rt_pin_write(AW99703_ENABLE_PIN, PIN_LOW);
+            frontlight_percent = 0;
+            return -RT_EIO;
+        }
     }
     frontlight_mode = *mode;
     return RT_EOK;

@@ -148,6 +148,8 @@ rt_err_t sdcard_start(const sdcard_config_t *config);
 
 /** Copy a coherent snapshot. No internal mutable object is returned. */
 void sdcard_get_snapshot(sdcard_snapshot_t *snapshot);
+/* True only during config.mounted() when resuming the same card parked for sleep. */
+rt_bool_t sdcard_is_sleep_resume(void);
 
 /* Park an idle card and restore it on resume. Poll from thread context.
  * EBUSY means the worker has not applied the request yet. A card with open

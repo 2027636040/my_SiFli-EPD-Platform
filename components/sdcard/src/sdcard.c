@@ -88,6 +88,7 @@ static struct
     rt_bool_t sleep_requested;
     rt_bool_t sleep_applied;
     rt_bool_t sleep_transitioning;
+    rt_bool_t sleep_resuming;
     uint32_t sleep_session;
     uint32_t sleep_removals;
     uint32_t sleep_cid[4];
@@ -813,7 +814,15 @@ static void _reconcile(void)
     }
     else
     {
+        level = rt_hw_interrupt_disable();
+        rt_bool_t same_sleep = s_card.sleep_session &&
+            s_card.sleep_session == s_card.view.session &&
+            s_card.sleep_removals == s_card.removals &&
+            memcmp(s_card.sleep_cid, status.cid, sizeof(status.cid)) == 0 ? RT_TRUE : RT_FALSE;
+        s_card.sleep_resuming = same_sleep;
+        rt_hw_interrupt_enable(level);
         if (s_card.config.mounted) s_card.config.mounted();
+        s_card.sleep_resuming = RT_FALSE;
         _set_mounted(RT_TRUE);
     }
     rt_mutex_release(s_card.config.io_lock);
@@ -894,6 +903,11 @@ static void _worker(void *argument)
         if (applying && s_card.config.notify) s_card.config.notify();
         rt_hw_interrupt_enable(level);
     }
+}
+
+rt_bool_t sdcard_is_sleep_resume(void)
+{
+    return s_card.sleep_resuming;
 }
 
 rt_err_t sdcard_set_sleep(rt_bool_t sleeping)

@@ -15,7 +15,7 @@
 #include "bsp_touch_pm.h"
 #include "bsp_touch_ft5446.h"
 #include "platform/epd_power.h"
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
 #include <finsh.h>
 #endif
 #if defined(BSP_USING_SDMMC2) && defined(PKG_USING_EPD_SDCARD)
@@ -252,6 +252,7 @@ bool board_pm_set_foreground_standby(bool enabled)
         if (foreground_standby != allowed)
         {
             foreground_standby = allowed;
+            if (allowed) epd_panel_sleep();
             rt_pm_policy_register(1, allowed ? sleep_policy : normal_policy);
         }
     }
@@ -334,6 +335,7 @@ bool board_pm_set_system_sleep(bool enabled)
     ok = ok && key_irq_handler != RT_NULL && !key;
     if (ok)
     {
+        epd_panel_sleep();
         deep_returns = timer_wakes = wake_bits = sd_clock_seen = 0;
         sleep_started = rt_tick_get();
         foreground_standby = false;
@@ -345,7 +347,7 @@ bool board_pm_set_system_sleep(bool enabled)
     return ok;
 }
 
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
 static void epd_pm_stats(void)
 {
     rt_base_t level = rt_hw_interrupt_disable();

@@ -26,17 +26,14 @@ void epd_display_queue_chunk(const void *pixels, uint32_t stride,
 /* A queued UI update keeps the panel from being reported idle. */
 void epd_display_set_pending(bool pending);
 
-/* One preparation buffer. RGB chunks are copied before LVGL releases them.
+/* One preparation buffer. L8 chunks are copied before LVGL releases them.
  * A submitted buffer is writable again as soon as the LCD worker consumes it. */
 bool epd_display_prepare_init(void);
 bool epd_display_can_prepare(void);
 bool epd_display_can_direct(void);
 bool epd_display_prepared_in_flight(void);
 void epd_display_set_rail_keepalive_ms(uint32_t ms);
-void epd_display_prepare_chunk(const uint8_t *pixels, uint32_t stride,
-                               uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1);
-void epd_display_prepare_landscape(const uint8_t *pixels, uint32_t stride,
-                                  uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1);
+void epd_display_set_vcom_keepalive_ms(uint32_t ms);
 void epd_display_prepare_l8_portrait(const uint8_t *pixels, uint32_t stride,
                                      uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1);
 void epd_display_prepare_l8_landscape(const uint8_t *pixels, uint32_t stride,
@@ -47,6 +44,20 @@ void epd_display_direct_l8_landscape(const uint8_t *pixels, uint32_t stride,
                                      uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1);
 void epd_display_discard_prepared(void);
 void epd_display_submit_prepared(EpdDrawMode mode);
+
+/* Pixel-level 85.4 Hz Ring-LUT pipeline engine for 30-42+ Hz UI animations.
+ * Preserves untouched 16-gray pixels via non-diagonal ring states and records
+ * erased dark pixels for automatic zero-flash GL16_FAST settle polish. */
+bool epd_display_pipe_begin(uint8_t drive_b, uint8_t drive_w, uint8_t pre_b);
+bool epd_display_pipe_active(void);
+void epd_display_pipe_l8_portrait(const uint8_t *pixels, uint32_t stride,
+                                  uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1);
+void epd_display_pipe_l8_landscape(const uint8_t *pixels, uint32_t stride,
+                                   uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1);
+void epd_display_pipe_commit(void);
+void epd_display_pipe_request_stop(bool polish_after);
+void epd_display_pipe_abort(void);
+void epd_display_pipe_end(bool polish_after);
 #endif
 
 #endif

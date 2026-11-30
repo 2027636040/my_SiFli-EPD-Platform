@@ -40,7 +40,7 @@ static bool active, stopping, initializing;
 static bool sleep_hold, refresh_requested;
 static bool charge_irq_available, charge_changed;
 static rt_err_t sleep_result = RT_EOK;
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
 #include <finsh.h>
 static unsigned status_samples, voltage_samples;
 
@@ -48,8 +48,10 @@ static void battery_stats(void)
 {
     battery_snapshot_t state;
     battery_get_snapshot(&state);
-    rt_kprintf("bat_pm %u %u %u %u %u\n", (unsigned)charge_irq_available,
-               (unsigned)state.charge_valid, (unsigned)state.usb_present, status_samples, voltage_samples);
+    rt_kprintf("bat_pm %u %u %u %u %u mv=%u pct=%d chg=%u\n", (unsigned)charge_irq_available,
+               (unsigned)state.charge_valid, (unsigned)state.usb_present, status_samples, voltage_samples,
+               (unsigned)state.voltage_mv, state.percentage_valid ? state.percentage : -1,
+               (unsigned)state.charging);
 }
 MSH_CMD_EXPORT(battery_stats, IRQ valid USB status ADC);
 #endif
@@ -157,7 +159,7 @@ static rt_err_t release_adc(void)
 
 static void sample(bool sample_voltage)
 {
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
     ++status_samples;
     if (sample_voltage) ++voltage_samples;
 #endif
@@ -206,6 +208,13 @@ static void sample(bool sample_voltage)
         int percentage = battery_calculator_get_percent(&candidate, voltage);
         if (epd_charge_error_sequence() == errors)
         {
+            /* Hardware charge-complete: USB present, charger IC terminated
+             * (STAT1 high -> !charging), and terminal voltage confirms full. */
+            if (next.usb_present && !next.charging && next.voltage_mv >= 4100u)
+            {
+                percentage = 100;
+                candidate.last_percent = 100;
+            }
             calculator = candidate;
             next.percentage = percentage;
             next.percentage_valid = true;

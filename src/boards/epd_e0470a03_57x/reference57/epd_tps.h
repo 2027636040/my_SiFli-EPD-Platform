@@ -20,6 +20,12 @@ bool tps_rails_good(void);
 void tps_enable_vcom(void);
 rt_tick_t tps_disable_vcom(void);
 void tps_finish_powerdown(rt_tick_t vcom_disabled_at);
+/* Discharge HV rails while keeping WAKEUP high (150 uA STANDBY_HOT) so TPS
+ * volatile registers stay intact and the next cold ramp skips WAKEUP+I2C. */
+void tps_finish_standby(rt_tick_t vcom_disabled_at);
+/* Immediately drop WAKEUP from STANDBY_HOT into 10 uA COLD_SLEEP (0 ms). */
+void tps_drop_standby(void);
+bool tps_in_standby(void);
 void tps_enter_sleep(void);
 #ifdef __cplusplus
 }

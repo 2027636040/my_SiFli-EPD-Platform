@@ -119,17 +119,42 @@ void tps_enable_vcom(void)
     rt_thread_mdelay(2);
 }
 
-void tps_finish_powerdown(rt_tick_t vcom_disabled_at)
+static void tps_discharge_rails(rt_tick_t vcom_disabled_at)
 {
     /* Pixel settlement may already have used part of the VCOM-off delay. */
     rt_tick_t wait = rt_tick_from_millisecond(TPS_VCOM_OFF_MS);
     rt_tick_t elapsed = rt_tick_get() - vcom_disabled_at;
     if (elapsed < wait) rt_thread_delay(wait - elapsed);
     rt_pin_write(EPD_TPS_PWRUP_PIN, 0);
-    /* WAKEUP must stay high throughout the configured rail-down sequence. */
+    /* WAKEUP must stay high throughout the configured rail-down sequence.
+     * On MainBoard_V1.1 all 5 rails use 4.7 uF caps with active *_DIS pins;
+     * verify TP3..TP7 discharge curves on oscilloscope before reducing 150 ms. */
     rt_thread_mdelay(TPS_DISCHARGE_MS);
+}
+
+void tps_finish_powerdown(rt_tick_t vcom_disabled_at)
+{
+    tps_discharge_rails(vcom_disabled_at);
     rt_pin_write(EPD_TPS_WAKEUP_PIN, 0);
     configured = RT_FALSE;
+}
+
+void tps_finish_standby(rt_tick_t vcom_disabled_at)
+{
+    tps_discharge_rails(vcom_disabled_at);
+    /* Keep WAKEUP high (TPS65185 STANDBY: ~150 uA, registers preserved). */
+}
+
+void tps_drop_standby(void)
+{
+    if (!configured) return;
+    rt_pin_write(EPD_TPS_WAKEUP_PIN, 0);
+    configured = RT_FALSE;
+}
+
+bool tps_in_standby(void)
+{
+    return configured != RT_FALSE;
 }
 
 void tps_enter_sleep(void)

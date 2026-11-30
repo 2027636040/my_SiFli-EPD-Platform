@@ -36,7 +36,12 @@
 #include "bf0_hal_aon.h"
 #include "bf0_hal_pmu.h"
 #include "bf0_pm.h"
-#ifdef RT_USING_FINSH
+#if !defined(RT_USING_FINSH) && defined(AUDIO_RX_USING_PDM)
+/* SiFli-SDK drv_audprc.c defines get_pdm_volume() only inside #ifdef RT_USING_FINSH. */
+int get_pdm_volume(void) { return 8 + 48; }
+#endif
+
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
 #include <finsh.h>
 #endif
 
@@ -642,7 +647,7 @@ void board_prepare_to_sleep(void)
     (void)board_power_request(false);
 }
 
-#ifdef RT_USING_FINSH
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
 static void sys_poweroff(int argc, char **argv)
 {
     (void)argv;
