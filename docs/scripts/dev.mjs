@@ -8,6 +8,7 @@ import { prepare } from './prepare.mjs';
 const catalog = loadCatalog();
 const inputs = [
   ...['content', 'data', 'public', 'index.md'].map((name) => path.join(docsRoot, name)),
+  path.join(repositoryRoot, 'tools/app.schema.json'),
   ...catalog.components.flatMap((entry) => [path.join(repositoryRoot, entry.source), path.join(repositoryRoot, path.dirname(entry.source), 'assets')])
 ];
 const directories = new Set(inputs.map((input) => fs.existsSync(input) && fs.statSync(input).isDirectory() ? input : path.dirname(input)));

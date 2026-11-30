@@ -25,7 +25,10 @@ bool operation_example_cancel(operation_example_t *job);
  * Only successful finish releases the operation and its two scope handles. */
 bool operation_example_finish(operation_example_t *job, uint32_t *checksum,
                               epd_operation_status_t *status);
-/* Example serialized position: two little-endian uint32 fields, no native pointers. */
+/* Resident-firmware-only cold-state example (epd_cold_state_* are NOT exported
+ * to dynamic .sap modules; dynamic apps must use epd_checkpoint_* in
+ * platform/epd_cold_runtime.h — see docs/examples/managed_app/demo_state.c).
+ * Serialized position: two little-endian uint32 fields, no native pointers. */
 bool operation_example_save_position(const epd_cold_state_spec_t *spec,
                                      uint32_t source_version, uint32_t position,
                                      epd_cold_state_t *out);

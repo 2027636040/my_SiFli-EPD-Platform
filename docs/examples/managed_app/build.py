@@ -23,8 +23,10 @@ def main():
     parser.add_argument('--id', action='append', dest='ids')
     args = parser.parse_args()
     ids = args.ids or ['memdemo']
-    if any(not re.fullmatch('[a-z0-9_]{1,7}', value) for value in ids) or len(set(ids)) != len(ids):
-        parser.error('Each --id must be a distinct 1-7 character lowercase application ID')
+    RESERVED_IDS = {'all', 'none', 'Main', 'settings', 'files', 'portal'}
+    if (any(not re.fullmatch('[a-z0-9_]{1,7}', value) or value in RESERVED_IDS for value in ids)
+            or len(set(ids)) != len(ids)):
+        parser.error('Each --id must be a distinct non-reserved 1-7 character lowercase application ID')
     sdk = os.environ.get('SIFLI_SDK')
     nm = shutil.which('arm-none-eabi-nm')
     if not sdk or not nm:
@@ -35,6 +37,10 @@ def main():
     firmware.mkdir()
     for name in ('main.elf', 'rtconfig.h', 'cconfig.h', 'rtua.py', 'app-profile.json'):
         shutil.copyfile(args.firmware / name, firmware / name)
+    for optional in ('ptab.h', 'custom_mem_map.h', 'epd_app_profile.h'):
+        src_opt = args.firmware / optional
+        if src_opt.is_file():
+            shutil.copyfile(src_opt, firmware / optional)
     record = {'firmware': str(args.firmware.resolve()), 'applications': [], 'sources': {}}
     for path in sorted(HERE.rglob('*')):
         if path.is_file() and not any(part in ('output', '__pycache__') for part in path.relative_to(HERE).parts):

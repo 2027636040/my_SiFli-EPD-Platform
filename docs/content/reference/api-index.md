@@ -1,3198 +1,398 @@
 ---
-title: "完整 API 参考索引"
+title: "导出符号与头文件索引"
+description: "由文档构建流水线直接从仓库公开头文件、src/ 与 components/ RTM 导出表自动生成的零漂移符号索引。"
 ---
 
-# 完整 API 参考索引
+# 导出符号与头文件索引
 
-本文档提供 Bloom UI 平台所有公共 API 的完整索引，按功能模块分类。每个 API 包含函数签名、参数说明、返回值、使用示例和相关文档链接。
+本页由 `docs/scripts/gen-api-index.mjs` 在构建阶段直接从平台公开头文件、`src/` 与 `components/` 的 `RTM_EXPORT` 声明及 `tools/check_app_imports.py` 自动生成，确保与固件真实导出契约零漂移。机器可读 JSON 版本同步发布于 `/api-index.json`。
 
-> **目标读者**：嵌入式应用开发者，使用 SDK 开发基于 LVGL 和 RT-Thread 的动态应用。
+::: info 与完整 `main.elf` 导出表的关系
+本页统计仅扫描本仓库跟踪源码（`src/` + `components/`），以便在无 `SiFli-SDK` 固件构建产物的 CI 环境中可确定性复现。完整链接后的固件 `main.elf`（以及独立 `epd-app-sdk` 内的 `firmware/exports.json`）除本页符号外，还包含 RT-Thread 内核与 SiFli-SDK 导出的底层符号（当前目标板 `RTMSymTab` 总计 **1,570** 项）。其中 `src/ui/platform/epd_app.c` 导出的 `lv_log_add` 在 `RELEASE_SLIM=1` 变体中因关闭 `CONFIG_LV_USE_LOG` 而不可用；最终构建与 Stage B 预检均以配套固件的 `exports.json` / `main.elf` 为准。
+:::
 
-## 目录结构
+## 统计概览
 
-- [页面与控件](#页面与控件)
-- [输入与尺度](#输入与尺度)
-- [字体与图像](#字体与图像)
-- [后台任务和摘要](#后台任务和摘要)
-- [存储与内存](#存储与内存)
-- [网络服务](#网络服务)
-- [AI 服务](#ai-服务)
-- [语音服务](#语音服务)
-- [通知、媒体和声音](#通知媒体和声音)
-- [内容处理](#内容处理)
-- [时间与语言](#时间与语言)
-- [图像解码](#图像解码)
+| 指标 | 数量 | 说明 |
+| --- | ---: | --- |
+| 仓库 `RTM_EXPORT` 导出符号（`src/` + `components/`） | **1273** | `src/` 1227 项 + `components/` 46 项（其中 `epd_compute_pipe.h` 10 项，其余 36 项为仓内计算组件客户端导出；已排除未编译源与测试门控符号） |
+| 平台公开头文件可调用 API | **439** | 分布于 **46** 个已镜像的公开 `.h` 头文件（含 `epd_compute_pipe.h` 与外部数据符号） |
+| 运行库增量自动导出（`app_runtime_exports.c`） | **486** | cJSON 4 + libc/POSIX/math 22 + LVGL v9 460（其余核心 LVGL/cJSON 符号由平台其他 `.c` 导出） |
+| 禁止导入的平台私有内存原语（`PRIVATE_MEMORY_IMPORTS`） | **32** | 平台内部记账结算与受信任上下文原语，构建期与 Stage B 预检强制拦截 |
 
----
-
-## 页面与控件
-
-**头文件**：`platform/epd_app.h`（源码：`src/ui/platform/epd_app.h`）
-
-> **注意**：本节所有接口均在 UI 线程调用。
-
-### 应用入口
-
-#### EPD_APP_DEFINE
-
-```c
-#define EPD_APP_DEFINE(app_id)
-```
-
-**功能**：导出应用信息结构体 `epd_app_info_t { abi, id }`，与 `app_main(intent_t)` 构成主模块入口。
-
-**参数**：
-- `app_id`：应用唯一标识符字符串
-
-**示例**：
-```c
-EPD_APP_DEFINE("com.example.myapp");
-
-int app_main(intent_t *intent) {
-    // 应用入口逻辑
-    return 0;
-}
-```
-
-**相关文档**：
-- [应用生命周期](../development/application-lifecycle.md)
-- [第一个应用](../development/first-application.md)
-
----
-
-### 控件创建
-
-#### epd_app_object_init
-
-```c
-void epd_app_object_init(lv_obj_t *obj)
-```
-
-**功能**：为应用对象初始化平台基础样式。
-
-**参数**：
-- `obj`：LVGL 对象指针
-
-**所有权**：对象仍由页面拥有
-
-**示例**：
-```c
-lv_obj_t *panel = lv_obj_create(parent);
-epd_app_object_init(panel);
-```
-
----
-
-#### epd_app_label
-
-```c
-lv_obj_t *epd_app_label(lv_obj_t *parent, const char *text, 
-                        int x, int y, int width, const lv_font_t *font)
-```
-
-**功能**：创建普通文字标签。
-
-**参数**：
-- `parent`：父对象
-- `text`：显示文本
-- `x`, `y`：位置坐标
-- `width`：标签宽度
-- `font`：字体指针
-
-**返回值**：创建的标签对象，归属于 parent
-
-**示例**：
-```c
-const lv_font_t *font = epd_app_font();
-lv_obj_t *label = epd_app_label(screen, "Hello World", 10, 20, 200, font);
-```
-
----
-
-#### epd_app_centered_label
-
-```c
-lv_obj_t *epd_app_centered_label(lv_obj_t *parent, const char *text,
-                                 int x, int y, int width, const lv_font_t *font)
-```
-
-**功能**：创建居中文字标签。
-
-**参数**：同 `epd_app_label`
-
-**返回值**：创建的居中标签对象
-
-**示例**：
-```c
-lv_obj_t *title = epd_app_centered_label(screen, "标题", 0, 50, 684, epd_app_font());
-```
-
----
-
-#### epd_app_panel
-
-```c
-lv_obj_t *epd_app_panel(lv_obj_t *parent, int x, int y, int width, int height)
-```
-
-**功能**：创建页面面板容器。
-
-**参数**：
-- `parent`：父对象
-- `x`, `y`：位置坐标
-- `width`, `height`：面板尺寸
-
-**返回值**：创建的面板对象
-
-**示例**：
-```c
-lv_obj_t *panel = epd_app_panel(screen, 10, 100, 664, 400);
-```
-
----
-
-#### epd_app_icon
-
-```c
-lv_obj_t *epd_app_icon(lv_obj_t *parent, const lv_image_dsc_t *src, int x, int y)
-```
-
-**功能**：使用图像描述符创建图标。
-
-**参数**：
-- `parent`：父对象
-- `src`：图像描述符指针
-- `x`, `y`：位置坐标
-
-**返回值**：创建的图标对象
-
-**重要**：描述符及像素数据需在使用期间保持有效
-
-**示例**：
-```c
-extern const lv_image_dsc_t icon_wifi;
-lv_obj_t *icon = epd_app_icon(panel, &icon_wifi, 20, 30);
-```
-
----
-
-#### epd_app_button
-
-```c
-lv_obj_t *epd_app_button(lv_obj_t *parent, int x, int y, int width, int height,
-                         const char *text, lv_event_cb_t callback, void *data)
-```
-
-**功能**：创建按钮并自动加入最近的受管输入组。
-
-**参数**：
-- `parent`：父对象
-- `x`, `y`：位置坐标
-- `width`, `height`：按钮尺寸
-- `text`：按钮文本
-- `callback`：事件回调函数
-- `data`：回调用户数据（在回调期间保持有效）
-
-**返回值**：创建的按钮对象
-
-**示例**：
-```c
-static void on_button_clicked(lv_event_t *e) {
-    int *counter = lv_event_get_user_data(e);
-    (*counter)++;
-}
-
-static int counter = 0;
-lv_obj_t *btn = epd_app_button(screen, 100, 200, 200, 60, 
-                               "点击", on_button_clicked, &counter);
-```
-
----
-
-#### epd_app_back_button
-
-```c
-lv_obj_t *epd_app_back_button(lv_obj_t *screen)
-```
-
-**功能**：创建标准返回按钮。
-
-**参数**：
-- `screen`：所属屏幕对象
-
-**返回值**：返回按钮对象
-
-**示例**：
-```c
-lv_obj_t *back = epd_app_back_button(screen);
-```
-
----
-
-#### epd_app_back_button_cb
-
-```c
-lv_obj_t *epd_app_back_button_cb(lv_obj_t *parent, lv_event_cb_t callback, void *data)
-```
-
-**功能**：创建带自定义回调的返回按钮。
-
-**参数**：
-- `parent`：父对象
-- `callback`：自定义回调函数
-- `data`：回调用户数据
-
-**返回值**：返回按钮对象
-
----
-
-#### epd_app_back_button_layout
-
-```c
-void epd_app_back_button_layout(lv_obj_t *button, int32_t x, int32_t center_y)
-```
-
-**功能**：按标题中心纵向对齐返回按钮。
-
-**参数**：
-- `button`：返回按钮对象
-- `x`：横向位置
-- `center_y`：标题中心纵坐标
-
----
-
-### 文本更新
-
-#### epd_app_text
-
-```c
-bool epd_app_text(lv_obj_t *label, const char *text)
-```
-
-**功能**：复制文本并检测变化更新标签。同一标签后续文字更新都应使用此函数。
-
-**参数**：
-- `label`：标签对象
-- `text`：新文本内容
-
-**返回值**：
-- `true`：更新成功
-- `false`：内存分配失败，业务保留待更新状态重试
-
-**示例**：
-```c
-if (!epd_app_text(label, "新文本")) {
-    // 保留待更新标志，稍后重试
-    need_update = true;
-}
-```
-
----
-
-#### epd_app_status_text
-
-```c
-bool epd_app_status_text(lv_obj_t *label, const char *text)
-```
-
-**功能**：更新状态标签文本（使用局部刷新预算）。
-
-**参数**：同 `epd_app_text`
-
-**返回值**：是否成功
-
----
-
-### 页面声明
-
-#### epd_app_header
-
-```c
-void epd_app_header(lv_obj_t *screen)
-```
-
-**功能**：声明普通页面并使用缩放的系统页眉。
-
-**参数**：
-- `screen`：屏幕对象
-
-**生命周期**：页面声明在 screen 的 DELETE 事件释放
-
-**示例**：
-```c
-lv_obj_t *screen = lv_obj_create(NULL);
-epd_app_header(screen);
-```
-
----
-
-#### epd_app_header_refresh
-
-```c
-void epd_app_header_refresh(lv_obj_t *screen)
-```
-
-**功能**：刷新平台页眉（电量、时间等）。
-
-**参数**：
-- `screen`：屏幕对象
-
----
-
-#### epd_app_set_immersive
-
-```c
-void epd_app_set_immersive(lv_obj_t *screen, bool immersive)
-```
-
-**功能**：声明沉浸页面，沉浸页面可在页眉下方绘制。
-
-**参数**：
-- `screen`：屏幕对象
-- `immersive`：是否沉浸模式
-
-**说明**：普通页面声明 header；沉浸页面绘制在其下。顶部边缘下拉打开通知（左）或控制（右）。
-
-**生命周期**：声明随 screen 删除
-
----
-
-### 平台服务
-
-#### epd_app_status
-
-```c
-typedef struct {
-    int battery_percent;
-    char clock[16];
-} epd_app_status_t;
-
-void epd_app_status(epd_app_status_t *status)
-```
-
-**功能**：获取电量和时钟信息。
-
-**参数**：
-- `status`：输出参数，写入 `epd_app_status_t` 结构
-
-**示例**：
-```c
-epd_app_status_t status;
-epd_app_status(&status);
-printf("电量: %d%%, 时间: %s\n", status.battery_percent, status.clock);
-```
-
----
-
-#### epd_app_set_recent_reading
-
-```c
-void epd_app_set_recent_reading(const char *title, int percent)
-```
-
-**功能**：发布最近阅读信息供系统展示。
-
-**参数**：
-- `title`：书籍/文章标题
-- `percent`：阅读进度百分比（0-100）
-
-**示例**：
-```c
-epd_app_set_recent_reading("三体", 65);
-```
-
----
-
-#### epd_app_open_text_settings
-
-```c
-bool epd_app_open_text_settings(void)
-```
-
-**功能**：请求打开阅读文字设置页面。
-
-**返回值**：
-- `true`：请求已受理
-- `false`：请求未受理
-
----
-
-#### epd_app_request_full_refresh
-
-```c
-void epd_app_request_full_refresh(void)
-```
-
-**功能**：请求一次全刷新（EPD 完整刷新，清除残影）。
-
----
-
-#### epd_app_refresh_submission
-
-```c
-uint32_t epd_app_refresh_submission(void)
-```
-
-**功能**：查询提交序号，用于资源交接时判断刷新状态。
-
-**返回值**：当前提交序号
-
----
-
-#### epd_app_refresh_done
-
-```c
-bool epd_app_refresh_done(void)
-```
-
-**功能**：查询显示是否完成。
-
-**返回值**：
-- `true`：显示已完成
-- `false`：显示进行中
-
-**示例**：
-```c
-uint32_t submission = epd_app_refresh_submission();
-// ... 执行操作 ...
-while (!epd_app_refresh_done()) {
-    rt_thread_mdelay(10);
-}
-```
-
----
-
-#### epd_app_ui_available
-
-```c
-size_t epd_app_ui_available(void)
-```
-
-**功能**：查询 LVGL 私有堆可用量快照。
-
-**返回值**：
-- 可用字节数
-- `0` 表示不可取得
-
-**说明**：这是快照，不是预留或最大空闲块保证
-
----
-
-#### epd_app_clean_draw_buffer
-
-```c
-void epd_app_clean_draw_buffer(lv_draw_buf_t *buffer)
-```
-
-**功能**：按平台绘制路径清理缓冲缓存状态。
-
-**参数**：
-- `buffer`：绘制缓冲区指针
-
----
-
-**相关文档**：
-- [界面与输入](../development/touch-ui.md)
-- [应用生命周期](../development/application-lifecycle.md)
-
----
-
-## 输入与尺度
-
-### 输入组管理
-
-#### epd_app_input_group
-
-```c
-lv_group_t *epd_app_input_group(lv_obj_t *owner)
-```
-
-**功能**：为 screen 或弹窗根创建输入范围。
-
-**参数**：
-- `owner`：所有者对象（screen 或模态根）
-
-**返回值**：创建的输入组
-
-**生命周期**：删除 owner 自动释放组，调用者不应手动删除
-
-**说明**：物理按键监听器选择最上层可见范围，全局覆盖层优先于活动屏幕
-
-**示例**：
-```c
-lv_group_t *group = epd_app_input_group(screen);
-lv_group_add_obj(group, button);
-```
-
----
-
-#### epd_app_input_listen
-
-```c
-typedef enum { EPD_APP_KEY2 = 2, EPD_APP_KEY3 = 3 } epd_app_key_t;
-typedef enum {
-    EPD_APP_KEY_PRESSED,
-    EPD_APP_KEY_RELEASED,
-    EPD_APP_KEY_CLICKED,
-    EPD_APP_KEY_LONG_PRESSED
-} epd_app_key_event_t;
-typedef void (*epd_app_key_callback_t)(epd_app_key_t key, 
-                                       epd_app_key_event_t event, 
-                                       void *data);
-
-bool epd_app_input_listen(lv_obj_t *owner, epd_app_key_callback_t callback, void *data)
-```
-
-**功能**：注册实体键监听回调。
-
-**参数**：
-- `owner`：所有者对象
-- `callback`：按键回调函数
-- `data`：用户数据
-
-**返回值**：
-- `true`：注册成功
-- `false`：注册失败
-
-**说明**：
-- KEY1 由系统管理，应用无权使用
-- 长按在 3 秒时触发 `EPD_APP_KEY_LONG_PRESSED`
-- 释放触发 `EPD_APP_KEY_RELEASED`，短按后附加 `EPD_APP_KEY_CLICKED`
-- 只分发给最上层可见范围
-
-**生命周期**：删除 owner 或关闭注册上下文自动注销
-
-**示例**：
-```c
-static void key_handler(epd_app_key_t key, epd_app_key_event_t event, void *data) {
-    if (key == EPD_APP_KEY2 && event == EPD_APP_KEY_CLICKED) {
-        printf("KEY2 短按\n");
-    }
-}
-
-epd_app_input_listen(screen, key_handler, NULL);
-```
-
----
-
-#### epd_app_input_unlisten
-
-```c
-void epd_app_input_unlisten(lv_obj_t *owner)
-```
-
-**功能**：移除按键监听。
-
-**参数**：
-- `owner`：所有者对象
-
----
-
-#### epd_app_input_back
-
-```c
-void epd_app_input_back(lv_obj_t *owner, lv_obj_t *button)
-```
-
-**功能**：将返回动作交给按钮处理。
-
-**参数**：
-- `owner`：所有者对象
-- `button`：返回按钮
-
-**说明**：隐藏或禁用按钮会阻止该范围的返回动作
-
----
-
-### UI 尺度
-
-**头文件**：`platform/epd_ui_scale.h`（源码：`src/ui/platform/epd_ui_scale.h`）
-
-#### epd_ui_scale_percent
-
-```c
-uint32_t epd_ui_scale_percent(void)
-```
-
-**功能**：获取当前缩放百分比。
-
-**返回值**：缩放百分比值
-
----
-
-#### epd_ui_scale_revision
-
-```c
-uint32_t epd_ui_scale_revision(void)
-```
-
-**功能**：获取缩放变化版本号。
-
-**返回值**：版本号（变化时递增）
-
----
-
-#### epd_ui_px
-
-```c
-int32_t epd_ui_px(int32_t base)
-```
-
-**功能**：将设计尺寸转换为实际像素。
-
-**参数**：
-- `base`：设计尺寸
-
-**返回值**：缩放后的像素值
-
-**示例**：
-```c
-int width = epd_ui_px(200);  // 设计宽度 200，根据缩放比例计算实际像素
-```
-
----
-
-#### epd_ui_touch
-
-```c
-int32_t epd_ui_touch(int32_t base)
-```
-
-**功能**：将设计尺寸转换为触摸尺寸。
-
-**参数**：
-- `base`：设计尺寸
-
-**返回值**：触摸尺寸
-
----
-
-#### epd_ui_content_area
-
-```c
-void epd_ui_content_area(lv_obj_t *screen, lv_area_t *out)
-```
-
-**功能**：将当前页面可用区域写入 `lv_area_t`。
-
-**参数**：
-- `screen`：屏幕对象
-- `out`：输出区域结构
-
-**示例**：
-```c
-lv_area_t area;
-epd_ui_content_area(screen, &area);
-int content_height = lv_area_get_height(&area);
-```
-
----
-
-#### epd_ui_font_at
-
-```c
-const lv_font_t *epd_ui_font_at(unsigned index, epd_font_role_t role)
-```
-
-**功能**：预览五档设置之一的角色字体。
-
-**参数**：
-- `index`：设置档位（0-4）
-- `role`：字体角色
-
-**返回值**：
-- 字体指针（平台拥有）
-- `NULL` 表示失败
-
----
-
-### 平台键盘
-
-**头文件**：`platform/epd_keyboard.h`（源码：`src/ui/platform/epd_keyboard.h`）
-
-#### epd_keyboard_create
-
-```c
-typedef enum {
-    EPD_KEYBOARD_TEXT,
-    EPD_KEYBOARD_ASCII,
-    EPD_KEYBOARD_NUMBER,
-    EPD_KEYBOARD_PASSWORD
-} epd_keyboard_mode_t;
-
-typedef struct {
-    epd_keyboard_mode_t mode;
-    bool chinese;
-    bool voice;
-} epd_keyboard_config_t;
-
-lv_obj_t *epd_keyboard_create(lv_obj_t *parent, lv_obj_t *textarea,
-                              const epd_keyboard_config_t *config)
-```
-
-**功能**：创建平台键盘复合控件。
-
-**参数**：
-- `parent`：父对象
-- `textarea`：目标文本框（由应用拥有）
-- `config`：键盘配置（`NULL` 选择带中文和语音的文本输入）
-
-**返回值**：键盘复合控件（拥有键盘和输入法）
-
-**说明**：
-- 密码模式关闭中文和语音
-- 删除 textarea 自动解绑
-- 删除键盘控件释放所有资源
-- READY/CANCEL 事件注册在返回的控件上
-
-**示例**：
-```c
-lv_obj_t *textarea = lv_textarea_create(screen);
-epd_keyboard_config_t config = {
-    .mode = EPD_KEYBOARD_TEXT,
-    .chinese = true,
-    .voice = true
-};
-lv_obj_t *keyboard = epd_keyboard_create(screen, textarea, &config);
-
-// 注册事件
-lv_obj_add_event_cb(keyboard, on_keyboard_ready, LV_EVENT_READY, NULL);
-lv_obj_add_event_cb(keyboard, on_keyboard_cancel, LV_EVENT_CANCEL, NULL);
-```
-
----
-
-#### epd_keyboard_set_textarea
-
-```c
-void epd_keyboard_set_textarea(lv_obj_t *keyboard, lv_obj_t *textarea)
-```
-
-**功能**：更换或查询目标文本框。
-
-**参数**：
-- `keyboard`：键盘控件
-- `textarea`：新文本框
-
-**说明**：重新绑定丢弃未提交拼音
-
----
-
-#### epd_keyboard_get_textarea
-
-```c
-lv_obj_t *epd_keyboard_get_textarea(lv_obj_t *keyboard)
-```
-
-**功能**：获取当前绑定的文本框。
-
-**参数**：
-- `keyboard`：键盘控件
-
-**返回值**：绑定的文本框对象
-
----
-
-#### epd_keyboard_set_mode
-
-```c
-void epd_keyboard_set_mode(lv_obj_t *keyboard, const epd_keyboard_config_t *config)
-```
-
-**功能**：修改键盘模式。
-
-**参数**：
-- `keyboard`：键盘控件
-- `config`：新配置
-
-**说明**：改模式丢弃未提交拼音
-
----
-
-#### epd_keyboard_refresh
-
-```c
-void epd_keyboard_refresh(lv_obj_t *keyboard)
-```
-
-**功能**：更新缩放字体和布局（在平台缩放变化后调用）。
-
----
-
-#### epd_keyboard_preferred_height
-
-```c
-int32_t epd_keyboard_preferred_height(lv_obj_t *keyboard)
-```
-
-**功能**：返回键盘期望高度。
-
-**返回值**：期望高度像素值
-
----
-
-**相关文档**：
-- [平台键盘](../development/touch-ui.md#输入键盘)
-
----
-
-## 字体与图像
-
-**头文件**：`platform/epd_app_font.h`（源码：`src/ui/platform/epd_app_font.h`）
-
-### 平台字体
-
-#### epd_app_font
-
-```c
-const lv_font_t *epd_app_font(void)
-```
-
-**功能**：获取默认平台界面字体。
-
-**返回值**：平台拥有的字体指针
-
----
-
-#### epd_app_font_role
-
-```c
-const lv_font_t *epd_app_font_role(epd_font_role_t role)
-```
-
-**功能**：获取指定角色的平台字体。
-
-**参数**：
-- `role`：字体角色枚举
-
-**返回值**：平台拥有的字体指针
-
----
-
-#### epd_app_font_style
-
-```c
-#define EPD_FONT_STYLE_BOLD 1u
-#define EPD_FONT_STYLE_ITALIC 2u
-
-const lv_font_t *epd_app_font_style(epd_font_role_t role, unsigned flags)
-```
-
-**功能**：获取合成样式的 MiSans 字体。
-
-**参数**：
-- `role`：字体角色
-- `flags`：样式标志（可用 `|` 组合 BOLD 和 ITALIC）
-
-**返回值**：
-- 合成字体指针（平台拥有，生命周期与系统字体一致）
-- 未知标志或分配失败返回普通角色字体
-
-**说明**：
-- `flags = 0` 返回普通角色字体
-- Emoji 保持不变
-- 字形像素分配失败时，绘制跳过该字形但不缓存失败，布局保持稳定，后续绘制可重试
-
-**示例**：
-```c
-// 粗体
-const lv_font_t *bold = epd_app_font_style(ROLE_BODY, EPD_FONT_STYLE_BOLD);
-// 粗斜体
-const lv_font_t *bold_italic = epd_app_font_style(ROLE_BODY, 
-    EPD_FONT_STYLE_BOLD | EPD_FONT_STYLE_ITALIC);
-```
-
----
-
-### 应用自定义字体
-
-#### epd_app_font_create
-
-```c
-lv_font_t *epd_app_font_create(unsigned family, unsigned size, unsigned weight,
-                               uint32_t *identity, lv_font_t **fallback)
-```
-
-**功能**：UI 线程同步创建内置 MiSans 界面字体。
-
-**参数**：
-- `family`：必须为 `0`
-- `size`：字号（像素）
-- `weight`：字重
-- `identity`：输出指针，必填，接收字体标识
-- `fallback`：输出指针，必填，返回 `NULL`
-
-**返回值**：
-- 创建的字体（由应用拥有，立即可用）
-- `NULL` 表示失败
-
-**所有权**：返回字体由应用拥有，使用完毕后调用 `epd_app_font_destroy` 销毁
-
-**示例**：
-```c
-uint32_t identity;
-lv_font_t *fallback;
-lv_font_t *font = epd_app_font_create(0, 24, 400, &identity, &fallback);
-if (font) {
-    lv_obj_set_style_text_font(label, font, 0);
-}
-// ... 使用完毕后 ...
-epd_app_font_destroy(font);
-```
-
----
-
-### 阅读字体
-
-#### epd_app_reading_font_begin
-
-```c
-bool epd_app_reading_font_begin(void)
-```
-
-**功能**：新阅读会话开始时恢复可用字体选择。
-
-**返回值**：是否成功
-
-**调用时机**：
-- UI 线程
-- 打开阅读会话时调用一次
-- **不要**在恢复或重排会话时调用
-- boot-latched 时保持当前字体，不恢复待定偏好
-
----
-
-#### epd_app_reading_font_id
-
-```c
-uint32_t epd_app_reading_font_id(void)
-```
-
-**功能**：获取当前实际字体目录稳定 ID。
-
-**返回值**：字体 ID（`0` 是当前 Flash 字体）
-
----
-
-#### epd_app_reading_font_revision
-
-```c
-uint32_t epd_app_reading_font_revision(void)
-```
-
-**功能**：获取当前字体内容版本。
-
-**返回值**：内容版本号
-
-**说明**：重用阅读布局前需同时比较 ID 和 revision
-
-**示例**：
-```c
-static uint32_t last_font_id = 0;
-static uint32_t last_revision = 0;
-
-uint32_t current_id = epd_app_reading_font_id();
-uint32_t current_revision = epd_app_reading_font_revision();
-
-if (current_id != last_font_id || current_revision != last_revision) {
-    // 字体变化，需要重新布局
-    need_reflow = true;
-    last_font_id = current_id;
-    last_revision = current_revision;
-}
-```
-
----
-
-#### epd_app_reading_font_create
-
-```c
-lv_font_t *epd_app_reading_font_create(unsigned family, unsigned size, unsigned weight,
-                                       uint32_t *identity, lv_font_t **fallback)
-```
-
-**功能**：UI 线程创建异步阅读字体。
-
-**参数**：
-- `family`：字体目录稳定 ID
-- `size`：字号（像素）
-- `weight`：字重
-- `identity`：输出指针，必填
-- `fallback`：输出指针，必填，返回 `NULL`
-
-**返回值**：
-- 字体外壳（由应用拥有）
-- `NULL` 表示分配/标识失败
-
-**重要**：
-- 返回值非 `NULL` 不表示字形已准备好
-- 等待 `status==1` 并准备所需字形后才绘制
-- 只有确认缺失的字形使用远程 MiSans
-
-**示例**：
-```c
-uint32_t identity;
-lv_font_t *fallback;
-lv_font_t *font = epd_app_reading_font_create(font_id, 20, 400, &identity, &fallback);
-if (font) {
-    // 等待字体准备
-    while (epd_app_font_status(font) == 0) {
-        rt_thread_mdelay(10);
-    }
-    if (epd_app_font_status(font) == 1) {
-        // 字体就绪，可以使用
-    }
-}
-```
-
----
-
-#### epd_app_font_destroy
-
-```c
-void epd_app_font_destroy(lv_font_t *font)
-```
-
-**功能**：销毁自有字体。
-
-**参数**：
-- `font`：要销毁的字体
-
-**前提**：去除控件与绘制引用后才能调用
-
----
-
-#### epd_app_font_status
-
-```c
-int epd_app_font_status(const lv_font_t *font)
-```
-
-**功能**：查询字体状态（UI 线程发布度量）。
-
-**参数**：
-- `font`：字体指针
-
-**返回值**：
-- `-1`：终态源/字形错误
-- `EPD_APP_FONT_NO_MEMORY (-3)`：准备耗尽边界恢复
-- `0`：排队中/进行中
-- `1`：就绪
-
-**说明**：
-- 只有 status 是 UI 线程专用，度量发布恰好一次
-- Worker 完成不会修改已发布的 `lv_font_t`
-- 缓存的度量和字形在错误后仍可用
-
----
-
-#### epd_app_font_metrics
-
-```c
-typedef struct { 
-    uint32_t line_height; 
-    int32_t base_line; 
-} epd_app_font_metrics_t;
-
-int epd_app_font_metrics(const lv_font_t *font, epd_app_font_metrics_t *out)
-```
-
-**功能**：获取线程安全的字体度量快照。
-
-**参数**：
-- `font`：字体指针
-- `out`：输出度量结构
-
-**返回值**：同 `epd_app_font_status`
-
-**线程安全**：是
-
----
-
-#### epd_app_font_glyph_ready
-
-```c
-int epd_app_font_glyph_ready(const lv_font_t *font, uint32_t letter, 
-                             uint32_t next, bool pixels)
-```
-
-**功能**：检查字形就绪状态。
-
-**参数**：
-- `font`：字体指针
-- `letter`：字符码点
-- `next`：下一个字符（用于 kerning）
-- `pixels`：是否需要像素数据
-
-**返回值**：同 `epd_app_font_status`
-
----
-
-#### epd_app_font_prepare
-
-```c
-bool epd_app_font_prepare(const lv_font_t *font, uint32_t letter, bool adjacent)
-```
-
-**功能**：请求准备字形（异步）。
-
-**参数**：
-- `font`：字体指针
-- `letter`：字符码点
-- `adjacent`：是否为相邻字符
-
-**返回值**：
-- `true`：已受理（不保证立即就绪）
-- `false`：推测缓存预算已满
-
-**说明**：
-- 异步阅读字体返回 `true` 也可能仍在等待
-- 应使用 `glyph_ready` 检查最终状态
-- UI 线程空闲准备
-
----
-
-#### epd_app_font_glyph_acquire
-
-```c
-typedef struct {
-    uint32_t adv_w, box_w, box_h, stride;
-    int32_t ofs_x, ofs_y;
-    const uint8_t *pixels;
-    void *token;
-} epd_app_font_glyph_t;
-
-int epd_app_font_glyph_acquire(const lv_font_t *font, uint32_t letter, uint32_t next,
-                              bool pixels, epd_app_font_glyph_t *out)
-```
-
-**功能**：获取字形数据的拥有引用。
-
-**参数**：
-- `font`：字体指针
-- `letter`：字符码点
-- `next`：下一个字符
-- `pixels`：是否需要像素数据
-- `out`：输出字形结构
-
-**返回值**：同 `epd_app_font_status`
-
-**说明**：
-- 尺寸/advance/offsets 单位是像素
-- A8 行跨度是 `stride` 字节
-- `pixels` 为 `NULL` 表示仅描述符或空字形
-- 成功时排队缺失数据并返回一个拥有的 token
-- 每次成功都配对调用 `epd_app_font_glyph_release`
-- 像素借用期到 release 为止
-- Token 在取消、页面释放和销毁后仍保留返回的内存
-
-**线程安全**：是
-
-**示例**：
-```c
-epd_app_font_glyph_t glyph;
-int result = epd_app_font_glyph_acquire(font, 'A', 'B', true, &glyph);
-if (result == 1) {
-    // 使用 glyph.pixels, glyph.box_w 等
-    // ...
-    epd_app_font_glyph_release(&glyph);
-}
-```
-
----
-
-#### epd_app_font_glyph_release
-
-```c
-void epd_app_font_glyph_release(epd_app_font_glyph_t *glyph)
-```
-
-**功能**：释放字形引用。
-
-**参数**：
-- `glyph`：字形结构指针
-
-**说明**：与 `acquire` 成功配对调用
-
----
-
-### 图像
-
-**头文件**：`platform/app_image.h`（源码：`src/ui/platform/app_image.h`）
-
-#### epd_app_image_set
-
-```c
-bool epd_app_image_set(lv_obj_t *image, const char *path, const char *fallback)
-```
-
-**功能**：UI 线程为控件保留 EZIP 图像资源。
-
-**参数**：
-- `image`：图像对象
-- `path`：EZIP 路径
-- `fallback`：失败时的后备路径
-
-**返回值**：是否成功
-
-**生命周期**：删除控件自动释放
-
----
-
-#### epd_app_image_release
-
-```c
-void epd_app_image_release(lv_obj_t *image)
-```
-
-**功能**：释放图像控件的 EZIP 资源。
-
-**参数**：
-- `image`：图像对象
-
----
-
-**相关文档**：
-- [图像与字体](../development/application-resources.md)
-
----
-
-## 后台任务和摘要
-
-**头文件**：`services/app_service.h`（源码：`src/services/app_service.h`）
-
-### 后台服务定义
-
-#### epd_background_t
-
-```c
-typedef struct {
-    void (*run)(epd_service_t *service);
-    uint32_t stack_size;
-    uint8_t priority;
-    bool network;
-    int (*command)(int argc, char **argv);
-    bool (*ui_process)(epd_service_t *service, bool stopping);
-    bool (*flush)(void);
-} epd_background_t;
-```
-
-**成员说明**：
-
-| 成员 | 执行位置与契约 |
-|------|--------------|
-| `run` | 受管 worker，收到停止后关闭请求和句柄并返回 |
-| `stack_size` | 任务栈大小（字节） |
-| `priority` | 任务优先级 |
-| `network` | 是否接收网络变化唤醒 |
-| `command` | 服务命令入口；模块在命令返回前保持有效 |
-| `ui_process` | 有界 UI 步进；worker 和 command 返回后 stopping 才为 true，释放完 UI 资源后返回 true |
-| `flush` | UI 线程保存屏障；未保存或失败返回 false，保存持久化完成后返回 true |
-
-**示例**：
-```c
-static void service_run(epd_service_t *service) {
-    while (!epd_service_cancelled(service)) {
-        uint32_t events = epd_service_wait(service, RT_WAITING_FOREVER);
-        if (events & EPD_SERVICE_STOP) break;
-        // 处理任务
-    }
-}
-
-static bool service_flush(void) {
-    // 保存状态
-    return true;
-}
-
-static const epd_background_t my_service = {
-    .run = service_run,
-    .stack_size = 4096,
-    .priority = 20,
-    .network = true,
-    .command = NULL,
-    .ui_process = NULL,
-    .flush = service_flush
-};
-```
-
----
-
-### 服务控制
-
-#### app_service_start
-
-```c
-epd_service_t *app_service_start(const char *id, const epd_background_t *definition, 
-                                 void *module)
-```
-
-**功能**：UI 线程启动服务。
-
-**参数**：
-- `id`：服务唯一标识（最大 64 字节含 NUL）
-- `definition`：服务定义
-- `module`：SDK 模块句柄（动态应用传入自身模块句柄，固件服务传 `NULL`）
-
-**返回值**：
-- 服务句柄
-- `NULL` 表示失败
-
-**示例**：
-```c
-epd_service_t *service = app_service_start("com.example.myservice", 
-                                          &my_service, 
-                                          rt_module_self());
-```
-
----
-
-#### app_service_stop
-
-```c
-void app_service_stop(const char *id)
-```
-
-**功能**：UI 线程请求取消服务。
-
-**参数**：
-- `id`：服务标识
-
-**说明**：停止请求不等于已清理完成，使用 `app_service_running` 查询状态
-
----
-
-#### app_service_running
-
-```c
-bool app_service_running(const char *id)
-```
-
-**功能**：UI 线程查询服务是否仍存活。
-
-**参数**：
-- `id`：服务标识
-
-**返回值**：
-- `true`：服务运行中
-- `false`：服务已停止
-
----
-
-### Worker 接口
-
-#### epd_service_wait
-
-```c
-#define EPD_SERVICE_WAKE 1u
-#define EPD_SERVICE_NETWORK 2u
-#define EPD_SERVICE_STOP 4u
-
-uint32_t epd_service_wait(epd_service_t *service, rt_int32_t ticks)
-```
-
-**功能**：等待服务事件。
-
-**参数**：
-- `service`：服务句柄
-- `ticks`：超时时间（`RT_WAITING_FOREVER` 表示永久等待）
-
-**返回值**：事件位掩码（WAKE、NETWORK、STOP）
-
-**示例**：
-```c
-uint32_t events = epd_service_wait(service, RT_WAITING_FOREVER);
-if (events & EPD_SERVICE_STOP) {
-    // 收到停止信号
-    break;
-}
-if (events & EPD_SERVICE_NETWORK) {
-    // 网络状态变化
-}
-```
-
----
-
-#### epd_service_cancelled
-
-```c
-bool epd_service_cancelled(epd_service_t *service)
-```
-
-**功能**：查询停止状态。
-
-**参数**：
-- `service`：服务句柄
-
-**返回值**：
-- `true`：已请求停止
-- `false`：正常运行
-
-**说明**：接受新任务前检查
-
----
-
-#### epd_service_wake
-
-```c
-void epd_service_wake(epd_service_t *service)
-```
-
-**功能**：唤醒任务。
-
-**参数**：
-- `service`：服务句柄
-
----
-
-#### epd_service_sleep_acquire
-
-```c
-bool epd_service_sleep_acquire(epd_service_t *service)
-```
-
-**功能**：每个服务幂等的休眠锁。
-
-**参数**：
-- `service`：服务句柄
-
-**返回值**：
-- `true`：获取成功
-- `false`：申请失败，不接受新任务
-
-**说明**：所有工作及清理结束后调用 `epd_service_sleep_release`
-
----
-
-#### epd_service_sleep_release
-
-```c
-void epd_service_sleep_release(epd_service_t *service)
-```
-
-**功能**：释放休眠锁。
-
-**参数**：
-- `service`：服务句柄
-
----
-
-#### epd_service_ui_request
-
-```c
-void epd_service_ui_request(epd_service_t *service, uint32_t delay_ms)
-```
-
-**功能**：请求下一次 UI 步进。
-
-**参数**：
-- `service`：服务句柄
-- `delay_ms`：延迟毫秒数
-
-**说明**：重复请求保留最早期限
-
----
-
-### 摘要发布
-
-#### epd_service_publish_summary
-
-```c
-void epd_service_publish_summary(epd_service_t *service, const char *text)
-```
-
-**功能**：发布文字副本作为服务摘要。
-
-**参数**：
-- `service`：服务句柄
-- `text`：摘要文本
-
-**调用位置**：Worker 线程
-
----
-
-#### epd_app_summary_revision
-
-```c
-uint32_t epd_app_summary_revision(void)
-```
-
-**功能**：读取驻留摘要版本。
-
-**返回值**：版本号（发布/移除时变化）
-
----
-
-#### epd_app_summary_read
-
-```c
-bool epd_app_summary_read(const char *id, char *text, size_t capacity)
-```
-
-**功能**：读取摘要副本。
-
-**参数**：
-- `id`：服务标识
-- `text`：输出缓冲区
-- `capacity`：缓冲区容量
-
-**返回值**：
-- `true`：读取成功
-- `false`：读取失败
-
----
-
-#### epd_service_is_worker
-
-```c
-bool epd_service_is_worker(epd_service_t *service)
-```
-
-**功能**：检查调用线程是否为该服务尚未结束的 worker。
-
-**参数**：
-- `service`：服务句柄
-
-**返回值**：
-- `true`：是 worker 线程
-- `false`：不是
-
-**说明**：取消独立于此；接受新工作前检查 `epd_service_cancelled()`
-
----
-
-**相关文档**：
-- [后台服务](../development/application-development.md)
-- [应用生命周期](../development/application-lifecycle.md)
-
----
-
-## 存储与内存
-
-### 存储访问
-
-**头文件**：`services/storage.h`（源码：`src/services/storage.h`）
-
-#### storage_root
-
-```c
-typedef enum { STORAGE_FLASH, STORAGE_SD, STORAGE_COUNT } storage_volume_t;
-
-const char *storage_root(storage_volume_t volume)
-```
-
-**功能**：获取存储卷根路径。
-
-**参数**：
-- `volume`：存储卷枚举（FLASH 或 SD）
-
-**返回值**：静态字符串（不需释放）
-
-**示例**：
-```c
-const char *flash_root = storage_root(STORAGE_FLASH);  // "/flash"
-const char *sd_root = storage_root(STORAGE_SD);        // "/sdcard"
-```
-
----
-
-#### storage_path_root
-
-```c
-const char *storage_path_root(const char *path)
-```
-
-**功能**：从路径获取其根路径。
-
-**参数**：
-- `path`：完整路径
-
-**返回值**：借用字符串（不需释放，不分配）
-
----
-
-#### storage_relative_path
-
-```c
-const char *storage_relative_path(const char *path)
-```
-
-**功能**：从路径获取相对路径部分。
-
-**参数**：
-- `path`：完整路径
-
-**返回值**：借用字符串
-
----
-
-#### storage_info
-
-```c
-typedef struct { 
-    bool mounted; 
-    uint64_t total, used; 
-} storage_info_t;
-
-bool storage_info(storage_volume_t volume, storage_info_t *info)
-```
-
-**功能**：复制存储信息。
-
-**参数**：
-- `volume`：存储卷
-- `info`：输出信息结构
-
-**返回值**：是否成功
-
-**示例**：
-```c
-storage_info_t info;
-if (storage_info(STORAGE_SD, &info)) {
-    if (info.mounted) {
-        uint64_t free = info.total - info.used;
-        printf("SD卡可用: %llu MB\n", free / 1024 / 1024);
-    }
-}
-```
-
----
-
-#### storage_available
-
-```c
-bool storage_available(storage_volume_t volume)
-```
-
-**功能**：检查存储卷可访问性。
-
-**参数**：
-- `volume`：存储卷
-
-**返回值**：是否可访问
-
----
-
-#### storage_path_available
-
-```c
-bool storage_path_available(const char *path)
-```
-
-**功能**：检查路径可访问性。
-
-**参数**：
-- `path`：路径字符串
-
-**返回值**：是否可访问
-
----
-
-#### storage_revision
-
-```c
-uint32_t storage_revision(void)
-```
-
-**功能**：获取介质变化版本号。
-
-**返回值**：版本号
-
----
-
-#### storage_changing
-
-```c
-bool storage_changing(void)
-```
-
-**功能**：检查存储是否正在变化中。
-
-**返回值**：是否变化中
-
----
-
-#### storage_card_session
-
-```c
-uint32_t storage_card_session(void)
-```
-
-**功能**：获取 SD 卡会话标识。
-
-**返回值**：会话 ID
-
-**说明**：移除的卡在替换可挂载前使其会话失效
-
----
-
-#### storage_session_valid
-
-```c
-bool storage_session_valid(storage_volume_t volume, uint32_t session)
-```
-
-**功能**：检查会话是否仍有效。
-
-**参数**：
-- `volume`：存储卷
-- `session`：会话 ID
-
-**返回值**：是否有效
-
----
-
-#### storage_lock / storage_unlock
-
-```c
-void storage_lock(void)
-void storage_try_lock(void)
-void storage_unlock(void)
-```
-
-**功能**：线程上下文存储锁，用于序列化原始文件系统访问。
-
-**说明**：同一线程配对使用 lock/unlock
-
----
-
-### 存储辅助函数
-
-**头文件**：`services/storage_file.h`（源码：`src/services/storage_file.h`）
-
-#### storage_app_path
-
-```c
-bool storage_app_path(char *out, size_t size, const char *id, 
-                     const char *area, const char *relative)
-```
-
-**功能**：将应用路径写入缓冲区。
-
-**参数**：
-- `out`：输出缓冲区
-- `size`：缓冲区大小
-- `id`：应用 ID
-- `area`：区域名称
-- `relative`：相对路径
-
-**返回值**：
-- `true`：成功
-- `false`：失败
-
-**说明**：不创建目录
-
----
-
-#### storage_mkdirs
-
-```c
-bool storage_mkdirs(const char *path)
-```
-
-**功能**：创建目录（递归）。
-
-**参数**：
-- `path`：目录路径
-
-**返回值**：是否成功
-
----
-
-#### storage_crc32
-
-```c
-uint32_t storage_crc32(const void *data, size_t size)
-```
-
-**功能**：计算数据的 CRC32 校验值。
-
-**参数**：
-- `data`：数据指针
-- `size`：数据大小
-
-**返回值**：CRC32 值
-
----
-
-#### storage_record_load
-
-```c
-bool storage_record_load(const char *path, uint32_t magic, uint32_t version,
-                        void *data, size_t size)
-```
-
-**功能**：按标识、版本、长度及 CRC 读取记录。
-
-**参数**：
-- `path`：文件路径
-- `magic`：魔数
-- `version`：版本号
-- `data`：输出缓冲区（调用者拥有）
-- `size`：数据大小
-
-**返回值**：是否成功
-
----
-
-#### storage_record_save
-
-```c
-bool storage_record_save(const char *path, uint32_t magic, uint32_t version,
-                        const void *data, size_t size)
-```
-
-**功能**：按标识、版本、长度及 CRC 写入记录。
-
-**参数**：
-- `path`：文件路径
-- `magic`：魔数
-- `version`：版本号
-- `data`：数据缓冲区
-- `size`：数据大小
-
-**返回值**：是否成功
-
----
-
-#### storage_file_replace
-
-```c
-bool storage_file_replace(const char *path, const void *data, size_t size)
-```
-
-**功能**：同步复制并原子替换完整文件。
-
-**参数**：
-- `path`：文件路径
-- `data`：文件内容
-- `size`：内容大小
-
-**返回值**：是否成功
-
----
-
-### 应用内存
-
-**头文件**：`platform/epd_memory.h`（源码：`src/platform/epd_memory.h`）
-
-#### epd_app_alloc
-
-```c
-void *epd_app_alloc(size_t size)
-```
-
-**功能**：从应用内存区域分配。
-
-**参数**：
-- `size`：分配大小
-
-**返回值**：
-- 内存指针
-- `NULL` 表示失败
-
----
-
-#### epd_app_realloc
-
-```c
-void *epd_app_realloc(void *ptr, size_t size)
-```
-
-**功能**：重新分配应用内存。
-
-**参数**：
-- `ptr`：原内存指针
-- `size`：新大小
-
-**返回值**：新内存指针或 `NULL`
-
----
-
-#### epd_app_free
-
-```c
-void epd_app_free(void *ptr)
-```
-
-**功能**：释放应用内存。
-
-**参数**：
-- `ptr`：内存指针
-
----
-
-#### epd_app_psram_available
-
-```c
-size_t epd_app_psram_available(void)
-```
-
-**功能**：查询 PSRAM 可用量。
-
-**返回值**：可用字节数
-
----
-
-**相关文档**：
-- [应用存储](../development/application-storage.md)
-- [应用内存](../development/application-memory.md)
-
----
-
-## 网络服务
-
-**头文件**：`services/net/network.h`（源码：`src/services/net/network.h`）
-
-### 网络状态
+## 平台公开头文件导出表
 
-#### network_snapshot_t
+### 应用入口、界面控件、输入与显示
 
-```c
-typedef struct {
-    bool ready;
-    uint32_t source;
-    uint32_t generation;
-    uint32_t ipv4_address;  // 网络字节序
-} network_snapshot_t;
-```
+#### `platform/epd_app.h`（46）
 
-**成员说明**：
-- `ready`：链路就绪（不表示公网可达）
-- `source`：网络来源
-- `generation`：变化代数
-- `ipv4_address`：IPv4 地址
+源码：`src/ui/platform/epd_app.h`
 
----
-
-#### network_snapshot
-
-```c
-void network_snapshot(network_snapshot_t *out)
-```
-
-**功能**：复制当前上行状态。
-
-**参数**：
-- `out`：输出快照结构
-
-**示例**：
-```c
-network_snapshot_t snap;
-network_snapshot(&snap);
-if (snap.ready) {
-    printf("网络已连接\n");
-}
-```
-
----
-
-#### network_ready
-
-```c
-bool network_ready(void)
-```
-
-**功能**：查询链路就绪状态。
-
-**返回值**：
-- `true`：链路就绪
-- `false`：链路未就绪
-
-**说明**：ready 不表示公网服务可达
-
----
-
-#### network_interface_snapshot
-
-```c
-rt_err_t network_interface_snapshot(uint32_t source, network_snapshot_t *out)
-```
-
-**功能**：读取指定接口快照。
-
-**参数**：
-- `source`：接口来源
-- `out`：输出快照
-
-**返回值**：
-- `RT_EOK`：成功取得副本
-- 其他：失败
-
-**说明**：连接情况仍看副本字段
-
----
-
-### 网络订阅
-
-#### network_subscribe
-
-```c
-uint32_t network_subscribe(rt_event_t event, uint32_t bits)
-```
-
-**功能**：订阅网络变化事件。
-
-**参数**：
-- `event`：事件对象
-- `bits`：事件位
-
-**返回值**：订阅标识
-
-**说明**：网络变化向事件发送 bits，网络线程不执行应用回调
-
----
-
-#### network_unsubscribe
-
-```c
-void network_unsubscribe(uint32_t id)
-```
-
-**功能**：取消订阅。
-
-**参数**：
-- `id`：订阅标识
-
-**说明**：等待在途发送结束，随后才能销毁 event
-
----
-
-**相关文档**：
-- [网络服务](../services/wifi.md)
-
----
-
-## AI 服务
-
-**头文件**：`platform/epd_ai.h`（源码：`src/platform/epd_ai.h`）
-
-### AI 配置查询
-
-#### epd_ai_profile_list
-
-```c
-epd_ai_error_t epd_ai_profile_list(epd_service_t *owner, epd_ai_profile_t *profiles,
-                                  size_t capacity, size_t *count)
-```
-
-**功能**：使用 owner 读取 AI 配置文件脱敏副本。
-
-**参数**：
-- `owner`：服务句柄
-- `profiles`：输出配置数组
-- `capacity`：数组容量
-- `count`：输出实际数量
-
-**返回值**：错误码（`EPD_AI_OK` 表示成功）
-
----
-
-#### epd_ai_profile_get
-
-```c
-typedef struct {
-    uint32_t struct_size, version;
-    char id[EPD_AI_ID_SIZE], name[EPD_AI_NAME_SIZE];
-    epd_ai_protocol_t protocol;
-    uint32_t identity_revision, features;
-    bool enabled, is_default;
-    uint8_t model_count;
-    epd_ai_model_t models[EPD_AI_MAX_MODELS];
-} epd_ai_profile_t;
-
-epd_ai_error_t epd_ai_profile_get(epd_service_t *owner, const char *id,
-                                 epd_ai_profile_t *profile)
-```
-
-**功能**：获取指定 AI 配置文件。
-
-**参数**：
-- `owner`：服务句柄
-- `id`：配置 ID
-- `profile`：输出配置结构
-
-**返回值**：错误码
-
----
-
-### AI 请求
-
-#### epd_ai_perform
-
-```c
-typedef struct {
-    uint32_t struct_size, version;
-    const char *profile_id, *model, *instructions;
-    const epd_ai_message_t *messages;
-    size_t message_count;
-    const epd_ai_tool_t *tools;
-    size_t tool_count;
-    uint32_t max_output_tokens;
-    bool stream;
-    epd_ai_format_t format;
-    const char *schema_name, *schema_json;
-    bool has_temperature, has_top_p;
-    double temperature, top_p;
-    const char *const *stop;
-    size_t stop_count;
-    const char *extensions_json;
-    uint64_t web_search;
-} epd_ai_request_t;
-
-typedef struct {
-    uint32_t struct_size, version;
-    epd_ai_error_t error;
-    int http_status, detail;
-    uint32_t tls_verify_flags;
-    char error_code[96], request_id[128], retry_after[64], stage[32];
-    epd_ai_finish_t finish;
-    epd_ai_usage_t usage;
-    char *text, *native;
-    size_t text_size, native_size, tool_count;
-    epd_ai_tool_call_t tools[EPD_AI_MAX_TOOLS];
-    bool complete, replayable;
-} epd_ai_result_t;
-
-typedef bool (*epd_ai_event_cb_t)(const epd_ai_event_t *event, void *user);
-
-epd_ai_error_t epd_ai_perform(epd_service_t *owner, const epd_ai_request_t *request,
-                             epd_ai_cancel_t *cancel, epd_ai_event_cb_t callback,
-                             void *user, epd_ai_result_t *result)
-```
-
-**功能**：在 owner 的注册 worker 上执行一个 AI 请求。
-
-**参数**：
-- `owner`：服务句柄
-- `request`：请求结构
-- `cancel`：取消令牌
-- `callback`：事件回调
-- `user`：回调用户数据
-- `result`：结果结构
-
-**返回值**：错误码（同步返回终态错误码）
-
-**重要**：
-- 调用者保持所有输入和 cancel 在返回前有效
-- 失败的 POST 不重试
-- 回调返回 `false` 取消
-- 不要在回调中执行工具或等待 GUI
-
-**示例**：
-```c
-epd_ai_request_t req = {
-    .struct_size = sizeof(req),
-    .version = EPD_AI_VERSION,
-    .profile_id = NULL,  // 使用默认
-    .model = "gpt-4",
-    .instructions = "你是一个助手",
-    .messages = messages,
-    .message_count = msg_count,
-    .stream = true,
-    .max_output_tokens = 1000
-};
-
-epd_ai_cancel_t cancel;
-epd_ai_cancel_init(&cancel);
-
-epd_ai_result_t result = {0};
-result.struct_size = sizeof(result);
-result.version = EPD_AI_VERSION;
-
-epd_ai_error_t err = epd_ai_perform(service, &req, &cancel, 
-                                   event_callback, user_data, &result);
-if (err == EPD_AI_OK) {
-    // 处理 result
-    epd_ai_result_clear(&result);
-}
-```
-
----
-
-#### epd_ai_cancel_init / epd_ai_cancel
-
-```c
-typedef struct { volatile uint32_t cancelled; } epd_ai_cancel_t;
-
-void epd_ai_cancel_init(epd_ai_cancel_t *cancel)
-void epd_ai_cancel(epd_ai_cancel_t *cancel)
-```
-
-**功能**：初始化或设置取消令牌。
-
-**参数**：
-- `cancel`：取消令牌指针
-
-**说明**：请求结束前保持令牌有效
-
----
-
-#### epd_ai_result_clear
-
-```c
-void epd_ai_result_clear(epd_ai_result_t *result)
-```
-
-**功能**：释放成功或失败请求的结果资源。
-
-**参数**：
-- `result`：结果结构指针
-
----
-
-#### epd_ai_select_service
-
-```c
-bool epd_ai_select_service(epd_service_t *owner)
-```
-
-**功能**：UI 线程打开 AI 服务选择和授权页面。
-
-**参数**：
-- `owner`：服务句柄
-
-**返回值**：是否打开成功
-
----
-
-**相关文档**：
-- [AI 服务](../services/ai-services.md)
-
----
-
-## 语音服务
-
-**头文件**：`platform/epd_speech.h`（源码：`src/platform/epd_speech.h`）
-
-### 语音能力查询
-
-#### epd_speech_capability
-
-```c
-typedef struct {
-    bool configured, busy, input_available;
-    uint32_t max_record_ms;
-} epd_speech_capability_t;
-
-typedef enum { EPD_SPEECH_ASR, EPD_SPEECH_TTS } epd_speech_kind_t;
-
-epd_speech_error_t epd_speech_capability(epd_speech_kind_t kind, 
-                                        epd_speech_capability_t *out)
-```
-
-**功能**：查询 ASR/TTS 能力副本。
-
-**参数**：
-- `kind`：语音类型（ASR 语音识别 / TTS 语音合成）
-- `out`：输出能力结构
-
-**返回值**：错误码
-
----
-
-### 语音会话
-
-#### epd_speech_start
-
-```c
-typedef struct {
-    uint32_t struct_size, version;
-    epd_speech_language_t language;
-    bool background;
-    char title[160];
-} epd_speech_request_t;
-
-typedef uint32_t epd_speech_session_t;
-
-epd_speech_error_t epd_speech_start(epd_service_t *owner, epd_speech_kind_t kind,
-                                   const epd_speech_request_t *request, 
-                                   epd_speech_session_t *session)
-```
-
-**功能**：创建异步语音会话。
-
-**参数**：
-- `owner`：服务句柄
-- `kind`：语音类型
-- `request`：请求配置
-- `session`：输出会话 ID
-
-**返回值**：错误码
-
-**示例**：
-```c
-epd_speech_request_t req = {
-    .struct_size = sizeof(req),
-    .version = EPD_SPEECH_VERSION,
-    .language = EPD_SPEECH_ZH_EN,
-    .background = false,
-    .title = "语音识别"
-};
-
-epd_speech_session_t session;
-epd_speech_error_t err = epd_speech_start(service, EPD_SPEECH_ASR, &req, &session);
-```
-
----
-
-#### epd_speech_append
-
-```c
-int epd_speech_append(epd_service_t *owner, epd_speech_session_t session,
-                     const char *text, size_t bytes)
-```
-
-**功能**：复制已接受的 UTF-8 前缀（用于 TTS）。
-
-**参数**：
-- `owner`：服务句柄
-- `session`：会话 ID
-- `text`：文本数据
-- `bytes`：字节数
-
-**返回值**：
-- 正数：已接受的字节数
-- `0`：反压（稍后重试）
-- 负数：错误码
-
-**说明**：调用者保留/重试后缀。finish 只在所有文本被接受后有效
-
----
-
-#### epd_speech_finish
-
-```c
-epd_speech_error_t epd_speech_finish(epd_service_t *owner, epd_speech_session_t session)
-```
-
-**功能**：请求完成会话。
-
-**参数**：
-- `owner`：服务句柄
-- `session`：会话 ID
-
-**返回值**：错误码
-
----
-
-#### epd_speech_cancel
-
-```c
-epd_speech_error_t epd_speech_cancel(epd_service_t *owner, epd_speech_session_t session)
-```
+`epd_app_animation_begin` · `epd_app_animation_end` · `epd_app_animation_ready` · `epd_app_back_button` · `epd_app_back_button_cb` · `epd_app_back_button_layout` · `epd_app_button` · `epd_app_centered_label` · `epd_app_clean_draw_buffer` · `epd_app_clear_cover` · `epd_app_defer_first_frame` · `epd_app_font` · `epd_app_font_role` · `epd_app_font_style` · `epd_app_header` · `epd_app_header_refresh` · `epd_app_icon` · `epd_app_input_back` · `epd_app_input_group` · `epd_app_input_listen` · `epd_app_input_unlisten` · `epd_app_label` · `epd_app_lut_load` · `epd_app_object_init` · `epd_app_open_font_install` · `epd_app_open_reading_fonts` · `epd_app_open_text_settings` · `epd_app_page_start_failed` · `epd_app_panel` · `epd_app_publish_cover_file` · `epd_app_publish_cover_l8` · `epd_app_publish_cover_poster` · `epd_app_reader_landscape` · `epd_app_refresh_can_prepare` · `epd_app_refresh_done` · `epd_app_refresh_submission` · `epd_app_request_full_refresh` · `epd_app_set_immersive` · `epd_app_set_lock_wallpaper` · `epd_app_set_recent_reading` · `epd_app_status` · `epd_app_status_text` · `epd_app_text` · `epd_app_toast` · `epd_app_ui_available` · `epd_app_ui_listen`
 
-**功能**：取消会话。
+#### `platform/epd_widget.h`（4）
 
-**参数**：
-- `owner`：服务句柄
-- `session`：会话 ID
+源码：`src/ui/platform/epd_widget.h`
 
-**返回值**：错误码
+`epd_widget_clear` · `epd_widget_publish` · `epd_widget_publish_canvas` · `epd_widget_read`
 
----
-
-#### epd_speech_pause / epd_speech_resume
-
-```c
-epd_speech_error_t epd_speech_pause(epd_service_t *owner, epd_speech_session_t session)
-epd_speech_error_t epd_speech_resume(epd_service_t *owner, epd_speech_session_t session)
-```
-
-**功能**：暂停/恢复语音播放。
-
-**参数**：
-- `owner`：服务句柄
-- `session`：会话 ID
-
-**返回值**：错误码
-
----
-
-#### epd_speech_stop
-
-```c
-epd_speech_error_t epd_speech_stop(epd_service_t *owner, epd_speech_session_t session)
-```
-
-**功能**：停止会话。
-
-**参数**：
-- `owner`：服务句柄
-- `session`：会话 ID
-
-**返回值**：错误码
-
----
-
-#### epd_speech_snapshot
-
-```c
-typedef struct {
-    epd_speech_session_t session;
-    epd_speech_kind_t kind;
-    epd_speech_state_t state;
-    epd_speech_error_t error;
-    epd_speech_reason_t reason;
-    uint32_t revision, elapsed_ms, limit_ms, unit;
-    uint64_t submitted_samples;
-    bool input_finished;
-} epd_speech_snapshot_t;
-
-epd_speech_error_t epd_speech_snapshot(epd_service_t *owner, 
-                                      epd_speech_session_t session,
-                                      epd_speech_snapshot_t *out)
-```
-
-**功能**：复制会话状态。
-
-**参数**：
-- `owner`：服务句柄
-- `session`：会话 ID
-- `out`：输出快照
-
-**返回值**：错误码
-
----
-
-#### epd_speech_poll
-
-```c
-typedef struct {
-    epd_speech_event_kind_t kind;
-    epd_speech_snapshot_t snapshot;
-    uint32_t sentence, revision;
-    const char *text;
-    size_t text_bytes;
-    int detail, http_status;
-    char stage[32], request_id[128], code[96];
-    void *private_data;
-} epd_speech_event_t;
-
-epd_speech_error_t epd_speech_poll(epd_service_t *owner, epd_speech_event_t *out)
-```
-
-**功能**：单一消费者读取事件。
-
-**参数**：
-- `owner`：服务句柄
-- `out`：输出事件
-
-**返回值**：
-- `EPD_SPEECH_OK`：成功
-- `EPD_SPEECH_NOT_FOUND`：队列为空
-- 其他：错误码
-
-**说明**：返回事件拥有其文本直到 release，不要保留超过边界事件预算
-
----
-
-#### epd_speech_event_release
-
-```c
-void epd_speech_event_release(epd_speech_event_t *event)
-```
-
-**功能**：释放事件资源。
-
-**参数**：
-- `event`：事件指针
-
-**说明**：处理后释放文字和资源
-
----
-
-**相关文档**：
-- [语音服务](../services/speech-services.md)
-
----
-
-## 通知、媒体和声音
-
-**头文件**：`ui/platform/epd_system.h`（源码：`src/ui/platform/epd_system.h`）
-
-### 通知
-
-#### epd_notification_publish
-
-```c
-typedef struct {
-    uint32_t event_id;
-    char title[128];
-    char text[256];
-    char page[64];
-    char app_id[64];
-    bool ongoing;
-} epd_notification_t;
-
-bool epd_notification_publish(epd_service_t *service, const epd_notification_t *value)
-```
-
-**功能**：发布通知副本。
-
-**参数**：
-- `service`：服务句柄
-- `value`：通知结构
-
-**返回值**：是否接受
-
-**说明**：
-- 任务上下文发布副本
-- 字符串在结构数组内必须以零结尾
-- 每应用最多一条可见通知
-- 被用户删除的同一事件 ID 不重新显示；新业务事件使用新 ID
-- app_id 由 owner 指定
-
----
-
-### 媒体会话
-
-#### epd_media_publish
-
-```c
-typedef struct {
-    char artist[128];
-    char title[128];
-    uint32_t audio_type;
-    uint32_t capabilities;
-    bool playing;
-} epd_media_t;
-
-bool epd_media_publish(epd_service_t *service, const epd_media_t *media)
-```
-
-**功能**：发布媒体状态。
-
-**参数**：
-- `service`：服务句柄
-- `media`：媒体状态（传 `NULL` 撤回）
-
-**返回值**：是否接受
-
----
-
-### 声音
-
-**头文件**：`ui/platform/epd_sound.h`（源码：`src/ui/platform/epd_sound.h`）
-
-#### epd_sound_read
-
-```c
-typedef struct {
-    uint8_t volume_percent;
-    bool muted;
-} epd_sound_state_t;
-
-void epd_sound_read(epd_sound_state_t *out)
-```
-
-**功能**：复制内存状态（不读取硬件）。
+#### `platform/epd_ui_scale.h`（6）
 
-**参数**：
-- `out`：输出状态结构
+源码：`src/ui/platform/epd_ui_scale.h`
 
----
-
-#### epd_sound_set_volume
-
-```c
-bool epd_sound_set_volume(uint32_t channel, uint8_t percent)
-```
-
-**功能**：设置音量并保存偏好。
-
-**参数**：
-- `channel`：音频通道
-- `percent`：音量百分比（0-100）
-
-**返回值**：
-- `true`：成功
-- `false`：失败（恢复原状态）
-
----
-
-#### epd_sound_set_muted
-
-```c
-bool epd_sound_set_muted(bool muted)
-```
-
-**功能**：设置静音状态并保存偏好。
-
-**参数**：
-- `muted`：是否静音
-
-**返回值**：是否成功
-
----
-
-#### epd_sound_notify
-
-```c
-void epd_sound_notify(uint32_t category)
-```
-
-**功能**：向常驻声音 worker 请求提示音。
-
-**参数**：
-- `category`：提示音分类
-
-**说明**：不在调用线程播放
-
----
-
-**相关文档**：
-- [媒体会话](../development/touch-ui.md#媒体会话)
-
----
-
-## 内容处理
-
-**头文件**：`ui/platform/app_content.h`（源码：`src/ui/platform/app_content.h`）
-
-### 内容查询与打开
-
-#### app_content_query
-
-```c
-int app_content_query(const char *path, uint32_t first, 
-                     void *items, size_t capacity, size_t *count)
-```
-
-**功能**：UI 线程枚举处理者副本（不加载模块）。
-
-**参数**：
-- `path`：文件路径
-- `first`：起始索引
-- `items`：输出数组
-- `capacity`：数组容量
-- `count`：输出实际数量
+`epd_ui_content_area` · `epd_ui_font_at` · `epd_ui_px` · `epd_ui_scale_percent` · `epd_ui_scale_revision` · `epd_ui_touch`
 
-**返回值**：错误码
+#### `platform/epd_input.h`（2）
 
----
-
-#### app_content_open
-
-```c
-rt_err_t app_content_open(const char *id, const char *path)
-```
-
-**功能**：UI 线程排队打开内容。
+源码：`src/ui/platform/epd_input.h`
 
-**参数**：
-- `id`：处理者 ID
-- `path`：文件路径
+`epd_input_focusable` · `epd_input_set_ops`
 
-**返回值**：
-- `RT_EOK`：Intent 已入队
-- 其他：错误码
+#### `platform/epd_keyboard.h`（8）
 
----
-
-#### app_content_receive
+源码：`src/ui/platform/epd_keyboard.h`
 
-```c
-int app_content_receive(intent_t *intent, char *path, size_t size)
-```
+`epd_keyboard_create` · `epd_keyboard_get_textarea` · `epd_keyboard_open_voice` · `epd_keyboard_preferred_height` · `epd_keyboard_refresh` · `epd_keyboard_set_feedback_target` · `epd_keyboard_set_mode` · `epd_keyboard_set_textarea`
 
-**功能**：复制入站路径。
+#### `platform/epd_locale.h`（2）
 
-**参数**：
-- `intent`：Intent 对象
-- `path`：输出缓冲区
-- `size`：缓冲区大小
+源码：`src/ui/platform/epd_locale.h`
 
-**返回值**：
-- `0` 或正数：成功
-- `-ENOENT`：普通启动
-- 其他负数：介质变化或空间不足
-
----
+`epd_locale_get` · `epd_locale_revision`
 
-### 私有库
+#### `platform/epd_lock.h`（4）
 
-**头文件**：`ui/platform/epd_app_library.h`（源码：`src/ui/platform/epd_app_library.h`）
+源码：`src/ui/platform/epd_lock.h`
 
-#### epd_app_library_open
+`epd_lock_active` · `epd_lock_select` · `epd_lock_selected` · `epd_lock_unlock`
 
-```c
-void *epd_app_library_open(const char *app_id, const char *name)
-```
+#### `platform/epd_system.h`（13）
 
-**功能**：UI 线程打开所属应用的私有库。
+源码：`src/ui/platform/epd_system.h`
 
-**参数**：
-- `app_id`：应用 ID
-- `name`：库名称
+`epd_media_intent_settled` · `epd_media_note_intent` · `epd_media_poll` · `epd_media_publish` · `epd_media_publish_state` · `epd_media_read` · `epd_media_send` · `epd_notification_app_ids` · `epd_notification_dismiss` · `epd_notification_find` · `epd_notification_publish` · `epd_notification_read` · `epd_notification_revision`
 
-**返回值**：
-- 库句柄
-- `NULL` 表示失败
+#### `platform/epd_sound.h`（11）
 
----
+源码：`src/ui/platform/epd_sound.h`
 
-#### epd_app_library_symbol
+`epd_sound_get_tone` · `epd_sound_notify` · `epd_sound_preview` · `epd_sound_preview_stop` · `epd_sound_read` · `epd_sound_save_status` · `epd_sound_set_muted` · `epd_sound_set_tone` · `epd_sound_set_volume` · `epd_sound_tone_valid` · `epd_sound_touch`
 
-```c
-void *epd_app_library_symbol(void *library, const char *symbol)
-```
+#### `platform/epd_render_profile.h`（2）
 
-**功能**：查找库接口。
+源码：`src/ui/platform/epd_render_profile.h`
 
-**参数**：
-- `library`：库句柄
-- `symbol`：符号名称
+`epd_render_profile_snapshot` · `epd_render_profile_window`
 
-**返回值**：
-- 符号地址
-- `NULL` 表示未找到
+#### `platform/app_content.h`（4）
 
----
+源码：`src/ui/platform/app_content.h`
 
-#### epd_app_library_close
+`app_content_error` · `app_content_open` · `app_content_query` · `app_content_receive`
 
-```c
-void epd_app_library_close(void *library)
-```
+#### `platform/app_image.h`（2）
 
-**功能**：在 UI 线程释放库。
+源码：`src/ui/platform/app_image.h`
 
-**参数**：
-- `library`：库句柄
+`epd_app_image_release` · `epd_app_image_set`
 
-**说明**：worker 及库结果全部结束后才能调用
+#### `platform/epd_app_library.h`（3）
 
----
+源码：`src/ui/platform/epd_app_library.h`
 
-**相关文档**：
-- [文件内容交接](../development/content-handlers.md)
+`epd_app_library_close` · `epd_app_library_open` · `epd_app_library_symbol`
 
----
+#### `platform/epd_file_picker.h`（2）
 
-## 时间与语言
+源码：`src/platform/epd_file_picker.h`
 
-### 系统时间
+`epd_file_picker_cancel` · `epd_file_picker_open`
 
-**头文件**：`services/system_time.h`（源码：`src/services/system_time.h`）
+#### `platform/epd_date_picker.h`（4）
 
-#### system_time_settings_t
+源码：`src/platform/epd_date_picker.h`
 
-```c
-typedef struct {
-    int16_t timezone_minutes;  // -720 ~ 840
-    bool automatic;            // 自动校时
-    bool hour24;              // 24 小时显示
-} system_time_settings_t;
-```
+`epd_date_picker_create` · `epd_date_picker_get` · `epd_date_picker_height` · `epd_date_picker_set`
 
----
+#### `platform/epd_calendar.h`（13）
 
-#### system_time_get_settings
+源码：`src/platform/epd_calendar.h`
 
-```c
-void system_time_get_settings(system_time_settings_t *out)
-```
+`epd_calendar_last` · `epd_calendar_next` · `epd_calendar_rule_valid` · `epd_date_day` · `epd_date_from_day` · `epd_date_from_lunar` · `epd_date_label` · `epd_date_lunar_text` · `epd_date_month_days` · `epd_date_to_lunar` · `epd_date_utc_day` · `epd_date_valid` · `epd_date_weekday`
 
-**功能**：复制当前显示设置。
+#### `platform/epd_image.h`（4）
 
-**参数**：
-- `out`：输出设置结构
+源码：`src/platform/epd_image.h`
 
----
+`epd_image_epic_gray_transform` · `epd_image_ezip_lz4_decompress` · `epd_image_jpeg_decode` · `epd_image_jpeg_layout`
 
-#### system_time_get_utc
+#### `ui_settings.h`（5）
 
-```c
-int64_t system_time_get_utc(void)
-```
+源码：`src/ui/ui_settings.h`
 
-**功能**：取得 UTC 秒数。
+`ui_settings_cycle` · `ui_settings_enabled` · `ui_settings_index` · `ui_settings_set` · `ui_settings_value`
 
-**返回值**：UTC 时间戳（秒）
+### 字体与阅读模型
 
----
+#### `platform/epd_app_font.h`（34）
 
-#### system_time_valid
+源码：`src/ui/platform/epd_app_font.h`
 
-```c
-bool system_time_valid(void)
-```
+`epd_app_builtin_font_data` · `epd_app_font_cache_stats` · `epd_app_font_cancel` · `epd_app_font_create` · `epd_app_font_derived_acquire` · `epd_app_font_derived_drop` · `epd_app_font_derived_release` · `epd_app_font_derived_store` · `epd_app_font_destroy` · `epd_app_font_drive_profile` · `epd_app_font_glyph_acquire` · `epd_app_font_glyph_ready` · `epd_app_font_glyph_release` · `epd_app_font_metrics` · `epd_app_font_oblique` · `epd_app_font_page_create` · `epd_app_font_page_pin` · `epd_app_font_page_release` · `epd_app_font_prepare` · `epd_app_font_prepare_text` · `epd_app_font_prepare_text_preview` · `epd_app_font_reclaim_pixels` · `epd_app_font_ref` · `epd_app_font_remote_profile` · `epd_app_font_remote_stats` · `epd_app_font_retry_memory` · `epd_app_font_set_purpose` · `epd_app_font_status` · `epd_app_font_step_profile` · `epd_app_reading_font_begin` · `epd_app_reading_font_can_create` · `epd_app_reading_font_create` · `epd_app_reading_font_id` · `epd_app_reading_font_revision`
 
-**功能**：判断当前系统时间是否有效。
+#### `platform/epd_reader_font.h`（2）
 
-**返回值**：是否有效
+源码：`src/ui/platform/epd_reader_font.h`
 
----
+`epd_reader_font_begin` · `epd_reader_font_fingerprint`
 
-#### system_time_local_from_utc
+#### `services/reading_font.h`（3）
 
-```c
-bool system_time_local_from_utc(int64_t utc, struct tm *out)
-```
+源码：`src/services/reading_font.h`
 
-**功能**：将本地日历写入 `struct tm`。
+`reading_font_job_status` · `reading_font_list` · `reading_font_select`
 
-**参数**：
-- `utc`：UTC 时间戳
-- `out`：输出 tm 结构
+### 内存管理、资源准入、受管操作与冷状态
 
-**返回值**：
-- `true`：成功
-- `false`：失败
+#### `platform/epd_memory.h`（6）
 
----
+源码：`src/platform/epd_memory.h`
 
-#### system_time_format
+`epd_app_alloc` · `epd_app_free` · `epd_app_psram_available` · `epd_app_psram_capacity` · `epd_app_realloc` · `epd_thread_create_psram`
 
-```c
-bool system_time_format(int64_t utc, const char *locale, bool with_date,
-                       char *out, size_t size)
-```
+#### `platform/epd_memory_manager.h`（23）
 
-**功能**：按语言及 12/24 小时设置格式化时间。
+源码：`src/platform/epd_memory_manager.h`
 
-**参数**：
-- `utc`：UTC 时间戳
-- `locale`：语言代码
-- `with_date`：是否包含日期
-- `out`：输出缓冲区
-- `size`：缓冲区大小
+`epd_app_allocation_peak` · `epd_memory_account_snapshot` · `epd_memory_app_backend` · `epd_memory_block_get` · `epd_memory_block_transfer` · `epd_memory_block_transfer_try` · `epd_memory_capacity_epoch` · `epd_memory_owner_budget` · `epd_memory_owner_close` · `epd_memory_owner_current` · `epd_memory_owner_enter` · `epd_memory_owner_get` · `epd_memory_owner_leave` · `epd_memory_owner_release` · `epd_memory_owner_retain` · `epd_memory_recovery_begin` · `epd_memory_recovery_begin_allocation` · `epd_memory_recovery_continue` · `epd_memory_recovery_failed` · `epd_memory_recovery_failed_allocation` · `epd_memory_recovery_poll` · `epd_memory_scope_create` · `epd_memory_scope_snapshot`
 
-**返回值**：
-- `true`：成功
-- `false`：无效时间（写占位符）或缓冲不足（不截断 UTF-8）
+#### `platform/app_memory_pressure.h`（6）
 
----
+源码：`src/platform/app_memory_pressure.h`
 
-### 语言设置
+`app_memory_pressure_allocation_failed` · `app_memory_pressure_allocation_failed_block` · `app_memory_pressure_allocation_span` · `app_memory_pressure_query` · `app_memory_pressure_query_generation` · `app_memory_pressure_request`
 
-**头文件**：`ui/platform/epd_locale.h`（源码：`src/ui/platform/epd_locale.h`）
+#### `platform/epd_resource.h`（24）
 
-#### epd_locale_get
+源码：`src/platform/epd_resource.h`
 
-```c
-const char *epd_locale_get(void)
-```
+`epd_resource_acquire` · `epd_resource_activity_begin` · `epd_resource_activity_dispose` · `epd_resource_activity_end` · `epd_resource_activity_forget` · `epd_resource_activity_get` · `epd_resource_activity_pause` · `epd_resource_activity_update` · `epd_resource_adopt` · `epd_resource_get` · `epd_resource_invalidate` · `epd_resource_load_complete` · `epd_resource_mark_dirty` · `epd_resource_pin` · `epd_resource_provider_cache_complete` · `epd_resource_provider_cache_update` · `epd_resource_provider_register` · `epd_resource_provider_unregister` · `epd_resource_ref_get` · `epd_resource_release` · `epd_resource_saved` · `epd_resource_set_local_value` · `epd_resource_take` · `epd_resource_unpin`
 
-**功能**：UI 线程获取当前语言代码。
+#### `platform/epd_resource_runtime.h`（12）
 
-**返回值**：语言代码字符串（固件持有，生命周期与固件一致）
+源码：`src/platform/epd_resource_runtime.h`
 
----
+`epd_resource_cache_adopt` · `epd_resource_cache_close` · `epd_resource_cache_open` · `epd_resource_cache_update` · `epd_resource_cache_update_region` · `epd_resource_context_begin` · `epd_resource_context_enter` · `epd_resource_context_leave` · `epd_resource_context_reserve` · `epd_resource_context_resume` · `epd_resource_context_update` · `epd_resource_file_io_peak`
 
-#### epd_locale_revision
+#### `platform/epd_operation.h`（12）
 
-```c
-uint32_t epd_locale_revision(void)
-```
+源码：`src/platform/epd_operation.h`
 
-**功能**：获取语言版本号。
+`epd_operation_cancel` · `epd_operation_complete` · `epd_operation_get` · `epd_operation_owner_drained` · `epd_operation_release` · `epd_operation_retry_delivery` · `epd_operation_scope_close` · `epd_operation_scope_get` · `epd_operation_scope_open` · `epd_operation_scope_release` · `epd_operation_submit` · `epd_operation_yield`
 
-**返回值**：版本号
+#### `platform/epd_operation_runtime.h`（1）
 
-**说明**：应用依据版本更新自己的文字和布局
+源码：`src/platform/epd_operation_runtime.h`
 
----
+`epd_operation_runtime_executors`
 
-### UI 设置
+#### `platform/epd_activity_work.h`（18）
 
-**头文件**：`ui/ui_settings.h`（源码：`src/ui/ui_settings.h`）
+源码：`src/platform/epd_activity_work.h`
 
-#### ui_settings_value
+`epd_activity_work_activity` · `epd_activity_work_capacity` · `epd_activity_work_close` · `epd_activity_work_demand` · `epd_activity_work_enter` · `epd_activity_work_leave` · `epd_activity_work_open` · `epd_activity_work_pause` · `epd_activity_work_prepare` · `epd_activity_work_queue` · `epd_activity_work_ready` · `epd_activity_work_replenish` · `epd_activity_work_replenish_to` · `epd_activity_work_reserve` · `epd_activity_work_resume` · `epd_activity_work_retain` · `epd_activity_work_settle` · `epd_activity_work_trim`
 
-```c
-const char *ui_settings_value(ui_setting_id_t id)
-```
+#### `platform/epd_cold_runtime.h`（7）
 
-**功能**：UI 线程查询设置格式化文字。
+源码：`src/platform/epd_cold_runtime.h`
 
-**参数**：
-- `id`：设置项 ID
+`epd_checkpoint_changed` · `epd_checkpoint_get` · `epd_checkpoint_register` · `epd_checkpoint_register_edits` · `epd_checkpoint_restore` · `epd_checkpoint_retry` · `epd_checkpoint_unregister`
 
-**返回值**：格式化文字（借用期到下一次设置文字查询）
+#### `platform/epd_cold_budget.h`（4）
 
-**说明**：需要长期保留时复制
+源码：`src/platform/epd_cold_budget.h`
 
----
+`epd_cold_budget_begin` · `epd_cold_budget_finish` · `epd_cold_budget_snapshot` · `epd_cold_budget_temporary`
 
-#### ui_settings_enabled
+### 后台服务、存储、时间与系统能力
 
-```c
-bool ui_settings_enabled(ui_setting_id_t id)
-```
+#### `services/app_service.h`（25）
 
-**功能**：查询该设置项是否可操作。
+源码：`src/services/app_service.h`
 
-**参数**：
-- `id`：设置项 ID
+`app_service_running` · `app_service_start` · `app_service_start_auxiliary` · `app_service_stop` · `epd_app_summary_read` · `epd_app_summary_revision` · `epd_service_background_cancelled` · `epd_service_cancelled` · `epd_service_cleanup_hold` · `epd_service_cleanup_release` · `epd_service_is_worker` · `epd_service_mark_dirty` · `epd_service_on_stop` · `epd_service_owner_acquire` · `epd_service_publish_summary` · `epd_service_reclaim_hold` · `epd_service_reclaim_release` · `epd_service_schedule` · `epd_service_set_reclaimable` · `epd_service_sleep_acquire` · `epd_service_sleep_release` · `epd_service_ui_request` · `epd_service_ui_watch` · `epd_service_wait` · `epd_service_wake`
 
-**返回值**：是否可操作
+#### `services/app_background.h`（8）
 
----
+源码：`src/services/app_background.h`
 
-#### ui_settings_cycle
+`epd_app_background_get` · `epd_app_background_set` · `epd_app_background_subscribe` · `epd_app_background_unsubscribe` · `epd_app_task_begin` · `epd_app_task_end` · `epd_app_task_group_create` · `epd_app_task_group_release`
 
-```c
-bool ui_settings_cycle(ui_setting_id_t id)
-```
+#### `services/storage.h`（14）
 
-**功能**：经系统设置服务切换下一项。
+源码：`src/services/storage.h`
 
-**参数**：
-- `id`：设置项 ID
+`storage_available` · `storage_card_io_available` · `storage_card_session` · `storage_changing` · `storage_info` · `storage_lock` · `storage_path_available` · `storage_path_root` · `storage_relative_path` · `storage_revision` · `storage_root` · `storage_session_valid` · `storage_try_lock` · `storage_unlock`
 
-**返回值**：是否成功
+#### `services/storage_file.h`（22）
 
----
+源码：`src/services/storage_file.h`
 
-#### ui_settings_index
+`storage_app_available` · `storage_app_path` · `storage_crc32` · `storage_directory_revision` · `storage_file_commit` · `storage_file_import` · `storage_file_import_session` · `storage_file_owned_close` · `storage_file_owned_open` · `storage_file_recover` · `storage_file_replace` · `storage_file_replace_session` · `storage_file_signature` · `storage_file_signature_with` · `storage_file_writers` · `storage_mkdirs` · `storage_path_pin` · `storage_path_revision` · `storage_path_unpin` · `storage_record_load` · `storage_record_save` · `storage_volume_revision`
 
-```c
-int32_t ui_settings_index(ui_setting_id_t id)
-```
+#### `services/system_time.h`（8）
 
-**功能**：获取设置选项下标。
+源码：`src/services/system_time.h`
 
-**参数**：
-- `id`：设置项 ID
+`system_time_format` · `system_time_get_local` · `system_time_get_settings` · `system_time_get_utc` · `system_time_local_day` · `system_time_local_from_utc` · `system_time_utc_valid` · `system_time_valid`
 
-**返回值**：
-- 通常返回选项下标
-- FONT 返回实际字体稳定 ID，需结合阅读字体 revision 判断内容变化
+#### `services/frontlight.h`（5）
 
----
+源码：`src/services/frontlight.h`
 
-**相关文档**：
-- [多语言](../development/multilingual.md)
+`frontlight_commit` · `frontlight_get` · `frontlight_preview` · `frontlight_save_status` · `frontlight_set_mode`
 
----
+#### `platform/epd_reminder.h`（3）
 
-## 图像解码
+源码：`src/platform/epd_reminder.h`
 
-### JPEG 解码
+`epd_reminder_available` · `epd_reminder_commit` · `epd_reminder_load`
 
-**头文件**：`platform/epd_image.h`（源码：`src/platform/epd_image.h`）
+### 网络、AI、语音、音频与异构计算
 
-#### epd_image_jpeg_layout
+#### `services/net/network.h`（5）
 
-```c
-typedef struct {
-    uint32_t width, height, stride;
-    size_t work_size, y_size, u_size, v_size, buffer_size;
-} epd_jpeg_layout_t;
+源码：`src/services/net/network.h`
 
-bool epd_image_jpeg_layout(uint32_t width, uint32_t height, epd_jpeg_layout_t *out)
-```
+`network_interface_snapshot` · `network_ready` · `network_snapshot` · `network_subscribe` · `network_unsubscribe`
 
-**功能**：查询 HAL 所需的工作区和输出平面大小。
+#### `platform/epd_ai.h`（11）
 
-**参数**：
-- `width`：图像宽度
-- `height`：图像高度
-- `out`：输出布局信息
+源码：`src/platform/epd_ai.h`
 
-**返回值**：是否成功
+`epd_ai_authorization_poll` · `epd_ai_authorize_service` · `epd_ai_cancel` · `epd_ai_cancel_init` · `epd_ai_error_name` · `epd_ai_perform` · `epd_ai_profile_get` · `epd_ai_profile_list` · `epd_ai_request_measure` · `epd_ai_result_clear` · `epd_ai_select_service`
 
-**说明**：
-- 有效图像为 width × height
-- Y 行跨度为 stride
+#### `platform/epd_speech.h`（12）
 
----
+源码：`src/platform/epd_speech.h`
 
-#### epd_image_jpeg_decode
+`epd_speech_append` · `epd_speech_cancel` · `epd_speech_capability` · `epd_speech_error_name` · `epd_speech_event_release` · `epd_speech_finish` · `epd_speech_pause` · `epd_speech_poll` · `epd_speech_resume` · `epd_speech_snapshot` · `epd_speech_start` · `epd_speech_stop`
 
-```c
-bool epd_image_jpeg_decode(const void *input, size_t length,
-                          const epd_jpeg_layout_t *layout, void *buffer,
-                          bool (*cancel)(void *), void *context)
-```
+#### `platform/epd_record.h`（8）
 
-**功能**：在 worker 中同步解码 baseline YCbCr 4:2:0 JPEG。
+源码：`src/platform/epd_record.h`
 
-**参数**：
-- `input`：输入数据（32 字节对齐并补齐）
-- `length`：输入长度
-- `layout`：查询得到的原始 layout
-- `buffer`：RAM1 工作和输出缓冲（64 字节对齐，容量为 buffer_size）
-- `cancel`：取消回调
-- `context`：回调上下文
+`epd_record_close` · `epd_record_open` · `epd_record_pause` · `epd_record_pump` · `epd_record_recover` · `epd_record_resume` · `epd_record_status` · `epd_record_transcribe`
 
-**返回值**：
-- `true`：成功
-- `false`：失败或取消
+#### `platform/epd_pcm_output.h`（4）
 
-**说明**：
-- GPU 锁忙时立即返回 `false`
-- 函数返回后（包括取消或失败），硬件已停止访问这些缓冲
+源码：`src/platform/epd_pcm_output.h`
 
----
+`epd_pcm_output_cached_ms` · `epd_pcm_output_close` · `epd_pcm_output_open` · `epd_pcm_output_write`
 
-### SVG 渲染
-
-#### epd_svg_render
-
-```c
-typedef struct {
-    uint8_t *pixels;
-    uint32_t width, height;
-} epd_svg_bitmap_t;
-
-int epd_svg_render(const void *svg, size_t length, uint32_t max_width, uint32_t max_height,
-                  bool (*load)(const char *, epd_svg_bitmap_t *, void *), void *user,
-                  bool (*cancel)(void *), epd_svg_bitmap_t *out)
-```
-
-**功能**：从线程调用渲染 SVG 为白底紧密排列的 gray8 位图。
-
-**参数**：
-- `svg`：SVG 数据
-- `length`：数据长度（上限 256 KiB）
-- `max_width`, `max_height`：最大尺寸（输出上限 684×1216）
-- `load`：加载图片回调
-- `user`：回调用户数据
-- `cancel`：取消回调
-- `out`：输出位图
-
-**返回值**：
-- `0`：成功
-- `-1`：参数无效
-- `-2`：取消
-- `-3`：内存不足
-- `-4`：不支持
-- `-5`：I/O 失败
-
-**说明**：
-- 在 LVGL 初始化后调用
-- 单张嵌入图片上限 384×608
-- 适配尺寸不放大原图
-- 成功后用 `epd_app_free(out->pixels)` 释放
-- 失败时 out 为空
-- 加载回调用 `epd_app_alloc` 分配像素，返回后像素所有权交给渲染器
-- 加载和取消回调不能重入渲染
+#### `platform/epd_tls_config.h`（1）
 
----
+源码：`src/platform/epd_tls_config.h`
 
-## 附录
+`epd_tls_time`
 
-### 常用常量定义
+#### `platform/epd_compute.h`（16）
 
-```c
-// 应用 ABI 版本
-#define EPD_APP_ABI 2u
+源码：`src/platform/epd_compute.h`
 
-// 服务 ID 容量
-#define EPD_SERVICE_ID_SIZE 64u
+`epd_compute_buffer_alloc` · `epd_compute_buffer_free` · `epd_compute_buffer_region` · `epd_compute_cancel` · `epd_compute_close` · `epd_compute_close_later` · `epd_compute_open` · `epd_compute_open_wait` · `epd_compute_query` · `epd_compute_reset` · `epd_compute_retry_cleanup` · `epd_compute_set_purpose` · `epd_compute_step` · `epd_compute_wait_cancel` · `epd_compute_wait_create` · `epd_compute_wait_destroy`
 
-// 服务事件位
-#define EPD_SERVICE_WAKE 1u
-#define EPD_SERVICE_NETWORK 2u
-#define EPD_SERVICE_STOP 4u
+#### `epd_compute_pipe.h`（10）
 
-// 存储路径最大长度
-#define STORAGE_PATH_MAX 512
+源码：`components/compute/include/epd_compute_pipe.h`
 
-// AI 限制
-#define EPD_AI_REQUEST_LIMIT (128u * 1024u)
-#define EPD_AI_TEXT_LIMIT (64u * 1024u)
-#define EPD_AI_MAX_MODELS 8u
-#define EPD_AI_MAX_PROFILES 8u
+`epd_compute_pipe_cancel` · `epd_compute_pipe_close` · `epd_compute_pipe_command` · `epd_compute_pipe_open` · `epd_compute_pipe_open_wait` · `epd_compute_pipe_payload` · `epd_compute_pipe_purpose` · `epd_compute_pipe_result` · `epd_compute_pipe_shutdown` · `epd_compute_pipe_step`
 
-// 语音限制
-#define EPD_SPEECH_ASR_LIMIT_MS 600000u
-#define EPD_SPEECH_SAMPLE_RATE 16000u
-#define EPD_SPEECH_PCM_SLOT_BYTES (2u * 1024u * 1024u)
+## 运行库增量自动导出表（`app_runtime_exports.c`）
 
-// 字体错误码
-#define EPD_APP_FONT_NO_MEMORY (-3)
-#define EPD_APP_FONT_PIN_PENDING (-2)
-```
+以下符号由 `tools/gen_platform_exports.py` 自动维护，零代码膨胀复用主固件已链接地址。**注意**：本表仅列示增量自动导出的 486 项；常用核心接口（如 `lv_label_create`、`lv_obj_set_pos`、`cJSON_Delete`、`cJSON_GetObjectItemCaseSensitive` 等）已由 `src/ui/platform/epd_app.c` 等核心模块直接导出，完整运行库可用清单以 `epd-app-sdk/firmware/exports.json` 为准。
 
----
+### cJSON 增量导出（4）
 
-### 错误码枚举
-
-```c
-// AI 错误码
-typedef enum {
-    EPD_AI_OK, EPD_AI_INVALID, EPD_AI_UNSUPPORTED, EPD_AI_UNAUTHORIZED,
-    EPD_AI_BUSY, EPD_AI_NO_MEMORY, EPD_AI_NO_NETWORK, EPD_AI_DNS,
-    EPD_AI_CONNECT, EPD_AI_TLS, EPD_AI_AUTH, EPD_AI_RATE_LIMIT,
-    EPD_AI_SERVER, EPD_AI_PROTOCOL, EPD_AI_LIMIT, EPD_AI_TIMEOUT,
-    EPD_AI_CANCELLED, EPD_AI_INCOMPLETE, EPD_AI_STORAGE, EPD_AI_NOT_FOUND
-} epd_ai_error_t;
-
-// 语音错误码
-typedef enum {
-    EPD_SPEECH_OK, EPD_SPEECH_INVALID, EPD_SPEECH_BUSY, EPD_SPEECH_NO_MEMORY,
-    EPD_SPEECH_NOT_CONFIGURED, EPD_SPEECH_NO_NETWORK, EPD_SPEECH_CONNECT,
-    EPD_SPEECH_TLS, EPD_SPEECH_AUTH, EPD_SPEECH_QUOTA, EPD_SPEECH_PROTOCOL,
-    EPD_SPEECH_TIMEOUT, EPD_SPEECH_CANCELLED, EPD_SPEECH_STORAGE,
-    EPD_SPEECH_INPUT_UNAVAILABLE, EPD_SPEECH_INPUT_OVERRUN,
-    EPD_SPEECH_TEXT_TOO_LONG, EPD_SPEECH_AUDIO_TOO_LARGE,
-    EPD_SPEECH_OUTPUT_INTERRUPTED, EPD_SPEECH_OUTPUT_TIMEOUT,
-    EPD_SPEECH_NOT_FOUND, EPD_SPEECH_UNSUPPORTED
-} epd_speech_error_t;
-```
+`cJSON_IsBool` · `cJSON_IsFalse` · `cJSON_IsTrue` · `cJSON_ParseWithLengthOpts`
 
----
+### libc / POSIX / 数学库增量导出（22）
 
-## 相关文档索引
-
-### 入门教程
-- [快速开始](../getting-started/quick-start.md)
-- [核心概念](../getting-started/core-concepts.md)
-- [第一个应用](../development/first-application.md)
-
-### 开发指南
-- [动态应用开发](../development/application-development.md)
-- [代码示例集](../development/code-examples.md)
-- [开发最佳实践](../development/best-practices.md)
-- [应用生命周期](../development/application-lifecycle.md)
-- [界面与输入](../development/touch-ui.md)
-- [应用存储](../development/application-storage.md)
-- [应用内存](../development/application-memory.md)
-- [图像与字体](../development/application-resources.md)
-- [多语言](../development/multilingual.md)
-- [公共组件](../development/common-components.md)
-
-### 平台服务
-- [网络服务](../services/wifi.md)
-- [AI 服务](../services/ai-services.md)
-- [语音服务](../services/speech-services.md)
-- [电源管理](../services/power-management.md)
-
-### 系统架构
-- [系统架构总览](../architecture/architecture.md)
-- [应用运行与生命周期](../architecture/application-runtime.md)
-- [内存与存储](../architecture/memory-storage.md)
-- [显示、输入与调度](../architecture/display-input.md)
-
-### 其他参考
-- [应用接口参考](api-reference.md)（简化版本）
-- [界面控件 API](api-ui-controls.md)
-- [应用清单](app-manifest.md)
-- [常见问题](faq.md)
+`abs` · `ceil` · `div` · `fabs` · `fabsf` · `fclose` · `fgets` · `floor` · `fopen` · `frexp` · `gmtime` · `gmtime_r` · `labs` · `pow` · `powf` · `sqrt` · `strcasecmp` · `strcspn` · `strncat` · `strnlen` · `strspn` · `strtok`
 
----
+### LVGL v9 增量导出（460）
 
-## 版本信息
+| 符号前缀 | 数量 | 导出符号 |
+| --- | ---: | --- |
+| `lv_anim_*` | 29 | `lv_anim_delete` `lv_anim_get` `lv_anim_init` `lv_anim_path_custom_bezier3` `lv_anim_path_ease_out` `lv_anim_path_linear` `lv_anim_path_step` `lv_anim_refr_now` `lv_anim_resolve_speed` `lv_anim_set_bezier3_param` `lv_anim_set_completed_cb` `lv_anim_set_delay` `lv_anim_set_deleted_cb` `lv_anim_set_duration` `lv_anim_set_early_apply` `lv_anim_set_exec_cb` `lv_anim_set_path_cb` `lv_anim_set_repeat_count` `lv_anim_set_repeat_delay` `lv_anim_set_reverse_delay` `lv_anim_set_reverse_duration` `lv_anim_set_start_cb` `lv_anim_set_user_data` `lv_anim_set_values` `lv_anim_set_var` `lv_anim_speed_clamped` `lv_anim_start` `lv_anim_timeline_delete` `lv_anim_timeline_pause` |
+| `lv_arc_*` | 11 | `lv_arc_class` `lv_arc_get_knob_offset` `lv_arc_get_value` `lv_arc_set_angles` `lv_arc_set_bg_angles` `lv_arc_set_bg_end_angle` `lv_arc_set_bg_start_angle` `lv_arc_set_end_angle` `lv_arc_set_rotation` `lv_arc_set_start_angle` `lv_arc_set_value` |
+| `lv_area_*` | 9 | `lv_area_align` `lv_area_get_height` `lv_area_get_size` `lv_area_get_width` `lv_area_increase` `lv_area_move` `lv_area_set` `lv_area_set_height` `lv_area_set_width` |
+| `lv_atan2` | 1 | `lv_atan2` |
+| `lv_bar_*` | 8 | `lv_bar_class` `lv_bar_get_mode` `lv_bar_get_start_value` `lv_bar_get_value` `lv_bar_is_symmetrical` `lv_bar_set_range` `lv_bar_set_start_value` `lv_bar_set_value` |
+| `lv_button_*` | 2 | `lv_button_class` `lv_button_create` |
+| `lv_buttonmatrix_*` | 9 | `lv_buttonmatrix_class` `lv_buttonmatrix_clear_button_ctrl_all` `lv_buttonmatrix_create` `lv_buttonmatrix_get_map` `lv_buttonmatrix_has_button_ctrl` `lv_buttonmatrix_set_button_ctrl_all` `lv_buttonmatrix_set_ctrl_map` `lv_buttonmatrix_set_map` `lv_buttonmatrix_set_selected_button` |
+| `lv_calendar_*` | 6 | `lv_calendar_class` `lv_calendar_get_showed_date` `lv_calendar_header_arrow_class` `lv_calendar_header_dropdown_class` `lv_calendar_set_month_shown` `lv_calendar_set_today_date` |
+| `lv_canvas_*` | 4 | `lv_canvas_class` `lv_canvas_set_draw_buf` `lv_canvas_set_palette` `lv_canvas_set_px` |
+| `lv_chart_*` | 3 | `lv_chart_class` `lv_chart_get_point_pos_by_id` `lv_chart_get_series_next` |
+| `lv_checkbox_*` | 1 | `lv_checkbox_class` |
+| `lv_color_*` | 16 | `lv_color_16_16_mix` `lv_color_brightness` `lv_color_format_get_bpp` `lv_color_format_get_size` `lv_color_format_has_alpha` `lv_color_luminance` `lv_color_make` `lv_color_mix` `lv_color_mix32` `lv_color_mix32_premultiplied` `lv_color_over32` `lv_color_premultiply` `lv_color_to_32` `lv_color_to_int` `lv_color_to_u16` `lv_color_to_u32` |
+| `lv_color16_*` | 2 | `lv_color16_luminance` `lv_color16_premultiply` |
+| `lv_color24_*` | 1 | `lv_color24_luminance` |
+| `lv_color32_*` | 3 | `lv_color32_eq` `lv_color32_luminance` `lv_color32_make` |
+| `lv_cubic_*` | 1 | `lv_cubic_bezier` |
+| `lv_display_*` | 15 | `lv_display_get_color_format` `lv_display_get_dpi` `lv_display_get_horizontal_resolution` `lv_display_get_inactive_time` `lv_display_get_layer_bottom` `lv_display_get_layer_sys` `lv_display_get_layer_top` `lv_display_get_matrix_rotation` `lv_display_get_original_horizontal_resolution` `lv_display_get_original_vertical_resolution` `lv_display_get_rotation` `lv_display_get_screen_active` `lv_display_get_screen_prev` `lv_display_get_theme` `lv_display_get_vertical_resolution` |
+| `lv_dpx` | 1 | `lv_dpx` |
+| `lv_draw_*` | 18 | `lv_draw_arc` `lv_draw_arc_dsc_init` `lv_draw_arc_get_area` `lv_draw_border_dsc_init` `lv_draw_buf_adjust_stride` `lv_draw_buf_align` `lv_draw_buf_align_ex` `lv_draw_buf_clear` `lv_draw_buf_copy` `lv_draw_buf_from_image` `lv_draw_buf_goto_xy` `lv_draw_buf_set_palette` `lv_draw_fill_dsc_init` `lv_draw_image` `lv_draw_image_dsc_init` `lv_draw_label_iterate_characters` `lv_draw_line` `lv_draw_line_dsc_init` |
+| `lv_dropdown_*` | 11 | `lv_dropdown_class` `lv_dropdown_close` `lv_dropdown_create` `lv_dropdown_get_options` `lv_dropdown_get_selected` `lv_dropdown_get_selected_str` `lv_dropdown_is_open` `lv_dropdown_open` `lv_dropdown_set_options` `lv_dropdown_set_options_static` `lv_dropdown_set_selected` |
+| `lv_dropdownlist_*` | 1 | `lv_dropdownlist_class` |
+| `lv_event_*` | 11 | `lv_event_get_current_target` `lv_event_get_current_target_obj` `lv_event_get_draw_task` `lv_event_get_key` `lv_event_get_rotary_diff` `lv_event_get_target` `lv_event_remove` `lv_event_remove_all` `lv_event_remove_dsc` `lv_event_send` `lv_event_set_ext_draw_size` |
+| `lv_flex_*` | 1 | `lv_flex_init` |
+| `lv_font_*` | 3 | `lv_font_get_glyph_static_bitmap` `lv_font_get_glyph_width` `lv_font_has_static_bitmap` |
+| `lv_grid_*` | 1 | `lv_grid_init` |
+| `lv_group_*` | 12 | `lv_group_focus_next` `lv_group_focus_prev` `lv_group_get_editing` `lv_group_get_obj_by_index` `lv_group_get_obj_count` `lv_group_remove_obj` `lv_group_send_data` `lv_group_set_edge_cb` `lv_group_set_editing` `lv_group_set_focus_cb` `lv_group_set_wrap` `lv_group_swap_obj` |
+| `lv_image_*` | 6 | `lv_image_class` `lv_image_get_pivot` `lv_image_get_scale` `lv_image_set_pivot` `lv_image_set_rotation` `lv_image_set_scale` |
+| `lv_indev_*` | 9 | `lv_indev_get_active_obj` `lv_indev_get_display` `lv_indev_get_group` `lv_indev_get_scroll_dir` `lv_indev_get_scroll_obj` `lv_indev_get_state` `lv_indev_get_type` `lv_indev_get_vect` `lv_indev_reset` |
+| `lv_keyboard_*` | 1 | `lv_keyboard_def_event_cb` |
+| `lv_label_*` | 7 | `lv_label_get_letter_on` `lv_label_get_letter_pos` `lv_label_get_long_mode` `lv_label_get_recolor` `lv_label_ins_text` `lv_label_is_char_under_pos` `lv_label_set_text_vfmt` |
+| `lv_layer_*` | 1 | `lv_layer_top` |
+| `lv_led_*` | 1 | `lv_led_class` |
+| `lv_line_*` | 1 | `lv_line_class` |
+| `lv_list_*` | 3 | `lv_list_button_class` `lv_list_class` `lv_list_text_class` |
+| `lv_map` | 1 | `lv_map` |
+| `lv_menu_*` | 14 | `lv_menu_back_button_is_root` `lv_menu_class` `lv_menu_clear_history` `lv_menu_cont_class` `lv_menu_get_cur_main_page` `lv_menu_get_cur_sidebar_page` `lv_menu_main_cont_class` `lv_menu_main_header_cont_class` `lv_menu_page_class` `lv_menu_section_class` `lv_menu_separator_class` `lv_menu_set_page` `lv_menu_sidebar_cont_class` `lv_menu_sidebar_header_cont_class` |
+| `lv_msgbox_*` | 7 | `lv_msgbox_backdrop_class` `lv_msgbox_class` `lv_msgbox_content_class` `lv_msgbox_footer_button_class` `lv_msgbox_footer_class` `lv_msgbox_header_button_class` `lv_msgbox_header_class` |
+| `lv_obj_*` | 107 | `lv_obj_add_style` `lv_obj_area_is_visible` `lv_obj_calculate_ext_draw_size` `lv_obj_calculate_style_text_align` `lv_obj_class` `lv_obj_class_create_obj` `lv_obj_class_init_obj` `lv_obj_enable_style_refresh` `lv_obj_event_base` `lv_obj_get_child_by_type` `lv_obj_get_child_count_by_type` `lv_obj_get_class` `lv_obj_get_click_area` `lv_obj_get_content_coords` `lv_obj_get_content_height` `lv_obj_get_content_width` `lv_obj_get_display` `lv_obj_get_event_count` `lv_obj_get_event_dsc` `lv_obj_get_group` `lv_obj_get_index` `lv_obj_get_scroll_dir` `lv_obj_get_scroll_end` `lv_obj_get_scroll_left` `lv_obj_get_scroll_right` `lv_obj_get_scroll_snap_x` `lv_obj_get_scroll_snap_y` `lv_obj_get_scroll_top` `lv_obj_get_scroll_x` `lv_obj_get_scrollbar_area` `lv_obj_get_scrollbar_mode` `lv_obj_get_self_height` `lv_obj_get_self_width` `lv_obj_get_state` `lv_obj_get_style_opa_recursive` `lv_obj_get_style_recolor_recursive` `lv_obj_get_transformed_area` `lv_obj_get_user_data` `lv_obj_get_x` `lv_obj_get_y2` `lv_obj_get_y_aligned` `lv_obj_has_flag_any` `lv_obj_hit_test` `lv_obj_init_draw_arc_dsc` `lv_obj_init_draw_image_dsc` `lv_obj_init_draw_label_dsc` `lv_obj_init_draw_line_dsc` `lv_obj_init_draw_rect_dsc` `lv_obj_is_editable` `lv_obj_is_group_def` `lv_obj_is_layout_positioned` `lv_obj_is_valid` `lv_obj_is_visible` `lv_obj_mark_layout_as_dirty` `lv_obj_move_children_by` `lv_obj_move_to` `lv_obj_readjust_scroll` `lv_obj_redraw` `lv_obj_refr_pos` `lv_obj_refr_size` `lv_obj_refresh_ext_draw_size` `lv_obj_refresh_self_size` `lv_obj_refresh_style` `lv_obj_remove_event` `lv_obj_remove_event_cb` `lv_obj_remove_event_cb_with_user_data` `lv_obj_remove_local_style_prop` `lv_obj_remove_style` `lv_obj_report_style_change` `lv_obj_scroll_by` `lv_obj_scroll_by_bounded` `lv_obj_scroll_to` `lv_obj_scroll_to_view_recursive` `lv_obj_scroll_to_x` `lv_obj_scrollbar_invalidate` `lv_obj_send_event` `lv_obj_set_flag` `lv_obj_set_layout` `lv_obj_set_local_style_prop` `lv_obj_set_scroll_snap_x` `lv_obj_set_scroll_snap_y` `lv_obj_set_state` `lv_obj_set_style_align` `lv_obj_set_style_base_dir` `lv_obj_set_style_bg_image_src` `lv_obj_set_style_flex_cross_place` `lv_obj_set_style_flex_flow` `lv_obj_set_style_flex_grow` `lv_obj_set_style_flex_main_place` `lv_obj_set_style_flex_track_place` `lv_obj_set_style_height` `lv_obj_set_style_image_opa` `lv_obj_set_style_layout` `lv_obj_set_style_min_width` `lv_obj_set_style_opa_layered` `lv_obj_set_style_outline_color` `lv_obj_set_style_outline_pad` `lv_obj_set_style_width` `lv_obj_set_style_x` `lv_obj_set_style_y` `lv_obj_set_user_data` `lv_obj_stop_scroll_anim` `lv_obj_style_apply_color_filter` `lv_obj_style_apply_recolor` `lv_obj_transform_point` `lv_obj_transform_point_array` `lv_obj_tree_walk` |
+| `lv_palette_*` | 3 | `lv_palette_darken` `lv_palette_lighten` `lv_palette_main` |
+| `lv_pct_*` | 1 | `lv_pct_to_px` |
+| `lv_point_*` | 6 | `lv_point_array_transform` `lv_point_from_precise` `lv_point_set` `lv_point_swap` `lv_point_to_precise` `lv_point_transform` |
+| `lv_pow` | 1 | `lv_pow` |
+| `lv_roller_*` | 1 | `lv_roller_class` |
+| `lv_scale_*` | 1 | `lv_scale_class` |
+| `lv_slider_*` | 2 | `lv_slider_class` `lv_slider_get_mode` |
+| `lv_spangroup_*` | 6 | `lv_spangroup_class` `lv_spangroup_get_expand_height` `lv_spangroup_get_expand_width` `lv_spangroup_get_indent` `lv_spangroup_get_max_line_height` `lv_spangroup_get_mode` |
+| `lv_spinbox_*` | 5 | `lv_spinbox_class` `lv_spinbox_decrement` `lv_spinbox_increment` `lv_spinbox_step_next` `lv_spinbox_step_prev` |
+| `lv_spinner_*` | 2 | `lv_spinner_class` `lv_spinner_set_anim_params` |
+| `lv_style_*` | 54 | `lv_style_init` `lv_style_is_empty` `lv_style_prop_get_default` `lv_style_prop_lookup_flags` `lv_style_remove_prop` `lv_style_reset` `lv_style_set_anim_duration` `lv_style_set_arc_color` `lv_style_set_arc_rounded` `lv_style_set_arc_width` `lv_style_set_bg_color` `lv_style_set_bg_grad` `lv_style_set_bg_grad_color` `lv_style_set_bg_grad_dir` `lv_style_set_bg_image_src` `lv_style_set_bg_opa` `lv_style_set_border_color` `lv_style_set_border_opa` `lv_style_set_border_post` `lv_style_set_border_side` `lv_style_set_border_width` `lv_style_set_clip_corner` `lv_style_set_height` `lv_style_set_length` `lv_style_set_line_color` `lv_style_set_line_width` `lv_style_set_max_height` `lv_style_set_outline_color` `lv_style_set_outline_opa` `lv_style_set_outline_pad` `lv_style_set_outline_width` `lv_style_set_pad_bottom` `lv_style_set_pad_column` `lv_style_set_pad_left` `lv_style_set_pad_right` `lv_style_set_pad_row` `lv_style_set_pad_top` `lv_style_set_prop` `lv_style_set_radius` `lv_style_set_recolor` `lv_style_set_recolor_opa` `lv_style_set_rotary_sensitivity` `lv_style_set_shadow_color` `lv_style_set_shadow_offset_y` `lv_style_set_shadow_opa` `lv_style_set_shadow_spread` `lv_style_set_shadow_width` `lv_style_set_text_align` `lv_style_set_text_line_space` `lv_style_set_transform_height` `lv_style_set_transform_width` `lv_style_set_transition` `lv_style_set_width` `lv_style_transition_dsc_init` |
+| `lv_switch_*` | 1 | `lv_switch_class` |
+| `lv_table_*` | 1 | `lv_table_class` |
+| `lv_tabview_*` | 7 | `lv_tabview_class` `lv_tabview_get_content` `lv_tabview_get_tab_active` `lv_tabview_get_tab_bar` `lv_tabview_get_tab_count` `lv_tabview_set_active` `lv_tabview_set_tab_bar_position` |
+| `lv_textarea_*` | 16 | `lv_textarea_add_char` `lv_textarea_add_text` `lv_textarea_class` `lv_textarea_cursor_down` `lv_textarea_cursor_left` `lv_textarea_cursor_right` `lv_textarea_cursor_up` `lv_textarea_delete_char` `lv_textarea_delete_char_forward` `lv_textarea_get_accepted_chars` `lv_textarea_get_max_length` `lv_textarea_get_password_bullet` `lv_textarea_get_password_mode` `lv_textarea_set_cursor_click_pos` `lv_textarea_set_password_mode` `lv_textarea_set_password_show_time` |
+| `lv_theme_*` | 4 | `lv_theme_apply` `lv_theme_default_get` `lv_theme_get_color_primary` `lv_theme_get_from_obj` |
+| `lv_tick_*` | 1 | `lv_tick_diff` |
+| `lv_tileview_*` | 2 | `lv_tileview_class` `lv_tileview_tile_class` |
+| `lv_timer_*` | 4 | `lv_timer_get_idle` `lv_timer_get_paused` `lv_timer_ready` `lv_timer_set_cb` |
+| `lv_trigo_*` | 2 | `lv_trigo_cos` `lv_trigo_sin` |
+| `lv_utils_*` | 1 | `lv_utils_bsearch` |
+| `lv_win_*` | 1 | `lv_win_class` |
 
-- **API ABI 版本**：2
-- **文档版本**：1.0
-- **最后更新**：2024-11
+## 禁止导入的私有内存符号（32）
 
----
+以下符号属于平台内部记账结算与受信任上下文原语，动态应用禁止导入（构建期 `check_app_imports.py`、社区验包 `check_community_sap.py` 与设备端 Stage B 预检均会返回 `missing_import` 拒绝）：
 
-**注意事项**：
-1. 所有 UI 相关接口必须在 UI 线程调用
-2. 异步字体需等待 status==1 后再使用
-3. 内存分配失败时应保留状态重试，不应直接放弃
-4. Worker 收到 STOP 事件后应尽快清理并返回
-5. 删除对象前确保移除所有引用
-6. 网络请求失败的 POST 不会自动重试
-7. 借用的字符串和指针不要超出其生命周期使用
-8. 配对使用的接口（acquire/release, lock/unlock）必须平衡调用
+`epd_activity_work_enter_trusted` · `epd_activity_work_leave_trusted` · `epd_memory_association_batch` · `epd_memory_association_change` · `epd_memory_block_transfer_try_trusted` · `epd_memory_credit_abort` · `epd_memory_credit_associate` · `epd_memory_credit_cancel` · `epd_memory_credit_commit` · `epd_memory_credit_current` · `epd_memory_credit_end` · `epd_memory_credit_expand` · `epd_memory_credit_get` · `epd_memory_credit_replace_prepare` · `epd_memory_credit_request` · `epd_memory_credit_resume_commit` · `epd_memory_credit_share_commit` · `epd_memory_credit_share_prepare` · `epd_memory_credit_suspend` · `epd_memory_credit_trim` · `epd_memory_init` · `epd_memory_owner_close_trusted` · `epd_memory_owner_create` · `epd_memory_owner_enter_trusted` · `epd_memory_owner_is_current_account` · `epd_memory_owner_leave_trusted` · `epd_memory_owner_release_trusted` · `epd_memory_owner_retain_trusted` · `epd_memory_scope_create_trusted` · `rt_memheap_owner_transfer` · `rt_memheap_owner_transfer_try` · `rt_thread_mem_context_set`
 
----
+## 相关文档
 
-如需更详细的使用说明和示例，请参阅对应的开发指南文档。
+- [平台接口总览与导出规则](api-reference.md)
+- [SAP 安装包格式与预检](sap-format.md)
+- [扩展平台能力与导出规范](../contributing/platform-development.md)

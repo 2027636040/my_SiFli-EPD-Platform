@@ -1,408 +1,113 @@
 ---
-title: "网络 API"
+title: "网络状态与事件 API"
+description: "services/net/network.h 提供的默认网络仲裁快照、单接口状态查询与线程安全网络变化订阅接口。"
 ---
 
-# 网络 API
+# 网络状态与事件 API
 
-平台提供统一的网络接口，自动管理 Wi-Fi 和蓝牙网络共享。
+头文件：`#include "services/net/network.h"`（源码：[network.h](../../../src/services/net/network.h)）。
 
-::: tip 头文件
+动态应用不直接操作 Wi-Fi 或蓝牙 PAN 底层连接，而是通过 `network.h` 查询平台仲裁后的默认出口状态，或通过受管后台服务订阅网络变化事件。
+
+## 枚举与数据结构
+
 ```c
-#include "services/net/network.h"
+typedef enum {
+    NETWORK_AUTO    = 0,
+    NETWORK_PAN     = 1,
+    NETWORK_WIFI    = 2,
+    NETWORK_WIFI_AP = 3
+} network_source_t;
+
+typedef struct {
+    bool             ready;      /* 链路与 IP 就绪（不代表公网服务必然可达） */
+    network_source_t source;     /* 当前选中的默认出口来源 */
+    uint32_t         generation; /* 每次路由或链路切换递增，用于检测中途切网 */
+    uint32_t         address;    /* IPv4 地址（网络字节序） */
+} network_snapshot_t;
+
+typedef struct {
+    bool     registered;
+    bool     present;
+    bool     up;
+    bool     link_up;
+    bool     ready;
+    bool     dns_valid;  /* 接口就绪且至少存在一个非零 IPv4 DNS */
+    char     name[3];    /* SDK 两字符网卡设备名 */
+    uint8_t  mac[6];
+    uint16_t mtu;
+    uint32_t address;    /* IPv4 网络字节序 */
+    uint32_t netmask;
+    uint32_t gateway;
+    uint32_t dns[2];
+} network_interface_snapshot_t;
 ```
+
+::: tip 默认路由仲裁规则
+平台自动按优先级选择默认网络出口：**优先使用已就绪的 WLAN（`NETWORK_WIFI`），其次回退到已连接的蓝牙网络共享（`NETWORK_PAN`）**。本地热点（`NETWORK_WIFI_AP`）仅服务局域网/Portal，不继承公网 DNS。
 :::
 
-## 核心概念
-
-### 网络自动管理
-
-平台自动选择最佳网络：
-1. **优先 Wi-Fi** - 速度快、稳定
-2. **回退到蓝牙** - Wi-Fi 不可用时
-
-你不需要自己连接 Wi-Fi 或管理蓝牙，只需检查网络是否就绪。
-
-### 网络状态
+## 函数签名
 
 ```c
-typedef struct {
-    bool ready;              // 网络是否可用
-    int source;             // 网络来源（WLAN/PAN）
-    uint32_t generation;    // 状态版本号
-} network_snapshot_t;
+void     network_snapshot(network_snapshot_t *out);
+bool     network_ready(void);
+rt_err_t network_interface_snapshot(network_source_t source,
+                                    network_interface_snapshot_t *out);
+
+uint32_t network_subscribe(rt_event_t event, uint32_t bits);
+void     network_unsubscribe(uint32_t subscription);
 ```
 
-## 检查网络
+| 函数 | 行为与注意事项 |
+| --- | --- |
+| `network_ready()` | 返回当前默认出口是否就绪（要求链路在线、已获取 IP 且配置网关；不保证公网远端必达）；适合在发起请求前做快速预检。 |
+| `network_snapshot(out)` | 将默认出口快照复制到调用方结构体；检查 `generation` 变化可发现请求期间发生的切网或重连。 |
+| `network_interface_snapshot(source, out)` | 读取指定接口（`NETWORK_WIFI` / `NETWORK_PAN` / `NETWORK_WIFI_AP`）的最近一次采样。返回 `RT_EOK` 仅表示成功拿到快照；注意单接口 `out->ready` 仅检查 `up && link_up && address != 0`（不要求网关，故热点 `w1` 也会报告 `ready == true`），公网连通性还需检查 `out->gateway` 与 `out->dns_valid`。 |
+| `network_subscribe(event, bits)` | 向网络服务注册 RT-Thread 事件对象与事件位，返回非零订阅句柄（失败返回 `0`），并**立即投递一次初始事件通知**便于订阅方读取当前状态。网络线程**绝不执行应用回调函数**。 |
+| `network_unsubscribe(subscription)` | 退订并等待在途事件发送完成。**必须等 `network_unsubscribe()` 返回后，才可销毁 `event` 对象。** |
 
-### network_ready
+## 推荐接入方式
 
-快速检查网络是否可用。
-
-```c
-bool network_ready(void);
-```
-
-**返回值**：
-- `true` - 可以发起网络请求
-- `false` - 网络不可用
-
-**示例**：
-```c
-if (!network_ready()) {
-    show_error("网络不可用，请连接 Wi-Fi");
-    return -ENETUNREACH;
-}
-
-// 发起请求
-http_get(url, callback, context);
-```
-
-### network_snapshot
-
-获取详细的网络状态。
+对于动态应用的受管后台服务，**优先直接在 `epd_app_background` 中设置 `.network = true`**，无需手写 `network_subscribe()`：
 
 ```c
-void network_snapshot(network_snapshot_t *snapshot);
-```
-
-**参数**：
-- `snapshot` - 输出网络状态
-
-**示例**：
-```c
-network_snapshot_t state;
-network_snapshot(&state);
-
-if (state.ready) {
-    LOG_I("app", "Network ready, source=%d, gen=%u",
-          state.source, state.generation);
-    
-    // 可以发起请求
-    fetch_data();
-} else {
-    LOG_W("app", "Network not ready");
-    show_error("请连接网络");
-}
-```
-
-**网络来源**：
-- `0` - Wi-Fi (WLAN)
-- `1` - 蓝牙网络共享 (PAN)
-
-## 监听网络变化
-
-后台任务可以订阅网络状态变化。
-
-### network_subscribe
-
-订阅网络事件。
-
-```c
-uint32_t network_subscribe(struct rt_event *event, uint32_t event_bit);
-```
-
-**参数**：
-- `event` - 事件对象
-- `event_bit` - 事件位（通常用 1）
-
-**返回值**：
-- 订阅 token（非零）
-- `0` - 订阅失败
-
-**说明**：
-- 订阅成功后立即收到一次初始状态通知
-- 每次网络状态变化时会触发事件
-
-### network_unsubscribe
-
-取消订阅。
-
-```c
-void network_unsubscribe(uint32_t token);
-```
-
-**参数**：
-- `token` - 订阅时返回的 token
-
-**重要**：
-- `network_unsubscribe()` 返回后才能删除事件对象
-- 这样保证不会再收到事件通知
-
-### 完整订阅示例
-
-```c
+#define LOG_TAG "netapp"
+#include <rtdbg.h>
+#include "services/app_service.h"
 #include "services/net/network.h"
 
-typedef struct {
-    struct rt_event network_event;
-    uint32_t subscribe_token;
-    bool running;
-} network_ctx_t;
-
-static network_ctx_t g_ctx = {0};
-
-// 初始化网络监听
-bool init_network_monitor(void) {
-    // 创建事件对象
-    rt_event_init(&g_ctx.network_event, "myapp_net", RT_IPC_FLAG_FIFO);
-    
-    // 订阅网络变化
-    g_ctx.subscribe_token = network_subscribe(&g_ctx.network_event, 1);
-    if (g_ctx.subscribe_token == 0) {
-        LOG_E("app", "Failed to subscribe network");
-        rt_event_detach(&g_ctx.network_event);
-        return false;
-    }
-    
-    g_ctx.running = true;
-    return true;
-}
-
-// 工作线程
-static void network_monitor_thread(void *param) {
-    while (g_ctx.running) {
-        // 等待网络事件
-        rt_uint32_t events;
-        rt_err_t err = rt_event_recv(&g_ctx.network_event, 1,
-                                     RT_EVENT_FLAG_OR | RT_EVENT_FLAG_CLEAR,
-                                     RT_WAITING_FOREVER, &events);
-        
-        if (err != RT_EOK || !g_ctx.running) {
+static void worker_run(epd_service_t *service)
+{
+    while (!epd_service_cancelled(service)) {
+        uint32_t ev = epd_service_wait(service, RT_TICK_PER_SECOND * 5);
+        if (ev & EPD_SERVICE_STOP) {
             break;
         }
-        
-        // 获取当前状态
-        network_snapshot_t state;
-        network_snapshot(&state);
-        
-        LOG_I("app", "Network state changed: ready=%d, source=%d",
-              state.ready, state.source);
-        
-        if (state.ready) {
-            // 网络恢复，重试失败的请求
-            retry_pending_requests();
-        } else {
-            // 网络断开，取消进行中的请求
-            cancel_active_requests();
-        }
-    }
-}
-
-// 清理
-void cleanup_network_monitor(void) {
-    g_ctx.running = false;
-    
-    // 触发事件让线程退出
-    rt_event_send(&g_ctx.network_event, 1);
-    
-    // 等待线程结束
-    // ...
-    
-    // 取消订阅
-    network_unsubscribe(g_ctx.subscribe_token);
-    
-    // 删除事件对象（必须在 unsubscribe 返回后）
-    rt_event_detach(&g_ctx.network_event);
-}
-```
-
-## 检测网络变化
-
-用 `generation` 检测网络状态是否改变。
-
-```c
-static uint32_t last_generation = 0;
-
-bool check_network_changed(void) {
-    network_snapshot_t state;
-    network_snapshot(&state);
-    
-    if (state.generation != last_generation) {
-        last_generation = state.generation;
-        return true;  // 网络状态改变了
-    }
-    
-    return false;  // 未改变
-}
-```
-
-**使用场景**：
-- 长时间运行的请求（下载、上传）
-- 需要验证网络稳定性的操作
-- 请求重试逻辑
-
-**示例**：
-```c
-bool download_file(const char *url) {
-    // 记录开始时的网络状态
-    network_snapshot_t start_state;
-    network_snapshot(&start_state);
-    
-    if (!start_state.ready) {
-        return false;
-    }
-    
-    // 执行下载
-    while (downloading) {
-        // 检查网络是否变化
-        network_snapshot_t current;
-        network_snapshot(&current);
-        
-        if (current.generation != start_state.generation) {
-            LOG_W("app", "Network changed during download");
-            
-            if (!current.ready) {
-                // 网络断开，取消下载
-                cancel_download();
-                return false;
+        if (ev & (EPD_SERVICE_WAKE | EPD_SERVICE_NETWORK)) {
+            network_snapshot_t snap;
+            network_snapshot(&snap);
+            if (!snap.ready) {
+                continue;
             }
-            
-            // 网络切换了（如从 Wi-Fi 切到蓝牙），继续
-            start_state = current;
+            LOG_I("network ready source=%d gen=%lu", (int)snap.source, (unsigned long)snap.generation);
+            /* 在持有 epd_service_sleep_acquire(service) 后执行 HTTPS 请求 */
         }
-        
-        // 继续下载
-        download_chunk();
     }
-    
-    return true;
 }
+
+const epd_background_t epd_app_background = {
+    .run = worker_run,
+    .stack_size = 8192u,
+    .priority = 24u,
+    .network = true,
+};
 ```
 
-## HTTP 客户端
-
-平台提供 HTTP/HTTPS 客户端，详见 [HTTP 客户端 API](api-http.md)。
-
-## Wi-Fi 配置
-
-Wi-Fi 的连接和配置由系统设置管理，详见 [网络服务](../services/wifi.md)。
-
-## 完整示例
-
-### 天气应用网络管理
-
-```c
-#include "services/net/network.h"
-
-typedef struct {
-    struct rt_event network_event;
-    uint32_t subscribe_token;
-    rt_thread_t worker_thread;
-    bool running;
-    int retry_count;
-} weather_service_t;
-
-static weather_service_t g_service = {0};
-
-// 获取天气数据
-static bool fetch_weather_data(void) {
-    // 检查网络
-    if (!network_ready()) {
-        LOG_W("weather", "Network not ready");
-        return false;
-    }
-    
-    // 记录网络状态
-    network_snapshot_t start_state;
-    network_snapshot(&start_state);
-    
-    // 发起 HTTP 请求
-    http_response_t response;
-    int err = http_get("https://api.weather.com/data", &response);
-    
-    if (err != 0) {
-        LOG_E("weather", "HTTP request failed: %d", err);
-        return false;
-    }
-    
-    // 检查网络是否在请求期间改变
-    network_snapshot_t end_state;
-    network_snapshot(&end_state);
-    
-    if (end_state.generation != start_state.generation) {
-        LOG_W("weather", "Network changed during request");
-        // 请求已完成，数据仍然有效
-    }
-    
-    // 处理响应
-    parse_weather_data(response.data, response.size);
-    return true;
-}
-
-// 工作线程
-static void weather_worker(void *param) {
-    while (g_service.running) {
-        // 等待事件（1小时超时自动更新）
-        rt_uint32_t events;
-        rt_err_t err = rt_event_recv(&g_service.network_event, 1,
-                                     RT_EVENT_FLAG_OR | RT_EVENT_FLAG_CLEAR,
-                                     3600 * 1000, &events);
-        
-        if (!g_service.running) {
-            break;
-        }
-        
-        // 超时或网络事件触发
-        if (network_ready()) {
-            if (fetch_weather_data()) {
-                g_service.retry_count = 0;
-            } else {
-                // 失败，稍后重试
-                g_service.retry_count++;
-                if (g_service.retry_count < 3) {
-                    rt_thread_mdelay(60000);  // 1分钟后重试
-                }
-            }
-        }
-    }
-}
-
-// 启动服务
-bool start_weather_service(void) {
-    // 初始化事件
-    rt_event_init(&g_service.network_event, "weather_net", RT_IPC_FLAG_FIFO);
-    
-    // 订阅网络
-    g_service.subscribe_token = network_subscribe(&g_service.network_event, 1);
-    if (g_service.subscribe_token == 0) {
-        rt_event_detach(&g_service.network_event);
-        return false;
-    }
-    
-    // 创建工作线程
-    g_service.running = true;
-    g_service.worker_thread = rt_thread_create("weather",
-                                               weather_worker, NULL,
-                                               8192, 10, 10);
-    if (!g_service.worker_thread) {
-        network_unsubscribe(g_service.subscribe_token);
-        rt_event_detach(&g_service.network_event);
-        return false;
-    }
-    
-    rt_thread_startup(g_service.worker_thread);
-    return true;
-}
-
-// 停止服务
-void stop_weather_service(void) {
-    g_service.running = false;
-    
-    // 触发事件让线程退出
-    rt_event_send(&g_service.network_event, 1);
-    
-    // 等待线程结束
-    // ...
-    
-    // 清理资源
-    network_unsubscribe(g_service.subscribe_token);
-    rt_event_detach(&g_service.network_event);
-}
-```
+如果需要在自定义受管线程内显式监听网络变化，请使用 `epd_thread_create_psram()`（不要裸用 `rt_thread_create()` 占用稀缺 SRAM 栈），并在退出前按“停止等待 → `network_unsubscribe(sub)` → `rt_event_detach(&ev)`”顺序释放。
 
 ## 相关文档
 
-- **HTTP 请求**：[HTTP 客户端](../development/http-client.md)
-- **Wi-Fi 设置**：[网络服务](../services/wifi.md)
-- **后台任务**：[应用生命周期](../development/application-lifecycle.md)
-- **最佳实践**：[开发最佳实践](../development/best-practices.md#网络请求最佳实践)
+- [网络服务与状态订阅](../services/wifi.md)
+- [HTTPS 客户端 API](api-http.md)
+- [应用生命周期与后台服务](../development/application-lifecycle.md)

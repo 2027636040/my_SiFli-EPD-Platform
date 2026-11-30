@@ -1,43 +1,75 @@
 ---
-title: "扩展平台"
+title: "扩展平台能力与导出规范"
+description: "向平台新增 RTM 导出接口、维护 app_runtime_exports.c、遵守 EPD_DEBUG_CONSOLE 调试命令门控以及扩展板级与计算组件。"
 ---
 
-# 扩展平台
+# 扩展平台能力与导出规范
 
-动态应用调用公共能力；平台负责这些能力的实现、资源协调和固件导出。扩展前先确认需求是应用自己的逻辑、可复用源码组件，还是必须由常驻固件统一管理的服务。
+扩展平台前，请先判断目标能力应归属哪一层：
+1. **单应用业务代码**：直接放在应用目录内；
+2. **多应用复用但不依赖硬件独占或全局状态**：作为源码组件放在 `modules/common/`，随应用 `SConscript` 编译；
+3. **涉及硬件资源、全局状态、安全凭据或跨应用协调**：在 `src/` 实现并通过 `RTM_EXPORT` 向动态应用公开。
 
-## 新增公共接口
+## 一、新增平台公开 C 接口
 
-以现有 `epd_app_*` 接口为例，修改需要经过以下位置：
+以 `src/ui/platform/`、`src/platform/` 或 `src/services/` 新增接口为例，须按以下 6 步同步完成：
 
-1. 在对应公共头文件声明参数、返回值、调用线程及资源所有权。通用 UI 接口位于 `src/ui/platform/`，服务和计算接口分别在 `src/services/`、`src/platform/`。
-2. 在所属实现文件完成逻辑，内部状态和调度入口留在内部头文件；动态应用使用公开并已导出的函数。
-3. 通过 SDK `RTM_EXPORT(function)` 加入固件导出表。现有公共导出可参考 源码：`src/ui/platform/epd_app.c`，其他能力在各自实现文件导出。
-4. 核对 源码：`tools/app_profile.py` 中参与应用构建配置的输入；新接口所属头文件或配置需要进入相应指纹。生成的 `app-profile.json` 由构建维护。
-5. 重建主固件，再构建使用该接口的主应用及相关私有库，检查导入结果，并运行对应测试。
+1. **声明公开头文件**：在对应公开头文件中明确参数、返回值、允许调用线程（UI 线程 / 工作线程）与内存所有权。
+2. **添加 `RTM_EXPORT`**：在 `.c` 实现文件中导出目标函数（`RTM_EXPORT(my_public_fn);`）；内部状态与辅助函数保持 `static` 或留在内部头文件，**严禁导出内部内存记账/受信任作用域函数**（以免破坏 `PRIVATE_MEMORY_IMPORTS` 安全边界）。
+3. **同步 `app_profile.py`、便携 SDK 与文档索引配置**：若新增了全新的公开 `.h` 文件，须同步将其加入 [tools/app_profile.py](../../../tools/app_profile.py) 的 `public_interface_files()`（确保 `build_id` 感知公共 ABI 变化）、[tools/build_app_sdk.py](../../../tools/build_app_sdk.py) 的 `INCLUDE_TREES` / `EXTRA_HEADERS`（确保打入便携 SDK），以及 `docs/scripts/gen-api-index.mjs` 的 `HEADER_GROUPS`（避免落入未分类分组）。
+4. **重建固件并核验导入**：重建主固件后，用 `tools/check_app_imports.py`（支持 `exports.json` 与 `main.elf`）或 `tools/check_community_sap.py` 校验调用方应用。
+5. **刷新文档与自动符号索引**：在对应专题指南补充用法；运行 `node docs/scripts/gen-api-index.mjs`（或在 `docs/` 执行 `npm run build`）自动更新 [导出符号与头文件索引](../reference/api-index.md)。
+6. **补充回归测试**：为新增接口补充主机回归（`tests/`）或真机测试。
 
-接口导入检查由 源码：`tools/check_app_imports.py` 读取实际固件 RTM 导出表完成。C 编译成功只证明声明可见，导入检查才能确认目标固件提供符号。公共接口使用方式同步加入[接口参考](../reference/api-reference.md)和对应主题指南。
+## 二、维护零膨胀运行库导出表（`app_runtime_exports.c`）
 
-应用自己的协议解析等能力可以放入 `modules/common/`，由应用 `SConscript` 编入模块。此类组件无需在固件增加同名导出；现有例子见[公共组件](../development/common-components.md)。
+对于已经链接进主固件的 LVGL v9 公开控件、cJSON 助手和安全的 libc/POSIX/math 函数，平台不手工维护零散 `RTM_EXPORT`，而是通过 [tools/gen_platform_exports.py](../../../tools/gen_platform_exports.py) 扫描 `main.elf` 自动生成 [src/ui/platform/app_runtime_exports.c](../../../src/ui/platform/app_runtime_exports.c)：
 
-## 新板型与显示适配
+```powershell
+# 预览将新增/保留的导出数量（不改写文件）
+python tools/gen_platform_exports.py --dry-run
 
-板级引脚、触摸、前光、音频和无线配置位于 源码：`boards/sf32lb57-epd-gyd7n6/`。项目级内存分区位于 源码：`project/sf32lb57-epd-gyd7n6_hcpu/ptab.json`。新增板型时为其建立相应 board 配置及项目配置，再用 `--board` 和 `--board_search_path` 选择；配置合成顺序见[构建配置](../build/build-configuration.md)。
+# 重新生成 src/ui/platform/app_runtime_exports.c
+python tools/gen_platform_exports.py --elf project/build_sf32lb57-epd-gyd7n6_hcpu/main.elf
+```
 
-当前面板实现位于 源码：`src/boards/epd_e0470a03_57x/`。面板尺寸、刷新分块、温度及波形解析与硬件一起工作。替换面板时，需要配套调整驱动、时序、波形文件、显示尺寸及波形占用的 Flash 分区。
+生成器自动执行四重安全过滤：仅导出已在 `main.elf` 中存在的函数/只读控件类（新增代码段体积为 **0 字节**）、仅限非私有公开头文件声明、自动跳过已在其他源文件导出的符号避免重复，以及严格过滤 `_private`/`_internal`/`_malloc`/`_free`/`_driver_`/`cJSON_InitHooks` 等危险符号。
 
-生成的下载脚本引用面板目录下的 `waveform/epd_waveform.bin`，当前烧录地址为 `0x12AE0000`。更改分区表后，资源地址、链接布局和下载脚本一起重新生成。应用通过 `epd_app_request_full_refresh()` 请求全刷，面板供电和波形由驱动管理。
+## 三、新增 MSH 调试命令的强制门控规范
 
-## HCPU 与 ACPU
+为控制发布版固件体积并避免向最终用户暴露底层调试入口，**所有新增的平台 MSH 调试/诊断命令必须包裹在双宏门控下**：
 
-HCPU 负责 UI、应用和服务，ACPU 执行配置允许的计算任务。平台构建将 ACPU 作为子工程生成，并使用同一项目分区表。两核产物、协议和配置一起发布，构建入口见[BUILDING.md](../build/building.md)。
+```c
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
+#include <finsh.h>
 
-源码：`project/compute-components.json` 列出参与构建的计算组件。每个组件的 `compute.json` 描述名称、接口版本、公共头文件、两核源码和远端操作表；PCM 组件（源码：`components/compute_pcm/compute.json`）提供一个完整例子。
+static int my_diag_cmd(int argc, char **argv)
+{
+    /* 诊断逻辑 */
+    return 0;
+}
+MSH_CMD_EXPORT(my_diag_cmd, show diagnostic snapshot);
+#endif
+```
 
-新增计算组件时建立清单和两端实现，将组件加入项目选择，再通过 源码：`tools/compute_build.py` 所用的构建规则生成注册及配置。应用通过 `epd_compute_query()` 检查版本、能力和是否可接收任务，再打开会话；共享缓冲的清理与失效操作见[公共组件](../development/common-components.md)。
+同时须确保在关闭 `EPD_DEBUG_CONSOLE`（默认 `release`）以及关闭 `RT_USING_FINSH`（`RELEASE_SLIM=1`）时，文件均无未使用变量/函数告警且可零错误通过编译。
 
-板型的 源码：`project/sf32lb57-epd-gyd7n6_hcpu/compute.json` 控制执行策略。当前 Anyka 3A 项的 `validated=false` 且 `allow_unvalidated=false`，板级策略禁止运行该项。启用新能力需要在对应硬件验证计算结果、取消、并发和共享内存行为，再更新准入配置。
+## 四、扩展板级适配与计算组件
 
-## 合入前验证
+### 新板型与墨水屏适配
 
-修改后构建主固件及调用方应用，保留编译和导入检查结果。涉及显示、音频、网络或电源时还需检查相应硬件路径；涉及安装和存储时检查内部存储与 TF 卡。描述结果时列出实际验证的范围，以及仍需要特定硬件或服务的部分。
+- 板级引脚、触摸、前光、音频与无线配置位于 `boards/<board>/`，内存分区表位于 `project/<board>/ptab.json`，屏驱与波形位于 `src/boards/`。
+- 替换屏幕时需同步适配尺寸、分块刷新策略、温度传感器与波形文件，并校验 `ptab.json` 中 `wave_table` 与 `main:1`/`main:2`/`fs_root` 分区容量。配置合成规则见 [构建配置与分区表](../build/build-configuration.md)。
+
+### HCPU / ACPU 异构计算组件
+
+- 参与构建的计算组件清单位于 [project/compute-components.json](../../../project/compute-components.json)，目标板执行准入策略位于 `project/<board>/compute.json`（例如未完成硬件验收的组件保持 `validated: false`、`allow_unvalidated: false`）。
+- 每个组件通过自有 `compute.json` 声明组件名、线协议版本、公开头文件、HCPU 与 ACPU 源文件列表以及操作表（参考 `components/compute_pcm/compute.json`）。
+- HCPU 与 ACPU 共享同一分区表，修改计算线协议版本时须同步升级组件清单、重新编译双核产物（见 [固件与应用构建指南](../build/building.md)）并同步更新组件 `README.md`。
+
+## 相关文档
+
+- [SDK 配套与板级适配](sdk-board.md)
+- [参与贡献指南](contributing.md)
+- [平台接口总览与导出规则](../reference/api-reference.md)
+- [ADR-007：便携式 App SDK 与 Stage B 预检](../architecture/decisions/007-portable-sdk-and-stage-b-preflight.md)

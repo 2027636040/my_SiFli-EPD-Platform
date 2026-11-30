@@ -1,27 +1,33 @@
 ---
-title: "应用存储"
+title: "应用存储与持久化"
+description: "按安装卷解析应用代码/数据/缓存目录，使用原子记录与文件替换接口，并在 TF 卡插拔及 USB 读卡器交接期间保持会话安全。"
 ---
 
-# 应用存储
+# 应用存储与持久化
 
-应用的程序、业务数据和缓存位于安装卷上。使用 `storage_app_path()` 取得路径，应用安装到内部存储或 TF 卡时可以复用同一份代码。
+动态应用的代码、持久化数据与可重建缓存按应用实际安装卷组织。统一通过 `storage_app_path()` 获取路径，即可让同一套代码无缝兼容内部 Flash 与 TF 卡两种安装位置（完整 API 签名见 [存储与文件 API](../reference/api-storage.md)）。
 
-| 区域 | 用途 | 内部存储路径 | TF 卡路径 |
-| --- | --- | --- | --- |
-| `STORAGE_APP_CODE` | 程序和随包资源 | `/flash/apps/<id>/` | `/sdcard/.epd/apps/<id>/` |
-| `STORAGE_APP_DATA` | 配置、进度、历史 | `/flash/data/<id>/` | `/sdcard/.epd/data/<id>/` |
-| `STORAGE_APP_CACHE` | 可重新生成的缓存 | `/flash/cache/<id>/` | `/sdcard/.epd/cache/<id>/` |
+## 一、受管目录布局
 
-路径查询将结果写入调用者的缓冲区，空间不足或应用不可用时返回 `false`，不会创建目录。原始文件写入需要时调用 `storage_mkdirs()`；记录保存和文件替换辅助函数负责其写入流程。接口见 源码：`src/services/storage_file.h`。
+| 区域枚举 | 用途 | Flash 路径（总计 4.375 MiB） | TF 卡路径 | 卸载时行为 |
+| --- | --- | --- | --- | --- |
+| `STORAGE_APP_CODE` | 模块与只读资源 | `/flash/apps/<id>/` | `/sdcard/.epd/apps/<id>/` | 删除 |
+| `STORAGE_APP_DATA` | 配置、进度、记录 | `/flash/data/<id>/` | `/sdcard/.epd/data/<id>/` | **保留** |
+| `STORAGE_APP_CACHE` | 可重建缓存 | `/flash/cache/<id>/` | `/sdcard/.epd/cache/<id>/` | 删除 |
 
-## 保存和读取配置
+- `storage_app_path()` **不会创建目录**，且第 5 参数 `relative` **不可为 `NULL`**（获取目录根路径必须传入 `""`），首次写入前须调用 `storage_mkdirs()`。
+- 内部 Flash 总容量为 **4.375 MiB**（`0x00460000`），请避免在 Flash 存放大型媒体或大体积缓存；需要跨应用可见的用户文档（如书籍、笔记、导出文件）可按业务约定写入 TF 卡普通目录。
 
-cfgdemo（源码：`modules/cfgdemo/app_main.c`） 保存按钮点击次数。它先载入默认值，再尝试读取记录；只有文件长度、标识、版本和 CRC 都匹配时才采用保存的值。
+## 二、结构化配置与整文件原子保存
+
+- **固定结构记录**：使用 `storage_record_load()` / `storage_record_save()`（带 magic、version、长度与 CRC32 校验，内部自动处理临时文件、同步与原子重命名）。参考 [modules/cfgdemo/config_io.c](../../../modules/cfgdemo/config_io.c) 的受管异步封装，或直接在受管 worker 中同步调用：
 
 ```c
-#include "storage_file.h"
+#include "services/storage_file.h"
 
-typedef struct { uint32_t presses; } saved_config_t;
+typedef struct {
+    uint32_t presses;
+} saved_config_t;
 
 static bool load_config(saved_config_t *config)
 {
@@ -30,36 +36,48 @@ static bool load_config(saved_config_t *config)
     config->presses = 0;
     if (!storage_app_path(path, sizeof(path), "cfgdemo",
                           STORAGE_APP_DATA, "settings.bin") ||
-        !storage_record_load(path, 0x43464731u, 1u, &loaded, sizeof(loaded)))
+        !storage_record_load(path, 0x43464731u, 1u, &loaded, sizeof(loaded))) {
         return false;
+    }
     *config = loaded;
     return true;
 }
 
 static bool save_config(const saved_config_t *config)
 {
+    char dir[STORAGE_PATH_MAX];
     char path[STORAGE_PATH_MAX];
-    return !storage_changing() &&
-        storage_app_path(path, sizeof(path), "cfgdemo",
-                         STORAGE_APP_DATA, "settings.bin") &&
-        storage_record_save(path, 0x43464731u, 1u, config, sizeof(*config));
+    if (storage_changing() ||
+        !storage_app_path(dir, sizeof(dir), "cfgdemo", STORAGE_APP_DATA, "") ||
+        !storage_mkdirs(dir) ||
+        !storage_app_path(path, sizeof(path), "cfgdemo", STORAGE_APP_DATA, "settings.bin")) {
+        return false;
+    }
+    return storage_record_save(path, 0x43464731u, 1u, config, sizeof(*config));
 }
 ```
 
-这里直接调用的 `storage_record_save()` 是同步操作，应在应用 worker 中执行，函数返回后不再借用 `config`。平台系统设置使用独立的串行后台保存任务，两者的调用契约不同。先形成新配置，保存成功后再替换当前状态；保存失败时保留原值并显示失败结果。读取失败可能来自文件不存在、数据格式变化、内容损坏或卷不可用，调用者按业务选择默认值或错误页面。结构包含指针或未定义填充时，应先编码为确定的字节格式，再保存。
+- **整块文本或 JSON 文件**：使用 `storage_file_replace()`（后台分块写 TF 卡用 `storage_file_replace_session()`，每次持锁不超过 4 KiB 并校验卡会话）或 `storage_file_import()` / `storage_file_import_session()`。
+- **手写临时文件**：写入完成后用 `storage_file_commit(tmp_path, final_path)` 原子发布；用 POSIX `open` / `fopen` 直接读取可能被中断替换的 FAT 文件前，先调用 `storage_file_recover(path)` 恢复残留备份。
+- **所有上述函数均返回 `bool`**（`true` 成功），切勿与 `RT_EOK` 比较；不要在结构体中直接持久化指针或未初始化填充字节。
 
-`storage_record_save()` 使用临时文件、同步和改名提交，内部管理存储锁。`storage_file_replace()` 保存无记录头的整份数据；`storage_file_commit()` 发布已经写好的临时文件。FAT 替换经过两次改名，使用原始文件接口读取替换目标前调用 `storage_file_recover()` 完成中断恢复。
+## 三、TF 卡会话保护与受管句柄
 
-## 文件访问与 TF 卡会话
+TF 卡随时可能被用户拔出或移交 USB 读卡器，任何访问 `/sdcard` 的后台任务都必须遵守以下规则：
 
-原始 `open/read/write/close` 操作与介质交接共用 `storage_lock()/storage_unlock()`。在锁内检查 `storage_path_available()`，执行一段有界 I/O 后释放锁。网络等待、UI 等待和大规模解析放在锁外；长任务运行在受管 worker 中。
+1. **发起新 I/O 前检查可用性**：调用 `storage_card_io_available()` 与 `storage_path_available(path)`。
+2. **绑定卡会话编号**：开始任务前读取 `uint32_t session = storage_card_session();`，每次分块读取/写入前校验 `storage_session_valid(STORAGE_SD, session)`；一旦失效立即停止任务、关闭句柄并报错，绝不将旧任务数据写到新插入的卡上。
+3. **短时持锁**：原始 `open`/`read`/`write`/`close` 与介质交接通过同线程配对的 `storage_lock()` / `storage_unlock()` 串行化；网络等待、UI 等待与大计算一律放在锁外。
+4. **受管文件句柄**：对可能跨长时间打开的文件优先使用 `storage_file_owned_open(path, flags, temporary)` 与 `storage_file_owned_close(fd)`，避免异常拔卡导致句柄泄漏（`close` 返回 `false` 后也不得重试同一 `fd`）。注意平台全局仅提供 **8 个受管槽位**（`STORAGE_CLOSE_SLOTS = 8`，满时返回 `-ENOMEM`），且禁止并发重复打开同一已持有路径（返回 `-EBUSY`）。
+5. **选择性 TF 释放（显式 opt-in 协议）**：开启 TF 卡 USB 读卡器时，平台默认会停止并卸载所有动态应用（包括装在内部 Flash 的应用）；仅当应用满足**安装在内部 Flash、仅有单个活跃根服务（无辅助服务）**，并在 `exports.map` 中导出 **`bool epd_app_release_tf(epd_service_t *service, uint32_t release_id)`** 时方可保留运行。回调在排空所有 TF 句柄期间返回 `false`，针对本次 `release_id` 关闭全部可移除介质句柄后返回 `true`（参考 [modules/music/music_service.c](../../../modules/music/music_service.c)）。
 
-读取 TF 卡前保存 `storage_card_session()`，后续每次访问检查 `storage_session_valid(STORAGE_SD, session)`。拔卡或转交 USB 后旧会话失效，即使路径相同，新插入的卡也属于另一会话。此时取消任务、关闭文件并报告资源已离线。
+## 四、缓存有效性检验与数据迁移
 
-应用的后台 `flush()` 和停止回调需等待已接受的数据保存或取消收尾。平台释放模块和卸载存储的顺序见[应用生命周期](application-lifecycle.md)。
+- LittleFS 在当前 SDK 中无 `mtime`，校验外部文件是否变更请使用 `storage_file_signature(path, &sig)`（在工作线程调用），或结合 `storage_path_pin()` / `storage_path_unpin()` 与 `storage_path_revision()` 追踪内存变更令牌。
+- 卸载应用后 `STORAGE_APP_DATA` 保留，重新安装时应用仍应验证历史数据的格式版本。跨卷重装时的数据迁移与掉电恢复事务由安装器自动管理（见 [应用运行时与安装事务](../architecture/application-runtime.md)）。
 
-## 卸载与缓存
+## 相关文档
 
-卸载删除程序和缓存，业务数据保留。应用重新安装后仍应校验自己的数据格式。安装位置改变时，由安装器处理符合条件的数据迁移，规则见[安装包与存储](application-development.md#安装包与存储)。
-
-缓存键应包含源内容和影响输出的配置。LittleFS 在当前 SDK 中没有可用的修改时间，阅读器可用 `storage_file_signature()` 取得内容标记；该接口复用与规范路径、文件版本、大小、存储变化序号和卡会话绑定的签名；命中时不重新全读。需要重新计算时仍会读取文件，应放在工作线程。写入或外部介质交接使受影响记录失效。缓存损坏或缺失时重新生成，不以缓存代替用户原始文件。
+- [存储与文件 API](../reference/api-storage.md)
+- [内存治理与存储体系](../architecture/memory-storage.md)
+- [受管异步操作与冷状态](managed-operations.md)

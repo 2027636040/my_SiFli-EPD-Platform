@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "build": "node scripts/prepare.mjs && vitepress build && node scripts/verify.mjs",
-    "preview": "vitepress preview --host 127.0.0.1 --port 4030 --strictPort",
+    "preview": "node scripts/preview.mjs --host 127.0.0.1 --port 4030",
     "test": "node --test scripts/site.test.mjs"
   },
   "devDependencies": {

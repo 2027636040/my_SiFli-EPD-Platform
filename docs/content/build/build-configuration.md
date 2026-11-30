@@ -1,36 +1,82 @@
 ---
-title: "构建配置"
+title: "构建配置与分区表"
+description: "Kconfig 配置叠加顺序、4 种固件构建变体（含 RELEASE_SLIM）、ptab.json 存储与内存分区表，以及 app-profile 构建溯源说明。"
 ---
 
-# 构建配置
+# 构建配置与分区表
 
-平台使用 SiFli SDK 的 SCons 和 Kconfig 构建。Kconfig 定义可选功能及依赖，`.conf` 文件选择功能，构建目录中的 `.config` 和 `rtconfig.h` 是解析结果。
+平台基于 SiFli SDK 的 SCons 与 Kconfig 管理编译选项，由 `ptab.json` 统一约束 Flash、PSRAM 与 SRAM 分区，并通过 `tools/app_profile.py` 向动态应用同步构建与目标板配置。
 
-## 配置从哪里来
+## 一、Kconfig 合并顺序
 
-SDK 的 ResolveBoardConfig（源码：`SiFli-SDK/tools/build/building.py`） 先组装 SDK、板型、组件和项目的 Kconfig，再依次读取下列配置。后面的显式设置覆盖前面的设置，最终值仍受 Kconfig 依赖约束。
+构建时由 SDK `ResolveBoardConfig` 依次叠加下列配置，后项覆盖前项（最终值受 Kconfig 依赖约束），结果输出到 `build_<board>/.config` 与 `rtconfig.h`：
 
-| 顺序 | 输入 | 维护内容 |
+| 顺序 | 配置文件 | 职责 |
 | --- | --- | --- |
-| 1 | `boards/sf32lb57-epd-gyd7n6/hcpu/board.conf` | 板上外设、引脚相关驱动和基础能力 |
-| 2 | `project/proj.conf` | 项目通用功能选择 |
-| 3 | `project/<chip>/proj.conf`，存在时读取 | 芯片系列的项目差异 |
-| 4 | `project/sf32lb57-epd-gyd7n6_hcpu/proj.conf` | 此板型上的平台配置 |
+| 1 | `boards/sf32lb57-epd-gyd7n6/hcpu/board.conf` | 板级外设、引脚驱动与硬件基础能力 |
+| 2 | `project/proj.conf` | 平台通用功能选项 |
+| 3 | `project/<chip>/proj.conf`（存在时） | 芯片系列级配置差异 |
+| 4 | `project/sf32lb57-epd-gyd7n6_hcpu/proj.conf` | 目标板级完整平台配置（含 `CONFIG_SOFTWARE_TX_MIX_ENABLE=y` 等） |
+| 5 | `project/proj_release_slim.conf`（仅 `RELEASE_SLIM=1` 时自动叠加） | 生产精简覆盖：关闭 FinSH/MSH、RYM、完整断言、LVGL 日志与断言、memtrace 及 ISR/浮点/线程名 ULOG 扩展 |
 
-源码：`project/Kconfig.proj` 定义平台选项和默认值；板级 Kconfig（源码：`boards/sf32lb57-epd-gyd7n6/`） 声明硬件依赖。组件准备生成 `project/sf-pkgs/Kconfig.conandeps`，因此首次解析前需运行 `tools/prepare_build.py`。
+持久配置修改应提交到上述 `.conf` 或 `project/Kconfig.proj` 源文件，不要直接手改构建目录中的 `rtconfig.h`。
 
-持久修改写入对应的 `.conf` 或 Kconfig 源文件，再执行[平台构建命令](building.md#构建平台)。`build_<board>/rtconfig.h`、`.config`、链接脚本及分区头文件会重新生成。查看实际编译值时读取这些生成文件；提交配置变更时保留上游输入文件的修改。
+## 二、构建变体矩阵
 
-## 分区和双核构建
+[project/SConstruct](../../../project/SConstruct) 提供清晰的构建变体与辅助开关：
 
-源码：`project/sf32lb57-epd-gyd7n6_hcpu/ptab.json` 同时规定 Flash、HCPU RAM、ACPU RAM 和 PSRAM 区域。SDK 据此生成链接与下载信息。镜像超出分区时应检查映射文件和资源大小；修改分区还会影响用户存储、镜像地址及配套核心的共享内存。
+| 命令行开关 | 编译宏与覆盖配置 | `epd_boot` 变体名 | 运行态空闲策略（系统休眠均 `DEEP`） | `src/` 平台 MSH 命令 | 说明 |
+| --- | --- | --- | --- | --- | --- |
+| （无） | 默认配置 | `release` | `PM_SLEEP_MODE_LIGHT` | 不编入 | 标准发布版，保留 RT-Thread 基础 FinSH（含板级 `touch_probe` 与 `wlan_sdio`）及单行 `epd_boot:` 横幅。 |
+| `DEBUG_CONSOLE=1` | `EPD_DEBUG_CONSOLE=1` | `release-console` | `PM_SLEEP_MODE_LIGHT` | 编入 28 条 | 与同提交 `release` 共享相同 `build_id`，用于接近发布态的问题排查。 |
+| `TEST_DEBUG=1` | `EPD_TEST_DEBUG` + `EPD_DEBUG_CONSOLE=1` | `debug` | `PM_SLEEP_MODE_IDLE` | 编入 29 条（含 `epd_touch_test`） | 与同提交 `release` 共享相同 `build_id`；运行态空闲保持 UART RX 在线，适合串口交互与自动化硬件回归。 |
+| `RELEASE_SLIM=1` | `EPD_RELEASE_SLIM=1` + `proj_release_slim.conf` | `release-slim` | `PM_SLEEP_MODE_LIGHT` | 完全移除 FinSH/MSH | 与 `TEST_DEBUG=1`/`DEBUG_CONSOLE=1` **互斥**；保留 `rt_kprintf`、`ulog_output`（保障 `.sap` 符号兼容）与蓝牙协议栈；关闭 `CONFIG_LV_USE_LOG`（`lv_log_add` 不可用）。 |
+| `APP_RECOVERY=1` | `APP_RECOVERY=1` | 按主变体 | 按主变体 | 按主变体 | 强制进入应用恢复模式并禁止加载动态应用，用于卸载导致开机崩溃的 `.sap`。 |
+| `INPUT_TEST=1` | `EPD_INPUT_TEST_ENABLED=1` | 按主变体 | 按主变体 | 搭配 `DEBUG_CONSOLE=1` / `TEST_DEBUG=1` 时额外启用 `ui_pointer`、`mem_topology`、`mem_blocks`（共 31 / 32 条） | 启用虚拟触控注入、阅读时序探针（`epd_reader_timing_wait_page`）与内存拓扑诊断命令（上述 3 条 MSH 命令仍受 `EPD_DEBUG_CONSOLE` 门控）。 |
 
-启用 `EPD_COMPUTE_ACPU` 时，主构建通过 SDK `AddChildProj` 构建 源码：`project/acpu/`，共享同一份分区表。计算服务的选择和准入由 源码：`project/sf32lb57-epd-gyd7n6_hcpu/compute.json` 与组件选择表（源码：`project/compute-components.json`）生成。HCPU 与 ACPU 使用配套构建产物；功能和协议的修改需要一起重新构建、部署。
+## 三、物理分区表（`ptab.json`）
 
-## 动态应用继承什么
+当前目标板 [project/sf32lb57-epd-gyd7n6_hcpu/ptab.json](../../../project/sf32lb57-epd-gyd7n6_hcpu/ptab.json) 从偏移 `0x00020000` 起定义业务分区，前 128 KiB（`ftab` 与 `bootloader`）为 SDK 保留引导区：
 
-`scons -C modules APPS=<id> FIRMWARE=<固件目录>` 选择目标固件。平台从该目录的 `rtconfig.h`、`cconfig.h`、`rtua.py` 和 `app-profile.json` 取得 SDK/LVGL 配置、包含路径及编译参数，交给 SDK `ua.BuildLibrary`。链接后的导入符号再与同目录的 `main.elf` 核对。
+### Flash（`flash2`，基址 `0x12000000`，总计 16 MiB）
 
-应用自己的 `app.json` 描述名称、版本、后台能力和文件类型；它不选择主固件中的驱动。应用的 `SConscript` 决定编入哪些应用文件和公共源码组件。修改 LVGL 配置、公共类型布局或固件导出接口后，先构建固件，再重建受影响应用，见[接口兼容规则](../development/application-development.md#二进制兼容与公共符号)。
+| 分区名 | 偏移 | 起始地址 | 上限大小 | 标签 / 用途 |
+| --- | --- | --- | --- | --- |
+| `ftab` / `bootloader` | `0x000000` / `0x010000` | `0x12000000` / `0x12010000` | 各 64 KiB | SDK 保留启动表与二级引导程序 |
+| `main:1` | `0x00020000` | `0x12020000` | `0x3A0000`（3,712 KiB） | `HCPU_FLASH_CODE` 主固件代码 |
+| `main:2` | `0x003C0000` | `0x123C0000` | `0x666000`（6,552 KiB） | `BUILTIN_RESOURCE` 固件内置资源 |
+| `acpu` | `0x00A26000` | `0x12A26000` | `0x0F6000`（984 KiB） | `DFU_ACPU_FLASH` ACPU 计算固件 |
+| `ble_store` | `0x00B1C000` | `0x12B1C000` | `0x004000`（16 KiB） | `KVDB_BLE_REGION` 蓝牙配对保存区 |
+| `wave_table` | `0x00B20000` | `0x12B20000` | `0x040000`（256 KiB） | `CUSTOM_EPD_WAVE_TABLE` 预构建面板波形二进制 |
+| `fs_root` | `0x00B60000` | `0x12B60000` | `0x460000`（4,480 KiB / 4.375 MiB） | `FS_REGION` 内部 LittleFS 文件系统 |
+| `dfu` | `0x00FC0000` | `0x12FC0000` | `0x040000`（256 KiB） | `DFU_LOADER` TF 卡裸机升级程序 |
 
-`APPS`、`PREINSTALL`、`STORAGE_IMAGE` 是构建命令参数，分别选择应用编译、出厂预装和文件系统烧录；这些参数不写入设备运行设置。Wi-Fi、亮度、账号等运行设置由设备服务存储，见[设备管理](../getting-started/device-management.md)。
+### PSRAM（`psram1`，基址 `0x60000000`，总计 16 MiB）
+
+| 偏移 | 上限大小 | 标签 / 用途 |
+| --- | --- | --- |
+| `0x00000000` | `0x00D80000`（13.5 MiB） | `PSRAM_DATA` HCPU 应用堆、模块代码与图像缓冲 |
+| `0x00D80000` | `0x00280000`（2.5 MiB） | `ACPU_PSRAM` ACPU 计算堆与共享交换区 |
+| `0x00000000` | `0x00040000`（256 KiB） | `DFU_EXEC` 仅裸机 DFU 模式下复用的执行区 |
+
+### 片内 SRAM（`hpsys_ram`，基址 `0x20000000`）
+
+| 偏移 | 上限大小 | 标签 / 用途 |
+| --- | --- | --- |
+| `0x00000000` | `0x0006F700`（**445.75 KiB**） | `HCPU_RAM_DATA` HCPU 静态数据、中断栈与核心堆 |
+| `0x0006F700` | `0x00010000`（**64 KiB**） | `ACPU_RAM_DATA` ACPU 片内 RAM |
+
+## 四、双核计算配置与 `app-profile` 构建溯源
+
+- 启用 `EPD_COMPUTE_ACPU` 时，主构建通过 `AddChildProj` 自动编译 `project/acpu/`，并读取 `project/compute-components.json` 与 `project/sf32lb57-epd-gyd7n6_hcpu/compute.json` 生成组件准入与注册表。
+- [tools/app_profile.py](../../../tools/app_profile.py) 在固件构建时输出 `app-profile.json` 与 `epd_app_profile.h`（定义 `EPD_APP_BUILD_ID` 与 `EPD_APP_TARGET`）：
+  - `build_id` 对完整 profile JSON 计算 SHA-256，输入包括 `platform_commit`、`sdk_commit`、`sdk_changes`、`sdk_submodules`、编译器版本、`module_cflags`/`ldflags`、`rtconfig.h`/`cconfig.h`、**56 个公开 `.h` 头文件**（`public_interface_files()`）及计算组件接口（同一 Git 提交下 `release`、`DEBUG_CONSOLE=1` 与 `TEST_DEBUG=1` 共享同一 `build_id`，新提交会更新 `build_id`）。
+  - 固件升级后存量 `.sap` 安装包的兼容判定依赖 `abi == 2`、`target` 匹配与 Stage B 符号预检，不要求 `build_id` 逐字一致。
+  - 动态应用继承 `rtconfig.h`、`cconfig.h`、`rtua.py`、`app-profile.json` 与 `exports.json`（或 `main.elf`），实现独立构建与严格符号对齐。
+
+## 相关文档
+
+- [固件与应用构建指南](building.md)
+- [版本发布与配套打包](release.md)
+- [日常调试与构建变体](../troubleshooting/development-debugging.md)
+- [ADR-008：固件构建变体与裁剪策略](../architecture/decisions/008-firmware-build-profiles.md)

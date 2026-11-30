@@ -1,0 +1,13 @@
+{
+  "abi": 2,
+  "id": "aisum",
+  "version": 1,
+  "data_version": 1,
+  "name": "AI 摘要示例",
+  "default_locale": "zh_cn",
+  "localized_names": {
+    "zh_cn": "AI 摘要示例",
+    "en_us": "AI Summary Demo"
+  },
+  "background": true
+}

@@ -1,74 +1,106 @@
-[
-  {
-    "id": "hello",
-    "title": "触摸示例",
-    "description": "页面、触摸、子页返回与语言切换",
-    "source": "modules/hello/"
-  },
-  {
-    "id": "netdemo",
-    "title": "网络示例",
-    "description": "受管后台任务与网络事件",
-    "source": "modules/netdemo/"
-  },
-  {
-    "id": "cfgdemo",
-    "title": "配置示例",
-    "description": "应用配置保存和加载",
-    "source": "modules/cfgdemo/"
-  },
-  {
-    "id": "books",
-    "title": "书架",
-    "description": "多格式阅读与内容交接",
-    "source": "modules/books/"
-  },
-  {
-    "id": "weather",
-    "title": "天气",
-    "description": "后台请求与摘要",
-    "source": "modules/weather/"
-  },
-  {
-    "id": "ai_demo",
-    "title": "AI 对话",
-    "description": "流式对话、历史与朗读",
-    "source": "modules/ai_demo/"
-  },
-  {
-    "id": "board",
-    "title": "内容看板",
-    "description": "JSON 布局与服务摘要",
-    "source": "modules/board/"
-  },
-  {
-    "id": "calendr",
-    "title": "日历",
-    "description": "日程、提醒与导入导出",
-    "source": "modules/calendr/"
-  },
-  {
-    "id": "gallery",
-    "title": "图库",
-    "description": "图片解码与显示",
-    "source": "modules/gallery/"
-  },
-  {
-    "id": "music",
-    "title": "音乐",
-    "description": "媒体会话与播放控制",
-    "source": "modules/music/"
-  },
-  {
-    "id": "notes",
-    "title": "笔记",
-    "description": "笔记本、正文编辑与附件",
-    "source": "modules/notes/"
-  },
-  {
-    "id": "words",
-    "title": "单词",
-    "description": "词库与学习记录",
-    "source": "modules/words/"
-  }
-]
+{
+  "templates": [
+    {
+      "id": "hello",
+      "template": "hello",
+      "title": "触摸与状态示例",
+      "description": "最小动态应用模板：页面缩放、触摸反馈、子页返回、多语言与检查点状态恢复。",
+      "source": "modules/hello/",
+      "sdkTemplate": true
+    },
+    {
+      "id": "cfgdemo",
+      "template": "cfgdemo",
+      "title": "异步配置存储示例",
+      "description": "使用受管异步操作与 storage_record 持久化应用配置。",
+      "source": "modules/cfgdemo/",
+      "sdkTemplate": true
+    },
+    {
+      "id": "memdemo",
+      "template": "managed",
+      "title": "标准受管应用示例",
+      "description": "公共图片、受管异步操作、资源额度动态扩容、取消结算与冷状态检查点。",
+      "source": "docs/examples/managed_app/",
+      "sdkTemplate": true
+    },
+    {
+      "id": "aisum",
+      "template": "ai",
+      "title": "AI 摘要与语音朗读示例",
+      "description": "零密钥受管 AI 流式摘要、内容看板摘要发布与受控 TTS 语音朗读。",
+      "source": "docs/examples/ai_summary/",
+      "sdkTemplate": true
+    },
+    {
+      "id": "managed_operation",
+      "template": null,
+      "title": "受管操作与常驻冷状态参考实现",
+      "description": "演示 epd_operation 状态机与固件常驻侧 epd_cold_state 落盘模式（由主机测试直接编译验证；动态应用持久化请改用 epd_checkpoint_*）。",
+      "source": "docs/examples/managed_operation/",
+      "sdkTemplate": false
+    }
+  ],
+  "apps": [
+    {
+      "id": "netdemo",
+      "title": "网络状态示例",
+      "description": "受管后台服务监听网络事件并通过 UI 步进刷新页面。",
+      "source": "modules/netdemo/"
+    },
+    {
+      "id": "books",
+      "title": "书架",
+      "description": "TXT/Markdown/EPUB/MOBI 阅读、异构计算排版、本地 L8 渲染、朗读与 AI 伴读。",
+      "source": "modules/books/"
+    },
+    {
+      "id": "weather",
+      "title": "天气",
+      "description": "后台 HTTPS 定时拉取、自定义设置页与看板摘要发布。",
+      "source": "modules/weather/"
+    },
+    {
+      "id": "ai_demo",
+      "title": "AI 对话",
+      "description": "多模型流式对话、会话历史管理、联网搜索与语音交互。",
+      "source": "modules/ai_demo/"
+    },
+    {
+      "id": "board",
+      "title": "内容看板",
+      "description": "JSON 卡片布局引擎、设备端设置页导入导出与多服务摘要聚合。",
+      "source": "modules/board/"
+    },
+    {
+      "id": "calendr",
+      "title": "日历",
+      "description": "年/月/周/日视图、农历与重复规则、常驻提醒与 ICS 导入导出。",
+      "source": "modules/calendr/"
+    },
+    {
+      "id": "gallery",
+      "title": "图库",
+      "description": "TF 卡图片解码与浏览，声明 file_volume 卷绑定文件关联。",
+      "source": "modules/gallery/"
+    },
+    {
+      "id": "music",
+      "title": "音乐",
+      "description": "媒体会话、播放队列与 M3U8，支持 USB 读卡器切换时保留 Flash 播放。",
+      "source": "modules/music/"
+    },
+    {
+      "id": "notes",
+      "title": "笔记",
+      "description": "笔记本管理、正文编辑、图片/录音附件、语音转写与 AI 整理。",
+      "source": "modules/notes/"
+    },
+    {
+      "id": "words",
+      "title": "单词",
+      "description": "本地词库检索、记忆学习曲线与学习进度记录。",
+      "source": "modules/words/"
+    }
+  ]
+}

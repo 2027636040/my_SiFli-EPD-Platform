@@ -1,602 +1,193 @@
 ---
-title: "存储 API"
+title: "存储与文件 API"
+description: "services/storage.h 与 services/storage_file.h 的存储卷查询、应用路径拼接、原子提交、记录持久化与 TF 卡会话校验接口。"
 ---
 
-# 存储 API
+# 存储与文件 API
 
-平台提供统一的存储接口，管理内部存储和 TF 卡。
+头文件：
+- `#include "services/storage.h"`（源码：[storage.h](../../../src/services/storage.h)）
+- `#include "services/storage_file.h"`（源码：[storage_file.h](../../../src/services/storage_file.h)，自动包含 `storage.h`）
 
-::: tip 头文件
-```c
-#include "services/storage.h"
-#include "services/storage_file.h"
-```
-:::
+本页所有接口均在线程上下文调用；不要在中断上下文执行文件系统 I/O。
 
-## 核心概念
-
-### 存储卷
-
-设备有两个存储位置：
+## 常量、枚举与结构体
 
 ```c
+#define STORAGE_FLASH_ROOT "/flash"
+#define STORAGE_SD_ROOT    "/sdcard"
+#define STORAGE_PATH_MAX   512
+
 typedef enum {
-    STORAGE_VOLUME_INTERNAL = 0,  // 内部存储 (/flash)
-    STORAGE_VOLUME_SD = 1,         // TF 卡 (/sdcard)
-    STORAGE_VOLUME_COUNT
+    STORAGE_FLASH,
+    STORAGE_SD,
+    STORAGE_COUNT
 } storage_volume_t;
-```
 
-### 应用数据区域
+typedef struct {
+    bool mounted;
+    uint64_t total;
+    uint64_t used;
+} storage_info_t;
 
-每个应用有专用的数据区域：
-
-```c
 typedef enum {
-    STORAGE_APP_AREA_DATA = 0,    // 配置和数据
-    STORAGE_APP_AREA_CACHE = 1,   // 可重建的缓存
-    STORAGE_APP_AREA_COUNT
+    STORAGE_APP_CODE,
+    STORAGE_APP_DATA,
+    STORAGE_APP_CACHE
 } storage_app_area_t;
 ```
 
-## 路径管理
-
-### storage_app_path
-
-获取应用专用路径。
-
-```c
-bool storage_app_path(char *out, size_t out_size,
-                      const char *app_id,
-                      storage_app_area_t area,
-                      const char *filename);
-```
-
-**参数**：
-- `out` - 输出缓冲区
-- `out_size` - 缓冲区大小
-- `app_id` - 应用 ID
-- `area` - 数据区域
-- `filename` - 文件名（相对路径）
-
-**返回值**：
-- `true` - 成功
-- `false` - 缓冲区太小或参数无效
-
-**示例**：
-```c
-char path[256];
-
-// 获取配置文件路径
-if (storage_app_path(path, sizeof(path), "myapp",
-                     STORAGE_APP_AREA_DATA, "config.json")) {
-    // path = "/flash/data/myapp/config.json"
-    load_config(path);
-}
-
-// 获取缓存文件路径
-if (storage_app_path(path, sizeof(path), "myapp",
-                     STORAGE_APP_AREA_CACHE, "thumbnail.bin")) {
-    // path = "/flash/cache/myapp/thumbnail.bin"
-    save_cache(path);
-}
-
-// 子目录也可以
-if (storage_app_path(path, sizeof(path), "myapp",
-                     STORAGE_APP_AREA_DATA, "notes/note1.txt")) {
-    // path = "/flash/data/myapp/notes/note1.txt"
-    save_note(path);
-}
-```
-
-::: tip 自动创建目录
-如果目录不存在，系统会自动创建。
+::: warning 注意枚举命名与可用空间计算
+- 存储卷枚举为 `STORAGE_FLASH` 和 `STORAGE_SD`，区域枚举为 `STORAGE_APP_CODE`、`STORAGE_APP_DATA`、`STORAGE_APP_CACHE`。
+- `storage_info_t` 不包含 `available` 字段；可用字节数应在检查 `info.mounted && info.total >= info.used` 后由 `info.total - info.used` 计算。
 :::
 
-### storage_volume_path
-
-获取卷的挂载路径。
+## 存储卷与会话查询（`storage.h`）
 
 ```c
-const char* storage_volume_path(storage_volume_t volume);
-```
+const char *storage_root(storage_volume_t volume);
+const char *storage_path_root(const char *path);
+const char *storage_relative_path(const char *path);
 
-**返回值**：
-- `"/flash"` - 内部存储
-- `"/sdcard"` - TF 卡
-- `NULL` - 无效的卷
-
-**示例**：
-```c
-const char *sd_path = storage_volume_path(STORAGE_VOLUME_SD);
-if (sd_path) {
-    char book_path[256];
-    snprintf(book_path, sizeof(book_path), "%s/Books/mybook.epub", sd_path);
-    open_book(book_path);
-}
-```
-
-## 状态查询
-
-### storage_available
-
-检查存储是否可用。
-
-```c
+bool storage_info(storage_volume_t volume, storage_info_t *info);
 bool storage_available(storage_volume_t volume);
-```
+bool storage_path_available(const char *path);
+bool storage_card_io_available(void);
 
-**返回值**：
-- `true` - 可以读写
-- `false` - 不可用（未挂载、被占用等）
-
-**示例**：
-```c
-// 检查 TF 卡
-if (!storage_available(STORAGE_VOLUME_SD)) {
-    show_error("请插入 TF 卡");
-    return;
-}
-
-// 检查内部存储
-if (!storage_available(STORAGE_VOLUME_INTERNAL)) {
-    show_error("内部存储错误");
-    return;
-}
-```
-
-### storage_info
-
-获取存储信息。
-
-```c
-rt_err_t storage_info(storage_volume_t volume, storage_info_t *info);
-```
-
-**参数**：
-- `volume` - 存储卷
-- `info` - 输出信息结构
-
-**storage_info_t 结构**：
-```c
-typedef struct {
-    uint64_t total;      // 总容量（字节）
-    uint64_t used;       // 已使用（字节）
-    uint64_t available;  // 可用空间（字节）
-} storage_info_t;
-```
-
-**返回值**：
-- `RT_EOK` - 成功
-- `-RT_ERROR` - 失败
-
-**示例**：
-```c
-storage_info_t info;
-if (storage_info(STORAGE_VOLUME_SD, &info) == RT_EOK) {
-    LOG_I("app", "SD card: %llu MB total, %llu MB free",
-          info.total / (1024 * 1024),
-          info.available / (1024 * 1024));
-    
-    // 检查空间是否足够
-    if (info.available < file_size) {
-        show_error("空间不足");
-        return -ENOSPC;
-    }
-}
-```
-
-### storage_revision
-
-获取存储状态版本号。
-
-```c
+uint32_t storage_card_session(void);
+bool storage_session_valid(storage_volume_t volume, uint32_t session);
 uint32_t storage_revision(void);
-```
+bool storage_changing(void);
 
-**返回值**：递增的版本号
-
-每次存储状态变化（TF 卡插拔、USB 读卡器开关），版本号会增加。
-
-**示例**：
-```c
-static uint32_t last_revision = 0;
-
-void check_storage_change(void) {
-    uint32_t current = storage_revision();
-    if (current != last_revision) {
-        // 存储状态改变，重新扫描文件
-        reload_file_list();
-        last_revision = current;
-    }
-}
-```
-
-## 文件操作
-
-### storage_file_read
-
-读取整个文件。
-
-```c
-rt_err_t storage_file_read(const char *path, void *buffer, size_t size);
-```
-
-**参数**：
-- `path` - 文件路径
-- `buffer` - 读取缓冲区
-- `size` - 要读取的字节数
-
-**返回值**：
-- `RT_EOK` - 成功
-- `-RT_ENOENT` - 文件不存在
-- `-RT_ERROR` - 读取失败
-
-**示例**：
-```c
-char path[256];
-storage_app_path(path, sizeof(path), "myapp",
-                 STORAGE_APP_AREA_DATA, "config.json");
-
-// 先获取文件大小
-struct stat st;
-if (stat(path, &st) != 0) {
-    // 文件不存在，使用默认配置
-    return load_default_config();
-}
-
-// 分配缓冲区
-char *buffer = epd_app_alloc(st.st_size + 1, EPD_APP_PSRAM);
-if (!buffer) {
-    return -ENOMEM;
-}
-
-// 读取文件
-rt_err_t err = storage_file_read(path, buffer, st.st_size);
-if (err == RT_EOK) {
-    buffer[st.st_size] = '\0';
-    parse_config(buffer);
-}
-
-epd_app_free(buffer);
-return err;
-```
-
-### storage_file_write
-
-写入整个文件。
-
-```c
-rt_err_t storage_file_write(const char *path, const void *data, size_t size);
-```
-
-**参数**：
-- `path` - 文件路径
-- `data` - 要写入的数据
-- `size` - 数据大小
-
-**返回值**：
-- `RT_EOK` - 成功
-- `-RT_EFULL` - 空间不足
-- `-RT_ERROR` - 写入失败
-
-**示例**：
-```c
-const char *config = "{\"theme\":\"dark\",\"font_size\":16}";
-
-char path[256];
-storage_app_path(path, sizeof(path), "myapp",
-                 STORAGE_APP_AREA_DATA, "config.json");
-
-rt_err_t err = storage_file_write(path, config, strlen(config));
-if (err != RT_EOK) {
-    LOG_E("app", "Failed to save config: %d", err);
-    show_error("保存失败");
-}
-```
-
-### storage_file_commit
-
-原子替换文件（推荐）。
-
-```c
-rt_err_t storage_file_commit(const char *temp_path, const char *final_path);
-```
-
-**参数**：
-- `temp_path` - 临时文件路径
-- `final_path` - 最终文件路径
-
-**返回值**：
-- `RT_EOK` - 成功
-- `-RT_ERROR` - 失败
-
-**工作原理**：
-1. 写入临时文件
-2. 原子重命名到最终路径
-3. 即使断电也不会损坏数据
-
-**示例**：
-```c
-bool save_data_safe(const char *data, size_t size) {
-    char path[256], temp_path[256];
-    
-    // 获取路径
-    storage_app_path(path, sizeof(path), "myapp",
-                     STORAGE_APP_AREA_DATA, "data.bin");
-    snprintf(temp_path, sizeof(temp_path), "%s.tmp", path);
-    
-    // 写入临时文件
-    rt_err_t err = storage_file_write(temp_path, data, size);
-    if (err != RT_EOK) {
-        LOG_E("app", "Failed to write temp file");
-        return false;
-    }
-    
-    // 原子替换
-    err = storage_file_commit(temp_path, path);
-    if (err != RT_EOK) {
-        LOG_E("app", "Failed to commit file");
-        unlink(temp_path);  // 清理临时文件
-        return false;
-    }
-    
-    return true;
-}
-```
-
-::: tip 最佳实践
-重要数据必须使用 `storage_file_commit()`，可以防止断电时数据损坏。
-:::
-
-## 记录存储
-
-### storage_record_save
-
-保存带校验的记录。
-
-```c
-rt_err_t storage_record_save(const char *path,
-                              uint32_t magic,
-                              uint32_t version,
-                              const void *data,
-                              size_t size);
-```
-
-**参数**：
-- `path` - 文件路径
-- `magic` - 魔数（用于识别文件类型）
-- `version` - 数据版本
-- `data` - 数据内容
-- `size` - 数据大小
-
-**返回值**：
-- `RT_EOK` - 成功
-- 负数 - 失败
-
-**示例**：
-```c
-#define CONFIG_MAGIC 0x4D594150  // "MYAP"
-#define CONFIG_VERSION 1
-
-typedef struct {
-    int theme;
-    int font_size;
-    bool auto_save;
-} app_config_t;
-
-bool save_config(const app_config_t *config) {
-    char path[256];
-    storage_app_path(path, sizeof(path), "myapp",
-                     STORAGE_APP_AREA_DATA, "config.bin");
-    
-    rt_err_t err = storage_record_save(path, CONFIG_MAGIC, CONFIG_VERSION,
-                                       config, sizeof(app_config_t));
-    return err == RT_EOK;
-}
-```
-
-### storage_record_load
-
-加载带校验的记录。
-
-```c
-rt_err_t storage_record_load(const char *path,
-                              uint32_t magic,
-                              uint32_t version,
-                              void *data,
-                              size_t size);
-```
-
-**参数**：与 `storage_record_save` 相同
-
-**返回值**：
-- `RT_EOK` - 成功
-- `-RT_ENOENT` - 文件不存在
-- `-RT_ERROR` - 魔数或版本不匹配
-
-**示例**：
-```c
-bool load_config(app_config_t *config) {
-    char path[256];
-    storage_app_path(path, sizeof(path), "myapp",
-                     STORAGE_APP_AREA_DATA, "config.bin");
-    
-    rt_err_t err = storage_record_load(path, CONFIG_MAGIC, CONFIG_VERSION,
-                                       config, sizeof(app_config_t));
-    
-    if (err == RT_EOK) {
-        return true;
-    } else if (err == -RT_ENOENT) {
-        // 文件不存在，使用默认值
-        *config = (app_config_t){
-            .theme = 0,
-            .font_size = 16,
-            .auto_save = true
-        };
-        return true;
-    } else {
-        LOG_E("app", "Failed to load config: %d", err);
-        return false;
-    }
-}
-```
-
-::: tip 记录格式
-`storage_record_*` 自动添加魔数、版本和校验和，可以检测文件损坏和版本不匹配。
-:::
-
-## 存储锁
-
-长时间的文件操作需要使用存储锁。
-
-### storage_lock / storage_unlock
-
-```c
 void storage_lock(void);
+bool storage_try_lock(void);
 void storage_unlock(void);
 ```
 
-**使用场景**：
-- 批量文件操作
-- 耗时的读写
-- 需要原子性的操作序列
+| 函数 | 返回值与契约 |
+| --- | --- |
+| `storage_root(volume)` | 返回静态根目录字符串（`"/flash"` 或 `"/sdcard"`），不可释放。 |
+| `storage_path_root(path)` / `storage_relative_path(path)` | 解析路径所属根目录或相对路径（借用调用方 `path` 指针，不分配内存）。 |
+| `storage_info(volume, info)` | 返回 `bool`；将挂载状态、总字节数与已用字节数写入 `info`。 |
+| `storage_available(volume)` / `storage_path_available(path)` | 检查卷或路径当前是否可访问（USB 读卡器接管 TF 卡期间返回 `false`）。 |
+| `storage_card_io_available()` | 判断 TF 卡是否处于本地可安全发起新 I/O 的状态（无插拔或 USB 交接请求）。 |
+| `storage_card_session()` / `storage_session_valid(vol, session)` | 获取当前插卡会话号并校验是否失效；拔卡或 USB 交接会立即使旧会话失效。 |
+| `storage_lock()` / `storage_try_lock()` / `storage_unlock()` | 与存储交接串行化的全局锁；`storage_try_lock()` 返回 `bool`（`true` 表示加锁成功），须在**同一线程**配对 `storage_unlock()`。 |
 
-**示例**：
+## 应用路径与受管文件操作（`storage_file.h`）
+
 ```c
-bool batch_save_files(file_t *files, int count) {
-    storage_lock();
-    
-    bool success = true;
-    for (int i = 0; i < count; i++) {
-        if (!save_one_file(&files[i])) {
-            success = false;
-            break;
-        }
-    }
-    
-    storage_unlock();
-    return success;
-}
+bool storage_app_path(char *out, size_t size, const char *id,
+                      storage_app_area_t area, const char *relative);
+bool storage_app_available(const char *id);
+bool storage_mkdirs(const char *path);
+
+int  storage_file_owned_open(const char *path, int flags, bool temporary);
+bool storage_file_owned_close(int fd);
+
+uint32_t storage_crc32(const void *data, size_t size);
+bool storage_record_load(const char *path, uint32_t magic, uint32_t version,
+                         void *data, size_t size);
+bool storage_record_save(const char *path, uint32_t magic, uint32_t version,
+                         const void *data, size_t size);
+
+bool storage_file_recover(const char *path);
+bool storage_file_commit(const char *temporary, const char *path);
+bool storage_file_replace(const char *path, const void *data, size_t size);
+bool storage_file_replace_session(const char *path, const void *data, size_t size,
+                                  uint32_t session);
+bool storage_file_import(const char *source, const char *destination);
+bool storage_file_import_session(const char *source, const char *destination,
+                                 storage_volume_t volume, uint32_t expected_session);
 ```
 
-::: warning 注意
-- 持有锁期间其他存储操作会阻塞
-- 不要长时间持有（建议 < 1秒）
-- 纯内存操作不需要锁
-:::
+### 关键行为约束
 
-## 完整示例
+1. **`storage_app_path()` 不自动创建目录且 `relative` 不可为 `NULL`**：它仅按应用实际安装卷拼接路径（Flash 为 `/flash/{apps,data,cache}/<id>/...`，TF 卡为 `/sdcard/.epd/{apps,data,cache}/<id>/...`）。获取区域根目录必须传入空串 `""`（传 `NULL` 会直接返回 `false`）；写入前须自行调用 `storage_mkdirs()` 确保父目录存在。
+2. **所有文件提交、替换、导入与记录函数均返回 `bool`**（`true` 成功，`false` 失败），**切勿**与 `RT_EOK`（`0`）做相等判断。
+3. **原子替换与中断恢复**：
+   - 写入结构化固定大小配置时，优先使用 `storage_record_save()` / `storage_record_load()`（内置 magic、version、长度与 CRC32 校验及临时文件原子提交）。注意：`storage_record_load()` 先将载荷读入目标缓冲再校验 CRC32，若文件损坏可能覆盖目标缓冲，建议先读入局部临时结构体，确认返回 `true` 后再覆盖调用方默认值。
+   - 写入整块字节流时，优先使用 `storage_file_replace()`（后台任务涉及 TF 卡时使用 `storage_file_replace_session()`，每次持锁至多写 4 KiB 并持续校验卡会话）。
+   - 自行使用 POSIX `open`/`read`/`write`/`close` 或已导出的 `fopen`/`fgets`/`fwrite`/`fclose`（注意 `fread` 未导出）读写目标文件前，先调用 `storage_file_recover(path)` 恢复上次掉电可能中断的 FAT 备份重命名；写完临时文件后用 `storage_file_commit(tmp, path)` 原子发布。
+4. **平台托管句柄（`storage_file_owned_open` / `close`）**：打开前预留句柄所有权，防止拔卡时遗留孤儿 fd；全局槽位上限为 **8**（`STORAGE_CLOSE_SLOTS = 8`，满返回 `-ENOMEM`），同一已持有路径禁止重复并发打开（返回 `-EBUSY`）。`storage_file_owned_close(fd)` 即使返回 `false` 也已接管并消费 `fd`（FatFS 关闭失败会退避重试，LittleFS 失败则隔离不重试），调用方不得再次关闭同一 `fd`。
 
-### 应用配置管理
+## 变更令牌与内容签名
 
 ```c
-#include "services/storage.h"
+uint32_t storage_path_revision(const char *path);
+uint32_t storage_directory_revision(const char *path);
+uint32_t storage_volume_revision(storage_volume_t volume);
+uint32_t storage_file_writers(const char *path);
+bool     storage_path_pin(const char *path);
+void     storage_path_unpin(const char *path);
 
-#define CONFIG_MAGIC 0x4D594150
-#define CONFIG_VERSION 2
+bool storage_file_signature(const char *path, uint32_t *signature);
+typedef bool (*storage_signature_update_t)(void *user, const void *data,
+                                           size_t size, uint32_t *hash);
+bool storage_file_signature_with(const char *path, uint32_t *signature,
+                                 storage_signature_update_t update, void *user);
+```
+
+- LittleFS 在当前 SDK 中不提供 `mtime`，需要判断文件是否被修改时应使用 `storage_file_signature()`（FNV-1a 内容摘要；内部使用 4 KiB PSRAM 读缓冲与 64 项常驻缓存，且校验 `!storage_file_writers(path)`，若文件正被写入会返回 `false`）或结合 `storage_card_session()` 与 `storage_path_revision()`。
+- `storage_path_pin()` 与 `storage_path_unpin()` 须严格配对，用于在跨 fd 生命周期保留内存变更令牌。
+
+## 合规示例：读取并原子保存应用配置
+
+```c
+#define LOG_TAG "cfg"
+#include <rtdbg.h>
+#include <string.h>
+#include "services/storage_file.h"
+
+#define MY_CFG_MAGIC   0x4D594346u
+#define MY_CFG_VERSION 1u
 
 typedef struct {
-    int theme;
-    int font_size;
-    bool notifications;
-    char username[32];
-} config_t;
+    uint32_t counter;
+    uint8_t  mode;
+    uint8_t  reserved[3];
+} my_cfg_t;
 
-// 保存配置
-bool save_app_config(const config_t *config) {
-    char path[256];
-    if (!storage_app_path(path, sizeof(path), "myapp",
-                         STORAGE_APP_AREA_DATA, "config.bin")) {
+bool save_my_config(const my_cfg_t *cfg)
+{
+    char dir[STORAGE_PATH_MAX];
+    char path[STORAGE_PATH_MAX];
+
+    if (!storage_app_available("myapp")) {
+        LOG_W("app volume unavailable");
         return false;
     }
-    
-    return storage_record_save(path, CONFIG_MAGIC, CONFIG_VERSION,
-                              config, sizeof(config_t)) == RT_EOK;
-}
-
-// 加载配置
-bool load_app_config(config_t *config) {
-    char path[256];
-    if (!storage_app_path(path, sizeof(path), "myapp",
-                         STORAGE_APP_AREA_DATA, "config.bin")) {
+    if (!storage_app_path(dir, sizeof(dir), "myapp", STORAGE_APP_DATA, "") ||
+        !storage_mkdirs(dir)) {
+        LOG_E("failed to prepare data dir");
         return false;
     }
-    
-    rt_err_t err = storage_record_load(path, CONFIG_MAGIC, CONFIG_VERSION,
-                                       config, sizeof(config_t));
-    
-    if (err == RT_EOK) {
-        return true;
+    if (!storage_app_path(path, sizeof(path), "myapp", STORAGE_APP_DATA, "config.bin")) {
+        return false;
     }
-    
-    // 使用默认配置
-    *config = (config_t){
-        .theme = 0,
-        .font_size = 16,
-        .notifications = true,
-        .username = ""
-    };
+    if (!storage_record_save(path, MY_CFG_MAGIC, MY_CFG_VERSION, cfg, sizeof(*cfg))) {
+        LOG_E("storage_record_save failed");
+        return false;
+    }
     return true;
 }
-```
 
-### 缓存管理
-
-```c
-// 保存缓存
-bool save_cache(const char *name, const void *data, size_t size) {
-    char path[256];
-    if (!storage_app_path(path, sizeof(path), "myapp",
-                         STORAGE_APP_AREA_CACHE, name)) {
+bool load_my_config(my_cfg_t *cfg)
+{
+    char path[STORAGE_PATH_MAX];
+    my_cfg_t loaded;
+    memset(cfg, 0, sizeof(*cfg));
+    if (!storage_app_path(path, sizeof(path), "myapp", STORAGE_APP_DATA, "config.bin") ||
+        !storage_record_load(path, MY_CFG_MAGIC, MY_CFG_VERSION, &loaded, sizeof(loaded))) {
         return false;
     }
-    
-    return storage_file_write(path, data, size) == RT_EOK;
-}
-
-// 加载缓存
-void* load_cache(const char *name, size_t *out_size) {
-    char path[256];
-    if (!storage_app_path(path, sizeof(path), "myapp",
-                         STORAGE_APP_AREA_CACHE, name)) {
-        return NULL;
-    }
-    
-    struct stat st;
-    if (stat(path, &st) != 0) {
-        return NULL;
-    }
-    
-    void *buffer = epd_app_alloc(st.st_size, EPD_APP_PSRAM);
-    if (!buffer) {
-        return NULL;
-    }
-    
-    if (storage_file_read(path, buffer, st.st_size) != RT_EOK) {
-        epd_app_free(buffer);
-        return NULL;
-    }
-    
-    *out_size = st.st_size;
-    return buffer;
-}
-
-// 清理缓存
-void clear_app_cache(void) {
-    char cache_dir[256];
-    if (!storage_app_path(cache_dir, sizeof(cache_dir), "myapp",
-                         STORAGE_APP_AREA_CACHE, "")) {
-        return;
-    }
-    
-    // 递归删除缓存目录内容
-    // 实现略
+    *cfg = loaded;
+    return true;
 }
 ```
 
 ## 相关文档
 
-- **应用存储指南**：[应用存储](../development/application-storage.md)
-- **文件处理**：[文件内容交接](../development/content-handlers.md)
-- **最佳实践**：[开发最佳实践](../development/best-practices.md#存储操作最佳实践)
+- [应用存储与持久化](../development/application-storage.md)
+- [内存治理与存储体系](../architecture/memory-storage.md)
+- [平台接口总览与导出规则](api-reference.md)

@@ -1,69 +1,64 @@
 ---
-title: "恢复模式"
+title: "应用恢复模式与故障隔离"
+description: "在故障动态应用阻碍正常进入桌面时，通过控制台恢复开关或 APP_RECOVERY=1 恢复固件跳过动态加载并安全卸载异常包。"
 ---
 
-# 恢复模式
+# 应用恢复模式与故障隔离
 
-恢复模式用于停止动态应用装载，让用户继续进入固件内置的设置页安装、更新或卸载应用。恢复模式同时拦截 catalog 的后台启动和手动打开入口，拦截发生在 `app_module_open()` 之前，因此这些入口不会执行 ELF 模块的 `module_init`、应用入口或后台服务。
+应用恢复模式用于在某个动态应用（尤其是开机自启的后台应用）导致系统反复异常时，临时禁止全部动态应用装载，让用户直接进入固件内置的“设置 → 应用与存储 → 应用卸载”（子页标题“应用管理”）卸载问题应用，同时完整保留用户数据与系统配置。
 
-## 普通固件的持久化开关
+::: note 区分“应用恢复模式”与“固件更新（DFU）”
+- **应用恢复模式（本页）**：阻止 `.sap` 动态应用加载，不刷写分区，用于卸载故障动态应用。
+- **固件更新（TF 卡 DFU）**：通过“设置 → 固件更新”刷写新的平台固件包，见 [固件与应用构建指南](../build/building.md#四打包-tf-卡-dfu-更新包)。
+:::
 
-finsh/MSH 提供以下命令，需要启用 `RT_USING_FINSH` 及 MSH 命令表：
+恢复模式在 `app_module_open()` 之前拦截全部动态入口与后台扫描，因此不会执行问题模块的 `module_init`、`app_main` 或 `epd_app_background`。
+
+## 方式一：通过调试控制台切换恢复开关（需 `DEBUG_CONSOLE=1` / `TEST_DEBUG=1`）
+
+::: warning 构建变体前提
+`recovery` MSH 命令受 `#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)` 门控。**默认 `release` 与 `RELEASE_SLIM=1` 固件不包含该命令**；若设备运行的是发布版固件，请直接使用下文的“方式二：`APP_RECOVERY=1` 恢复固件”。
+:::
+
+在搭载 `TEST_DEBUG=1` 或 `DEBUG_CONSOLE=1` 固件的设备串口（`1000000 8N1`）执行：
 
 ```text
-recovery status
-recovery on
-recovery off
+recovery status   # 查看本次与下次启动模式
+recovery on       # 设置下次启动进入应用恢复模式
+recovery off      # 恢复下次启动正常加载动态应用
 ```
 
-`recovery on` 保存下次启动进入恢复模式的选择。保存成功后手动重启，再从“设置 → 应用管理 → 应用卸载”移除有问题的应用。`recovery off` 保存下次启动恢复正常运行的选择，同样需要手动重启。`recovery` 不带参数等同于 `recovery status`。
+操作步骤：
+1. 执行 `recovery on` 并确认保存成功，然后手动重启设备。
+2. 设备启动后自动进入内置设置页，前往 **“设置 → 应用与存储 → 应用卸载”**（子页标题“应用管理”）移除问题应用。
+3. 在串口执行 `recovery off` 并再次重启，恢复正常桌面与动态应用加载。
 
-本次启动模式在初始化时确定，运行期间保持不变。正常启动后执行 `on` 不会停止已有页面和服务；恢复启动后执行 `off` 不会立即加载应用。重复调用初始化也不会改变本次模式。
+### 持久化开关与状态字段说明
 
-状态输出中的 `current` 表示本次启动模式；`next` 表示持久化选择在普通固件下的下次启动模式；`forced=1` 表示当前固件强制恢复；`load_result` 表示本次初始化读取开关的结果。读取失败时 `next=unknown`，明确保存成功后才更新 `next`。`load_result` 保留本次初始化结果。
+- 开关记录保存在 `/flash/system/recovery.bin`（带 CRC32 校验，采用原子替换保存），独立于应用数据。
+- `recovery status` 字段含义：`current`（本次启动模式）、`next`（持久化下次启动模式）、`forced=1`（当前为强制恢复固件）、`load_result`（开机读取结果）。
+- 模式仅在开机初始化时生效，运行期间执行 `on`/`off` 不会强行中止已运行的页面或服务。若 `/flash/system/recovery.bin` 损坏或无法读取，固件将安全降级为保持恢复模式。
 
-恢复开关保存在内部存储的 `/flash/system/recovery.bin`，独立于显示设置和应用数据。记录采用 `storage_record_save/load`，包含标识 `0x45505231`、版本 `1`、长度、CRC32 校验和一个值为 `0` 或 `1` 的字节。保存沿用存储层的临时文件写入、同步、关闭和替换流程。
+## 方式二：刷入 `APP_RECOVERY=1` 恢复固件（适用所有变体及开机秒崩场景）
 
-普通固件在记录不存在时正常启动，不创建记录，也不增加等待时间。记录损坏、取值非法或内部存储无法读取时，本次启动保持恢复模式并返回读取错误。
+如果问题后台应用在启动瞬间崩溃来不及输入串口命令，或者设备运行的是无 `recovery` 命令的 `release` / `RELEASE_SLIM=1` 固件，可编译并刷入强制恢复固件：
 
-## 启动时立即崩溃的应用
-
-后台模块如果在启动时立即崩溃，用户可能无法及时执行 finsh 命令。这种情况使用编译时定义 `APP_RECOVERY=1` 的恢复固件。该固件无论持久化选择为何值，都禁止 catalog 装载动态应用；初始化不会为此改写恢复记录。
-
-在 `SiFli-EPD-Platform` 平台源码根目录，加载 SDK 环境后执行：
+1. 在平台源码根目录激活 SDK 后编译恢复固件（不带 `STORAGE_IMAGE=1`）：
 
 ```powershell
 scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=../boards APP_RECOVERY=1 -j8
 ```
 
-恢复后编译普通固件时去掉 `APP_RECOVERY=1`。
+2. 烧录恢复固件（**仅更新固件分区，绝不烧录 `fs_root.bin`**，以完整保留内部文件系统、配置与数据）。
+3. 设备启动进入内置设置页后，卸载故障动态应用。
+4. 去掉 `APP_RECOVERY=1` 重新编译（或刷回原正式发布固件的保数据配置 `sftool_param_preserve_data.json`），重启即可恢复正常使用。
 
-恢复时仅更新固件及配套启动镜像，保留内部文件系统，不烧录 `fs_root`。进入内置设置卸载故障应用后，再刷回普通固件。普通固件仍按保存的开关启动；如果曾执行 `recovery on`，需要成功执行 `recovery off` 才能重新启用动态应用。恢复固件内执行 `recovery off` 只更新保存的选择，不能解除当前固件的强制恢复。
+::: tip 注意持久化开关状态
+`APP_RECOVERY=1` 不会改写 `/flash/system/recovery.bin`。如果你此前通过调试控制台执行过 `recovery on`，刷回普通固件前或刷回后记得执行 `recovery off` 以解除持久开关。
+:::
 
-`APP_RECOVERY` 未定义或定义为 `0` 时均使用普通固件策略。编译开关不增加启动延迟，不触发自动重启。
+## 相关文档
 
-## 初始化与执行入口
-
-`app_recovery_init()` 在 `storage_init()` 完成后、首次执行动态应用之前调用。`app_catalog_init()` 先初始化恢复策略，再注册动态装载回调。
-
-其他启动流程可以在 `board_start_filesystem()` 返回后提前调用 `app_recovery_init()`。读取失败时仍应继续初始化内置 UI，利用 `app_recovery_active()` 决定是否进入内置设置页面。
-
-在 `ui_app_init()` 成功后，当前启动流程使用以下调用请求进入内置设置，实际页面切换由既有 UI 循环处理：
-
-```c
-if (app_recovery_active()) launcher_open(UI_PAGE_SETTINGS);
-```
-
-`app_recovery_check_dynamic()` 提供可复用的执行检查。catalog 在手动装载回调和后台扫描入口调用检查；应用设置页在创建动态应用 intent 前也调用检查。初始化之前不允许动态装载。内置页面通过固件注册表解析，不受动态装载检查影响。catalog 元数据刷新、包读取和安装卸载请求继续工作。
-
-| 接口或操作 | 结果 |
-| --- | --- |
-| 检查允许执行、初始化或保存成功 | `RT_EOK` |
-| 恢复模式拒绝执行 | `APP_RECOVERY_BLOCKED`，即 `-EACCES` |
-| 初始化前检查或保存 | `-RT_EBUSY` |
-| 开关读取或保存失败 | `-RT_EIO` |
-| finsh 命令参数错误 | `-RT_EINVAL` |
-
-catalog 的 SDK 回调类型为 `bool`，拒绝时返回 `false`，清空入口与模块句柄，并将上述检查错误写入线程 errno；调用方也可直接调用 `app_recovery_check_dynamic()` 获取原因。保存失败时不会更新本次模式或内存中的下次启动选择，finsh 输出 `save failed` 并返回错误。
-
-执行保护的边界是平台应用入口。SDK 自带的 `msh_exec_module()` 可以直接调用 `dlmodule_exec()`，原始 `dlopen()` 和 `dlmodule_load()` 也不经过 catalog。需要覆盖这些底层执行入口的固件，须在项目侧为入口接入同一检查；仅定义 `APP_RECOVERY=1` 不会修改 SDK 装载器。动态模块仍与固件共享地址空间。
+- [崩溃取证与符号还原](dynamic-app-debugging.md)
+- [日常调试与构建变体](development-debugging.md)
+- [应用运行时与安装事务](../architecture/application-runtime.md)

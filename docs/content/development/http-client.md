@@ -1,59 +1,89 @@
 ---
-title: "HTTPS 请求"
+title: "HTTPS 网络请求"
+description: "在动态应用受管后台线程中集成 modules/common/http 同步及流式 HTTPS 客户端组件，规范处理超时、取消、TLS 校验与响应释放。"
 ---
 
-# HTTPS 请求
+# HTTPS 网络请求
 
-`modules/common/http` 提供同步 HTTPS 客户端。应用将该源码组件编入自身模块，在受管 worker 内发起请求，再把结果副本交给 UI。它使用平台当前上行网络，处理 TLS 校验、传输分帧、gzip 和取消。
+`modules/common/http` 提供面向动态应用的同步整包 HTTPS（`epd_http.h`）与流式分块 HTTPS（`epd_http_stream.h`）源码组件，复用平台默认上行网络与 mbedTLS 证书验证。完整结构体与字段定义见 [HTTPS 客户端 API](../reference/api-http.md)。
 
-## 加入构建
+::: tip 优先判断需求类型
+- 若需接入大模型文本对话/工具调用或语音识别/合成，**无需手写 HTTPS 请求**，请直接使用平台零密钥托管接口 [AI 服务](../services/ai-services.md) 与 [语音服务](../services/speech-services.md)。
+- 仅在调用自定义第三方 HTTPS API（如天气服务、同步后端）时集成 `modules/common/http`。
+:::
 
-在应用 `SConscript` 中、`Return('objects')` 之前加入：
+## 一、加入应用构建
 
-```python
-objects += SConscript('../common/http/SConscript')
-```
+- **仓内应用（`modules/<id>/`）**：在应用 `SConscript` 的 `Return('objects')` 之前加入（通过 `variant_dir` 与 `duplicate=0` 隔离目标文件，并将 `../common/http` 加入 `CPPPATH`）：
+  ```python
+  objects += SConscript(os.path.join(cwd, '..', 'common', 'http', 'SConscript'),
+                        variant_dir=os.path.join(cwd, 'output', 'http'),
+                        duplicate=0)
+  ```
+- **独立 `epd-app-sdk` 工程**：当前便携 SDK 未内含 `modules/common/http` 源码，请将仓库中的 `modules/common/http/` 复制到应用工程子目录并在 `SConscript` 引入。
 
-参考 HTTP 组件构建脚本（源码：`modules/common/http/SConscript`）与天气应用（源码：`modules/weather/SConscript`）。包含头文件 `epd_http.h`。固件需具备网络和 mbedTLS 支持，应用导入检查会验证目标固件提供的符号。
+目标固件须启用网络与 mbedTLS 支持，符号完整性会在 `epd_dev.py build` 导入校验阶段自动核对。
 
-## 请求与结果
+## 二、在受管工作线程中发起请求
 
-下面的函数在工作线程中读取一个 HTTPS 文本资源。`host` 使用域名或 IPv4 地址，`path` 以 `/` 开头；调用者根据业务选择地址，并在返回前保持所有参数有效。
+严禁在 UI 线程调用 `epd_http_perform()`。请在受管后台服务的 `run` 线程中先持有休眠锁，再发起请求并把需要展示的字段复制到加锁业务状态后唤醒 UI：
 
 ```c
+#define LOG_TAG "myhttp"
+#include <rtdbg.h>
 #include "epd_http.h"
+#include "services/app_service.h"
+#include "services/net/network.h"
 
-static bool fetch_text(const char *host, const char *path,
-                       epd_http_cancelled_fn cancelled, void *context)
+static bool cancelled_cb(void *user)
 {
-    epd_http_request_t request = {
-        .host = host,
-        .path = path,
-        .method = "GET",
-        .timeout_ms = 30000,
-        .body_limit = 64 * 1024,
-        .cancelled = cancelled,
-        .user = context
-    };
-    epd_http_response_t response = {0};
-    bool transported = epd_http_perform(&request, &response);
-    bool ok = transported && response.status >= 200 && response.status < 300;
-    if (ok) {
-        /* 在释放前解析 response.body，或把需要的字段复制到业务状态。 */
+    return epd_service_cancelled((epd_service_t *)user);
+}
+
+static bool fetch_endpoint(epd_service_t *service, const char *host, const char *path)
+{
+    if (!network_ready() || !epd_service_sleep_acquire(service)) {
+        return false;
     }
-    epd_http_response_clear(&response);
+
+    epd_http_request_t req = {
+        .host = host,           /* 裸域名或 IPv4，不含 https:// 与端口 */
+        .path = path,           /* 必须以 '/' 开头 */
+        .method = "GET",
+        .timeout_ms = 20000u,
+        .body_limit = 65536u,   /* 强烈建议始终设置响应上限保护 PSRAM */
+        .cancelled = cancelled_cb,
+        .user = service,
+    };
+    epd_http_response_t resp = {0};
+
+    bool transported = epd_http_perform(&req, &resp);
+    bool ok = transported && resp.status >= 200 && resp.status < 300 && resp.body != NULL;
+    if (ok) {
+        /* 在释放前解析 resp.body（长度为 resp.size，末尾保证含 '\0'） */
+    } else {
+        LOG_W("HTTPS error status=%d stage=%s detail=%d verify=0x%lx",
+              resp.status, resp.stage ? resp.stage : "none",
+              resp.detail, (unsigned long)resp.verify_flags);
+    }
+
+    epd_http_response_clear(&resp);
+    epd_service_sleep_release(service);
     return ok;
 }
 ```
 
-`epd_http_perform()` 返回 `true` 表示收到完整响应。404、500 等 HTTP 状态也可能对应成功传输，因此业务还要检查 `response.status`。响应正文在 PSRAM 中分配，末尾附加零字节，`size` 不含结尾零；二进制数据使用长度读取。
+## 三、POST、取消、错误排查与流式模式
 
-使用 POST 时设置 `method`、`body`、`body_size` 和所需的 `Content-Type`。请求数据由调用者持有。客户端生成 Host、Connection、Content-Length 和 Transfer-Encoding，调用者不能重复设置这些头。接口和完整字段契约见 源码：`modules/common/http/epd_http.h`。
+- **POST 与自定义请求头**：填充 `method = "POST"`、`body`、`body_size` 与 `headers` / `header_count`（如 `Content-Type`、`Authorization`）；切勿手动传入由传输层托管的 `Host`、`Connection`、`Content-Length`、`Transfer-Encoding` 或不支持的 `Expect`（流式模式下另拒绝非 `identity` 的 `Accept-Encoding`）。
+- **取消与路由变化**：`cancelled` 在调用线程中高频回调，应快速读取取消标志返回；默认路由请求在网络切换导致 `generation` 变化时会自动中止在途连接（局域网直连则监控接口地址/链路变化）。注意底层 DNS 解析是同步阻塞的，取消会在 DNS 前后立刻生效但不能中断解析过程。
+- **常见失败排查**：
+  - `verify_flags != 0`：先核对设备系统日期时间是否准确（时间偏差会导致证书过期校验失败），再核对服务器证书链与主机名。
+  - `transported == true` 但 `status == 301/302`：组件不自动跟随重定向，应用须按需读取 `Location` 头并决定是否重发。
+- **流式分块消费**：大响应体或 SSE 事件流请使用 `epd_http_stream.h` 的 `epd_http_stream_perform()`，详见 [HTTPS 客户端 API](../reference/api-http.md#二流式接口epd_http_streamh)。
 
-## 取消与错误
+## 相关文档
 
-`cancelled` 在发起请求的线程中执行，应读取受同步保护的取消状态并迅速返回。服务停止、页面业务取消或存储会话失效时请求取消，等待函数返回后再释放上下文。网络 generation 改变会结束在途请求。SDK DNS 查询是同步的，取消和超时在查询前后检查，无法中途打断解析器。
-
-失败时 `stage`、`detail` 和 `verify_flags` 分别提供发生阶段、底层错误和证书校验信息；正文已清理。记录诊断信息后仍调用 `epd_http_response_clear()`。平台验证证书和主机名，设备日期时间也应正确。
-
-客户端当前使用 HTTPS 443，支持 GET 和 POST，不自动跟随重定向或重试。需要分块消费响应的应用可使用 源码：`modules/common/http/epd_http_stream.h`。网络连接与服务状态见[网络服务](../services/wifi.md)，worker 的停止及 UI 交接见[应用生命周期](application-lifecycle.md)。
+- [HTTPS 客户端 API](../reference/api-http.md)
+- [网络服务与状态订阅](../services/wifi.md)
+- [公共源码组件](common-components.md)

@@ -1,18 +1,21 @@
 ---
-title: "应用清单"
+title: "应用清单（app.json）"
+description: "动态应用 app.json 的源码声明字段、自动生成字段（含 target 与 build_id）、JSON Schema 约束与安装校验规则。"
 ---
 
-# 应用清单
+# 应用清单（app.json）
 
-每个应用的 `app.json` 文件声明应用的身份、版本和功能。
+每个动态应用工程根目录的 `app.json` 声明应用的身份、版本、多语言名称与系统能力。打包为 `.sap` 时，构建工具会校验全部源码字段并补充完整性与目标板元数据。
 
-## 完整示例
+本规范源码字段同步发布为机器可读的 JSON Schema：`/schema/app.schema.json`（与便携式 `epd-app-sdk/docs/app.schema.json` 及仓库 `tools/app.schema.json` 一致；打包器自动注入字段见下方“打包自动生成字段”）。
+
+## 完整源码示例
 
 ```json
 {
   "abi": 2,
   "id": "myapp",
-  "version": 3,
+  "version": 1,
   "data_version": 1,
   "name": "我的应用",
   "default_locale": "zh_cn",
@@ -23,241 +26,101 @@ title: "应用清单"
   "background": false,
   "settings": false,
   "lockscreen": false,
-  "file_extensions": ["txt", "md"]
+  "sleep_cover": false,
+  "widgets": [
+    {
+      "id": "summary",
+      "title": "概览",
+      "template": "metric",
+      "sizes": ["2x1", "4x1"]
+    }
+  ],
+  "file_extensions": ["txt", "md"],
+  "file_volume": "sdcard"
 }
 ```
 
-## 核心字段
+## 源码声明字段
 
-### abi（必需）
+### 必需字段
 
-**类型**：整数  
-**当前值**：`2`
+| 字段 | 类型 | 约束与说明 |
+| --- | --- | --- |
+| `abi` | 整数 | **固定为 `2`**（对应 `EPD_APP_ABI`）。填写其他值在构建期与设备安装期均会被拒绝（`incompatible_abi`）。 |
+| `id` | 字符串 | 匹配 `^[a-z0-9_]{1,7}$`（1～7 位小写字母、数字或下划线）。须与 `EPD_APP_DEFINE("<id>")`、主模块 `<id>.so` 保持一致；独立 `epd-app-sdk` 工程目录名无需与 `id` 一致，仓内 `modules/<id>/` 须与目录名一致。 |
+| `version` | 整数 | 正整数 `1`～`4294967295`。原地更新时新包 `version` **必须严格大于**已安装版本，否则拒绝（`already_installed`）。 |
+| `data_version` | 整数 | 正整数 `1`～`4294967295`，标识持久化数据格式版本。详见下方更新规则。 |
+| `name` | 字符串 | 默认显示名称，底层校验按 UTF-8 编码 1～47 字节计数（JSON Schema `maxLength: 47` 按 Unicode 码点校验，中文多字节名称须相应控制在 47 字节内）。 |
 
-ABI（应用程序二进制接口）版本。
-
-::: danger 重要
-当前平台 ABI 版本是 **2**（不是 1）。使用错误的值会导致安装失败。
+::: danger 保留应用 ID
+以下 ID 及固件内置页面 ID 禁止动态应用使用：`all`、`none`、`Main`、`settings`、`files`、`portal`。具体拦截层级：`tools/check_community_sap.py` 离线校验拒绝全部 6 个保留 ID；`tools/epd_dev.py init` 拒绝 `all`/`none` 及大写字符；设备端 `app_sap.c` 拒绝含大写字母的 `Main`，而 `app_catalog.c` 拒绝与系统内置页冲突的 `Main`/`settings`/`files`/`portal`（`all`/`none` 仅由主机工具拦截）。
 :::
 
-### id（必需）
+### 可选能力字段
 
-**类型**：字符串  
-**格式**：1-7 个字符，只能用小写字母、数字、下划线
+| 字段 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `default_locale` | 字符串 | — | 匹配 `^[a-z]{2,3}_[a-z]{2}$`（如 `"zh_cn"`、`"en_us"`）。存在 `i18n/*.json` 时必填，且必须与 `localized_names` 成对出现并覆盖翻译文件完整语言集合。 |
+| `localized_names` | 对象 | — | 各语言显示名称映射，每项须为 1～47 字节 UTF-8 字符串，且键集合必须与 `i18n/*.json` 语言列表完全一致并包含 `default_locale`。 |
+| `kind` | 字符串 | `"module"` | 规范预留 `"module"`（标准动态模块）与 `"resources"`（纯资源包，须带图标且应省略 `settings`/`background`/`lockscreen`/`sleep_cover`/`widgets`/`file_extensions`/`file_volume`/`libraries`）。当前 `tools/package_app.py` 强制要求 `--module`，尚未开放 `"resources"` 打包。 |
+| `background` | 布尔 | `false` | 设为 `true` 时模块必须导出 `epd_app_background`（`exports.map` 与 ELF `SHT_DYNSYM` 均须可见），否则 Stage B 预检报 `missing_import`。 |
+| `settings` | 布尔 | `false` | 设为 `true` 时在“设置 → 应用与存储 → 应用设置”及桌面长按菜单注册设置入口，点击后以 `page=settings` 唤醒 `app_main()`。 |
+| `lockscreen` | 布尔 | `false` | 设为 `true` 时用户可在“设置 → 桌面与锁屏 → 锁屏样式”中选择该交互式锁屏应用；锁屏启动时传入 `lockscreen=1`。 |
+| `sleep_cover` | 布尔 | `false` | 设为 `true` 时应用出现在“设置 → 桌面与锁屏 → 墙纸 → 休眠封面来源”中，可通过 `epd_app_publish_cover_file()` / `epd_app_publish_cover_l8()` / `epd_app_publish_cover_poster()` 预发布休眠封面（休眠展示时无需加载 `.so`）。 |
+| `widgets` | 对象数组 | `[]` | 声明应用提供的桌面小工具（每个应用最多生效 **2 个**，`EPD_APP_MAX_WIDGETS = 2`，超出部分会被设备截断；数组内每项都会接受结构校验）。每项支持 `id`（必填，1～23 字节，`[A-Za-z0-9_-]`）、`title`（可选，最长 31 字节，省略时回退至应用显示名）、`template`（可选，`"metric"` 默认 / `"progress"` / `"list"` / `"media"` / `"actions"` / `"canvas"`）与 `sizes`（可选字符串数组，取自 `"2x1"` / `"2x2"` / `"4x1"` / `"4x2"`，省略或无有效项时默认 `["2x1"]`）。运行时通过 `platform/epd_widget.h` 发布快照或 L8 画布，桌面渲染无需加载 `.so`。 |
+| `file_extensions` | 字符串数组 | `[]` | 声明可打开的扩展名（纯小写字母或数字，不带前导点，不可重复），如 `["png", "jpg", "jpeg"]`。 |
+| `file_volume` | 字符串 | 不限卷 | 可选 `"flash"` 或 `"sdcard"`，将文件关联严格限定在指定存储卷；不限卷时请**省略**此字段（不要填 `"any"`）。 |
 
-应用唯一标识。
+### `data_version` 更新规则
 
-✅ **有效示例**：`myapp`、`weather`、`ai_demo`  
-❌ **无效示例**：`MyApp`（大写）、`my-app`（连字符）、`verylongid`（超长）
+- **数据结构兼容**：仅修复缺陷或新增兼容字段时，递增 `version` 并**保持 `data_version` 不变**，支持无缝原地更新。
+- **数据结构破坏性变更**：已安装应用的 `data_version` 非零时，设备安装器**拒绝 `data_version` 不同的原地更新**（返回 `data_incompatible`），不会猜测迁移格式。如果确实需要更改 `data_version`，用户须先卸载再重装，或由应用在保持 `data_version` 不变的前提下通过记录内部版本号自行迁移。
 
-**保留名称**：`all`、`none`
+### `background: true` 最小合法示例
 
-**重要规则**：
-- 目录名必须匹配：`modules/<id>/`
-- 模块文件必须匹配：`<id>.so`
-- 不能与内置应用冲突
-
-### version（必需）
-
-**类型**：正整数（1 - 4294967295）
-
-应用版本号。更新时必须大于已安装版本。
-
-**示例**：
-```json
-// 首次发布
-{"version": 1}
-
-// 第一次更新（必须 > 1）
-{"version": 2}
-
-// 第二次更新（必须 > 2）
-{"version": 3}
-```
-
-### data_version（必需）
-
-**类型**：正整数（1 - 4294967295）
-
-数据格式版本。用于标识应用保存数据的格式。
-
-**更新规则**：
-- 数据格式不变：保持相同的 `data_version`
-- 数据格式改变：增加 `data_version`
-- 已安装应用的 `data_version` 非零时，更新包的 `data_version` 必须匹配
-
-**示例场景**：
-```json
-// v1.0 - 配置格式：JSON
-{"version": 1, "data_version": 1}
-
-// v2.0 - 配置格式不变，只修 bug
-{"version": 2, "data_version": 1}
-
-// v3.0 - 配置格式改为 binary
-{"version": 3, "data_version": 2}
-```
-
-### name（必需）
-
-**类型**：字符串（1-47 字节 UTF-8）
-
-默认显示名称。
-
-**示例**：
-```json
-{"name": "我的应用"}      // 12 字节
-{"name": "My Application"} // 14 字节
-```
-
-### localized_names（可选但推荐）
-
-**类型**：对象
-
-各语言的显示名称。
-
-**示例**：
-```json
-{
-  "default_locale": "zh_cn",
-  "localized_names": {
-    "zh_cn": "我的应用",
-    "en_us": "My App"
-  }
-}
-```
-
-::: tip 多语言支持
-详见[多语言开发](../development/multilingual.md)。
-:::
-
-## 功能字段
-
-### background
-
-**类型**：布尔值  
-**默认**：`false`
-
-是否提供后台服务。
-
-设为 `true` 时，应用必须导出 `epd_app_background`。
-
-**示例**：
 ```c
-// 在应用代码中导出
 const epd_background_t epd_app_background = {
     .run = my_service_run,
-    .stack_size = 8192,
-    .priority = 10,
+    .stack_size = 8192u,   /* 允许范围：2048 ~ 32768 字节 */
+    .priority = 24u,       /* 允许范围：20 ~ RT_THREAD_PRIORITY_MAX - 1 */
+    .network = true,
 };
 ```
 
-详见[应用生命周期](../development/application-lifecycle.md)。
+## 打包自动生成字段
 
-### settings
+以下字段由 `tools/package_app.py` 打包写入最终 `.sap` 内的 `app.json`，请勿在源码 `app.json` 中手工维护：
 
-**类型**：布尔值  
-**默认**：`false`
+| 字段 | 生成内容与校验行为 |
+| --- | --- |
+| `package_format` | 安装包格式版本，当前固定为 `1`。 |
+| `target` | 目标板级标识（来自 `app-profile.json` 的 `board`，如 `"sf32lb57-epd-gyd7n6_hcpu"`，最长 47 字节）。设备安装时与固件 `EPD_APP_TARGET` 严格比对，不匹配返回 `wrong_target`。 |
+| `build_id` | 64 位小写十六进制构建标识（由 `tools/app_profile.py` 对包含 `platform_commit`、`sdk_commit`、编译器、编译/链接参数、`rtconfig.h`/`cconfig.h`、56 个公开 `.h` 及计算组件接口的完整 profile JSON 计算 SHA-256，用于构建溯源；设备安装器校验 `abi`、`target` 与 Stage B 符号解析，不要求 `build_id` 逐字相等）。 |
+| `files_sha256` | 包内 `files.sha256` 全部字节的小写十六进制 SHA-256。 |
+| `load_bytes` | 主模块 `<id>.so` 可加载段从首段到末段的地址跨度（含段间间隙与 BSS，不等于 `.so` 文件大小，也不含运行期动态堆分配）。 |
+| `icon` | 包含应用图标时自动写入 `"icon.ezip"`。 |
+| `libraries` | 可选对象：记录每个私有库 `codecs/<name>.so` 的名称（1～7 位 `[a-z0-9_]` 且不可与主应用同名）及其 `load_bytes`。 |
 
-是否提供设置入口。
+## JSON 结构硬限与离线校验
 
-设为 `true` 时，系统设置会显示此应用，点击时会调用 `app_main()` 并传入 `page=settings`。
+设备解析器（[app_sap.c](../../../src/ui/platform/app_sap.c)）强制执行以下解析安全边界：
+- 清单总大小不超过 **64 KiB**（65,536 字节）；
+- 顶层键数量不超过 **64** 个、JSON 嵌套深度不超过 **16** 层；
+- 禁止重复键名、禁止 `\u0000` 与非合法 UTF-8 字节、禁止注释语法。
 
-### lockscreen
+本地开发或社区 CI 可通过两条命令在烧录前完成全部校验：
 
-**类型**：布尔值  
-**默认**：`false`
+```powershell
+# 开发工程静态检查（含 app.json、i18n 与 .so 导出符号）
+python tools/epd_dev.py check --dir "C:/work/myapp"
 
-是否可作为锁屏应用。
-
-设为 `true` 时，用户可在设置中选择此应用作为锁屏。调用时传入 `lockscreen=1`。
-
-### file_extensions
-
-**类型**：字符串数组  
-**默认**：`[]`
-
-声明可以打开的文件类型。
-
-**格式**：
-- 小写字母或数字
-- 不带点
-- 不重复
-
-**示例**：
-```json
-{
-  "file_extensions": ["txt", "md", "epub"]
-}
+# 零工具链离线验证最终 .sap 安装包（无需 ARM GCC）
+python tools/check_community_sap.py "C:/work/myapp/output/myapp.sap" --exports firmware/exports.json --target sf32lb57-epd-gyd7n6_hcpu
 ```
-
-用户打开这些文件时，会显示"用 XXX 打开"选项。
-
-详见[文件内容交接](../development/content-handlers.md)。
-
-## 自动生成字段
-
-以下字段由构建工具自动生成，不要手动编辑：
-
-| 字段 | 说明 |
-|------|------|
-| `package_format` | 安装包格式版本（当前为 1） |
-| `build_id` | 构建配置标识 |
-| `files_sha256` | 文件完整性校验 |
-| `load_bytes` | 模块加载大小 |
-| `icon` | 图标文件名（`icon.ezip`） |
-| `libraries` | 私有库列表 |
-
-## 私有库
-
-应用可以包含私有库（`codecs/<name>.so`）。
-
-**命名规则**：
-- 1-7 个字符
-- 小写字母、数字、下划线
-- 不能与主应用同名
-
-私有库不需要 `app_main` 入口，只提供函数供主应用调用。
-
-## 验证和安装
-
-**构建时验证**：
-- `tools/package_app.py` - 检查清单字段和资源
-- `tools/check_app_imports.py` - 验证导入符号
-
-**安装时验证**：
-- 清单格式
-- ABI 版本兼容性
-- 版本号规则
-- 文件完整性
-- 存储空间
 
 ## 相关文档
 
-- **包格式**：[SAP 格式](sap-format.md)
-- **生命周期**：[应用生命周期](../development/application-lifecycle.md)
-- **多语言**：[多语言开发](../development/multilingual.md)
-- **文件处理**：[文件内容交接](../development/content-handlers.md)
-
-## 构建生成字段
-
-以下值由打包器计算，不在源码清单中手工维护：
-
-| 字段 | 生成值 |
-| --- | --- |
-| `package_format` | 当前为 1 |
-| `build_id` | 目标固件 `app-profile.json` 中的构建配置标识 |
-| `files_sha256` | 包内 `files.sha256` 文件全部字节的 SHA-256，小写十六进制 |
-| `load_bytes` | 主模块各可加载段从起始到末尾的地址跨度，包含段间间隙和 BSS |
-| `icon` | 存在入口图标时为 `icon.ezip` |
-| `libraries` | 可选映射：私有库名称到该 ELF 的装载跨度 |
-
-`build_id` 用于记录来源配置，不要求与运行固件的字符串相等。加载仍要求 ABI、公共结构布局和导入符号兼容。`load_bytes` 是装载空间，既不是 `.so` 文件长度，也不包含应用之后申请的全部堆内存。
-
-主模块为 `<id>.so`，须导出 `app_main` 和 `epd_app_info`。私有库位于 `codecs/<name>.so`，名称同样为 1～7 个小写字母、数字或下划线，不能与主应用同名。附属库按各自 ABI 提供函数，不要求应用入口。
-
-## 校验与更新
-
-源码：`tools/package_app.py` 检查源码字段、ARM 32 位小端共享 ELF、可加载段、资源路径和摘要。源码：`tools/check_app_imports.py` 将导入函数与目标固件导出表核对。设备安装时再次校验清单、文件摘要、模块和目标卷状态，再提交更新。
-
-安装文件的字节结构见 [SAP 格式](sap-format.md)，运行和卸载的资源关系见[应用生命周期](../development/application-lifecycle.md)。
+- [SAP 安装包格式与预检](sap-format.md)
+- [问题排查与安装错误码字典](../troubleshooting/troubleshooting.md)
+- [多语言本地化](../development/multilingual.md)
+- [文件类型关联与内容交接](../development/content-handlers.md)

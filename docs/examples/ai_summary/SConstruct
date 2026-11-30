@@ -1,0 +1,36 @@
+from pathlib import Path
+import json
+import os
+import sys
+from SCons.Script import ARGUMENTS
+from ua import BuildLibrary
+import rtconfig
+
+cwd = Path(Dir('#').abspath)
+sdk_arg = ARGUMENTS.get('EPD_SDK') or os.environ.get('EPD_SDK')
+if sdk_arg:
+    bundle = Path(sdk_arg).resolve()
+elif 'PLATFORM_ROOT' in ARGUMENTS:
+    bundle = Path(ARGUMENTS['PLATFORM_ROOT']).resolve()
+else:
+    bundle = next((p for p in cwd.parents if (p / 'tools/native_module.py').is_file()), None)
+    if bundle is None:
+        raise RuntimeError('Pass EPD_SDK=<epd-app-sdk dir> or PLATFORM_ROOT=<repo dir>')
+
+fw_arg = ARGUMENTS.get('FIRMWARE')
+if fw_arg:
+    firmware = Path(fw_arg)
+    if not firmware.is_absolute():
+        firmware = (bundle / 'project' / firmware) if (bundle / 'project').is_dir() else (bundle / firmware)
+else:
+    firmware = (bundle / 'firmware') if (bundle / 'firmware').is_dir() else (
+        bundle / 'project/build_sf32lb57-epd-gyd7n6_hcpu')
+firmware = firmware.resolve()
+
+sys.path.insert(0, str(bundle / 'tools'))
+from native_module import configure
+configure(bundle, firmware, cwd)
+app_id = json.loads((cwd / 'app.json').read_text(encoding='utf-8'))['id']
+sifli_sdk = os.environ.get('SIFLI_SDK')
+rtt_root = (Path(sifli_sdk).resolve() / 'rtos/rtthread') if sifli_sdk else (bundle / 'SiFli-SDK/rtos/rtthread')
+BuildLibrary(app_id + '.so', 'SConscript', 'app', BSP_ROOT=str(firmware), RTT_ROOT=str(rtt_root))

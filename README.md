@@ -8,7 +8,7 @@ SiFli-EPD-Platform 是面向 SiFli SF32LB57 墨水屏设备的应用平台，基
 
 在线文档：[SiFli EPD Platform 文档](https://docs.sifli.com/projects/epd-platform/)。
 
-项目文档涵盖[设备使用](docs/content/user/user-guide.md)、[系统架构](docs/content/architecture/architecture.md)、[构建与部署](docs/content/build/building.md)和[应用开发](docs/content/development/first-application.md)。计算组件的接口与数据格式保留在各组件的 README 中，并在文档站构建时一同收录。
+项目文档涵盖[应用开发快速开始](docs/content/getting-started/quick-start.md)、[设备使用](docs/content/user/user-guide.md)、[系统架构](docs/content/architecture/architecture.md)、[构建与部署](docs/content/build/building.md)和[第一个动态应用](docs/content/development/first-application.md)。计算组件的接口与数据格式保留在各组件的 README 中，并在文档站构建时一同收录。
 
 ## 平台功能
 
@@ -40,7 +40,7 @@ AI、在线语音和天气功能需要配置对应服务的账号或密钥。网
 | 笔记 | `notes` | 笔记本分类、正文编辑、文字格式、待办、图片、录音、转写、AI 整理、搜索、回收站及导入导出。 |
 | 单词 | `words` | 本地词库查询、单词学习及学习记录。 |
 
-项目还包含 `hello`、`cfgdemo` 和 `netdemo` 示例应用，可用于了解触摸交互、配置保存和后台网络状态获取。
+项目还包含 `hello`、`cfgdemo`、`netdemo` 以及独立模板 [managed_app](docs/examples/managed_app)（`memdemo`）和 [ai_summary](docs/examples/ai_summary)（`aisum`），可用于了解触摸交互、配置保存、受管异步操作、冷状态检查点与托管 AI/语音服务。
 
 笔记正文和附件保存在 TF 卡 `/Notes` 中，日历事项保存在内部存储。应用的安装位置与业务数据的位置由各应用设计决定。详细说明见 [笔记](modules/notes/README.md) 和 [日历](modules/calendr/README.md)。
 
@@ -102,8 +102,8 @@ HCPU 运行界面和平台服务；计算组件可通过统一接口把支持的
 | 工作 | 执行位置 |
 | --- | --- |
 | 读取书籍、字体和图片资源，保存阅读位置与缓存 | HCPU 后台服务负责存储访问，按计算任务请求供数。 |
-| 解压与解析文档、图片解码、字体测量与字形生成、分页排版、页面像素合成 | ACPU 计算组件。 |
-| 触摸、阅读菜单、应用切换，以及把完成的页面交给 LVGL 和墨水屏驱动 | HCPU 界面与显示服务。 |
+| 解压与解析文档（v6）、图片与 SVG 解码（v1）、字体测量与字形生成（v3）、分页排版（v6）、索引元数据校验（v1） | ACPU 计算组件。 |
+| 页面像素合成（`epd/reader-render` v4，热点 L8/A8 混合使用 `-O2`）、触摸与菜单交互、L8 旁路直写与墨水屏刷新驱动 | HCPU 本地合成、界面与显示服务。 |
 
 当前阅读位置优先准备，后台继续预排和准备相邻页面，并复用章节、排版和字形缓存。EPUB 可以独立处理目标章节，TXT 使用源文件位置恢复阅读；这些任务共用计算调度和内存预算。
 
@@ -142,7 +142,7 @@ $env:SIFLI_SDK_BOARD_SEARCH_PATH = (Resolve-Path .\boards).Path
 python .\tools\prepare_build.py
 ```
 
-该脚本会核对 SDK 提交，使用 uv 将 `tools/requirements-font.txt` 中的字体压缩依赖安装到当前构建 Python 环境，将 `components/sdcard` 创建为本地 Conan 软件包，并安装 `project/sf-pkg.yaml` 中声明的依赖。SDK 当前固定为 `f0cb4ac0dfaf07a19b1a632717b80b60f4f22885`，包含官方 v2.5 更新、E0470A03 屏驱修改、WLAN 扫描缓存修复和堆分配失败诊断。项目配置已移除失效的 `CONFIG_AIC_WLAN_AIC8800D40L` 选项。
+该脚本会核对 SDK 提交，使用 uv 将 `tools/requirements-font.txt` 中的字体压缩依赖安装到当前构建 Python 环境，将 `components/sdcard` 创建为本地 Conan 软件包，并安装 `project/sf-pkg.yaml` 中声明的依赖。SDK 当前固定为 `b27a6e122926187587a0fa88e3cbee27bbcbb2d6`，包含官方 v2.5 更新、E0470A03 屏驱修改、WLAN 扫描缓存修复和堆分配失败诊断。项目配置已移除失效的 `CONFIG_AIC_WLAN_AIC8800D40L` 选项。
 
 已有工作副本更新源码时，同步主仓库固定的 SDK 版本：
 
@@ -183,7 +183,7 @@ python tests/run.py full
 python tests/run.py --suite font-cache
 ```
 
-串口回归使用 `TEST_DEBUG=1` 构建。调试版在普通空闲期间使用 SDK 的 IDLE 模式接收 UART 命令。发布版省略该参数，使用 SDK 的 LIGHT 模式，可用于正式功耗验证。两种构建共用 SDK 默认输出目录，切换构建前请将准备烧录的产物另存。
+项目支持 4 种固件构建变体（详见[构建配置与分区表](docs/content/build/build-configuration.md)）：默认 `release`（运行态普通空闲 `LIGHT`，裁剪大多数平台 MSH 调试命令）、`DEBUG_CONSOLE=1`（`release-console`，保留 `LIGHT` 策略并启用平台调试命令）、`TEST_DEBUG=1`（`debug`，运行态普通空闲 `IDLE` 保持 UART RX 在线接收串口回归指令）以及 `RELEASE_SLIM=1`（`release-slim`，裁剪 FinSH/断言/LVGL 日志）。系统休眠统一使用 `DEEP` 睡眠。各变体共用默认输出目录，切换构建前请将产物另存，或使用 `tools/build_release.py` 打包发布归档与配套 `epd-app-sdk`。
 
 ```powershell
 python -m SCons -C project --board=sf32lb57-epd-gyd7n6_hcpu TEST_DEBUG=1 -j8
@@ -240,12 +240,24 @@ python -m SCons -C project --board=sf32lb57-epd-gyd7n6_hcpu APPS=books,weather,a
 
 ### 动态应用安装
 
+**方式 A：使用 `epd_dev.py` 一键通过 Web Portal 推送（推荐）**
+
+外部开发者可直接使用与固件配套的独立 `epd-app-sdk-<board>.zip`（无需克隆完整固件仓）或仓内工具完成初始化、编译与推送：
+
+```powershell
+python tools/epd_dev.py init myapp --template hello --dir "C:/work/myapp"
+python tools/epd_dev.py build --dir "C:/work/myapp" --compile-commands
+python tools/epd_dev.py push "C:/work/myapp/output/myapp.sap" --host 192.168.169.1 --volume sd --user admin
+```
+
+**方式 B：通过 TF 卡读卡器离线安装**
+
 1. 在设备上打开“设置 → 无线与连接 → USB → TF 卡读卡器”。
 2. 将 `app-packages/` 中需要的 `.sap` 文件复制到电脑识别出的 TF 卡。
 3. 复制完成后安全弹出磁盘，并在设备上关闭 TF 卡读卡器。
 4. 进入“设置 → 应用管理 → 应用安装”，选中 `.sap` 文件，选择安装位置并完成安装。
 
-TF 卡交给电脑作为读卡器使用期间，设备暂停访问卡上的文件和应用；关闭读卡器后恢复本地访问。动态应用使用配套固件的导出接口，平台接口发生变化后应重新构建相应安装包。
+TF 卡交给电脑作为读卡器使用期间，设备暂停访问卡上的文件和应用；关闭读卡器后恢复本地访问。设备安装器在停止旧版应用前会自动执行 Stage B 流式 ELF32 符号预检，验证目标板与导出符号兼容性。
 
 ## 扩展应用
 

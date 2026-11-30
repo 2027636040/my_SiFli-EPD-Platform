@@ -1,71 +1,62 @@
 ---
-title: "SDK 与板级适配"
+title: "SDK 配套与板级适配"
+description: "SiFli-SDK 子模块版本同步机制、字体与软件混音配套能力、项目板级目录与硬件引脚定义说明。"
 ---
 
-# SDK 与板级适配
+# SDK 配套与板级适配
 
-平台以 SiFli SDK 的 v2.5 系列为开发基础，使用项目自己的板级目录和 ACPU 计算组件。SDK 独立 EPD 板级支持、通用字体修复和软件混音修复分别送审，不能把送审状态当成已经合入官方分支。
+SiFli-EPD-Platform 基于 **SiFli SDK v2.5** 构建，将 SDK 作为 Git 子模块固定在 `SiFli-SDK/`，并通过独立的项目板级目录（`boards/sf32lb57-epd-gyd7n6/`）维护墨水屏硬件与外设配置。
 
-## 版本状态
+## 一、SDK 子模块版本与同步机制
 
-平台当前固定使用 `jingxbw-work/SiFli-SDK` 的提交 `f0cb4ac0dfaf07a19b1a632717b80b60f4f22885`。该版本基于 `EPD` 分支的 `59ba75f62`，包含官方 v2.5 更新、E0470A03 屏驱修改、WLAN 扫描缓存修复和堆分配失败诊断。运行 `git submodule update --init --recursive` 可检出配套版本。项目配置已删除该 SDK 不再提供的 `CONFIG_AIC_WLAN_AIC8800D40L` 选项。
+- 平台通过 `.gitmodules` 指向配套 SDK 仓库的 `EPD` 分支，但**实际构建版本由主仓库锁定的子模块提交号决定**（当前固定提交：`b27a6e122926187587a0fa88e3cbee27bbcbb2d6`）。
+- 同步主仓库代码后，始终按主仓库记录检出对应提交（不要使用 `--remote` 擅自拉取未验证的最新提交）：
 
-子模块提交号决定实际构建版本，`.gitmodules` 中的 `branch = EPD` 指定跟踪分支。常规同步使用平台固定的提交，无需通过 `--remote` 切换到分支最新提交。
+```powershell
+git pull --ff-only
+git submodule update --init --recursive
+. .\SiFli-SDK\export.ps1
+python tools/prepare_build.py
+```
 
-字体与软件混音的 Gerrit 合入状态核对于 2026-11-24。独立 EPD 板级支持记录核对于 2026-11-02。
+`tools/prepare_build.py` 会在准备依赖前强制校验 `SiFli-SDK/` 的 `HEAD` 是否与主仓库记录一致，避免因 SDK 漂移引入难以定位的链接或运行时异常。
 
-表中 Gerrit 链接使用公司内网地址，需接入对应网络。`PS` 后的数字是补丁集版本，`MERGED` 表示已合入目标分支。
+## 二、SDK 配套能力与平台边界
 
-| 对象 | 版本或状态 | 含义 |
+配套 `EPD` 分支在官方 `release/v2.5` 基础上集成并协同了以下关键能力：
+
+| 能力模块 | SDK 层职责 | 平台层职责 |
 | --- | --- | --- |
-| [字体 10448](http://10.21.10.179:85/c/SiFli-SDK/+/10448) | PS9，`acc84f7223a7f871953fe859137e936c7208ef71`，MERGED | 已合入 Gerrit `main`。 |
-| [音频 10449](http://10.21.10.179:85/c/SiFli-SDK/+/10449) | PS8，`6cd45855e8aa338d25aed4e2270db322f415f4d4`，MERGED | 已合入 Gerrit `main`，父提交为上表的字体修复。 |
-| [EPD 板级 10370](http://10.21.10.179:85/c/SiFli-SDK/+/10370) | PS2，`554d71b69adf3b5eda288e2ccfc3b7d7b01f27f6`，NEW | 独立板级支持在审，不是本项目正在使用的板目录。 |
+| **无线驱动（AIC8800D40-N）** | 提供 WLAN 驱动库、模组固件与扫描缓存修复。 | 由 `src/services/net/` 统一管理连接策略、SoftAP、PAN 仲裁与低功耗唤醒。 |
+| **TinyTTF 字体引擎** | 保持原有公开接口兼容，增强文件读取/定位/分配失败错误传播，清理失效尺寸缓存并防止未完成字形入缓存。 | `components/compute_reader_font/` 在平台侧自行限定静态 TrueType（`glyf`）格式、字形复杂度与 704 KiB 内存预算（不支持 CFF 轮廓）。 |
+| **软件混音（`SOFTWARE_TX_MIX_ENABLE`）** | 开启软件混音后支持多路音频合成与增益/饱和修正；关闭时与上游路径一致。 | 目标板 `proj.conf` 默认开启 `CONFIG_SOFTWARE_TX_MIX_ENABLE=y`，实现音乐播放与触摸提示音混音；蓝牙 A2DP 播放下的分类音量适配需结合目标固件实测验证。 |
+| **E0470A03 墨水屏底层与堆诊断** | 提供底层屏驱时序框架与内存堆分配失败诊断。 | `src/boards/epd_e0470a03_57x/` 负责波形文件管理、L8 旁路合并、85.4 Hz Ring-LUT / 42 Hz 零直流动画管线与热轨快停、动态 HV/VCOM 电源轨保活与首尾 HOLD 帧裁剪。 |
+| **TLS 安全与硬件密码加速** | `mbedtls_228` 接入 SF32LB57 硬件 TRNG（`HAL_RNG`）、AES、SHA1/SHA256 加速与 `-O2` GCM，内置 18 个常见根 CA 证书（含 DigiCert、GeoTrust、COMODO、Certum 等）。 | 由 `src/platform/epd_tls_config.c` 与 `modules/common/http/` 复用平台时间校验与证书验证，无需应用打包根证书。 |
 
-`prepare_build.py` 比较 SDK HEAD 与平台索引中的子模块提交。构建时生成的 TLS 证书 C 文件来自项目证书输入，由 SDK 构建脚本生成。
+## 三、板级目录与硬件连接规范
 
-## 本地改动与官方更新的归属
+项目构建目标为 `sf32lb57-epd-gyd7n6_hcpu`，板级定义位于 [boards/sf32lb57-epd-gyd7n6](../../../boards/sf32lb57-epd-gyd7n6)，通过 SCons `--board_search_path=../boards`（或 `$env:SIFLI_SDK_BOARD_SEARCH_PATH`）加载。
 
-| 项目 | 来源和处理边界 |
+| 硬件子系统 | 当前板卡配置（PCB V1.1） |
 | --- | --- |
-| D40-N WLAN 驱动 | 2026-11-01 核对中，本地 `8352ac476` 与官方 main 的 `529e406684` 为同源实现，94 个源文件差异为官方版权头，驱动库和固件一致；未发现本地叠加功能修改。 |
-| D40-N 回迁 v2.5 | 当时 `release/v2.5` 的 `7cd92a256` 尚未包含该驱动。SDK 组负责将官方 main 的 D40-N 工作回迁，不计作本项目新开发的补丁。此处保留核对日期，不推断现在已经回迁。 |
-| TinyTTF 通用修复 | 属于项目发现并整理的通用修复，独立送审。项目字形复杂度、内存预算和格式裁剪留在平台计算组件。 |
-| 软件混音修复 | 只在软件混音开启的路径生效，独立送审；平台蓝牙音量使用方式另需适配验证。 |
-| SDK 子模块地址 | fork 中将部分相对地址改为官方绝对地址，用于正确取得依赖；不改变运行接口。 |
-| TLS 证书 C 文件 | 构建从证书输入生成，发布记录保留输入与构建配置，不将生成差异视作通用驱动修复。 |
+| **主控与内存** | SF32LB57GYD7N6；16 MiB Flash、16 MiB PSRAM（HCPU 13.5 MiB / ACPU 2.5 MiB）、HCPU 445.75 KiB SRAM / ACPU 64 KiB SRAM。 |
+| **墨水屏与电源** | E0470A03 面板（684×1216，16 灰阶），电源管理芯片 TPS65185 通过 I²C 读取 PG 就绪状态。 |
+| **电池与电量计** | 505060 锂电池（2000 mAh，4.20 V 充电截止 / 3.40 V 放电截止），由 `src/boards/battery/battery_table_505060.c` 提供 101 点充放电查表曲线（0.1 mV 精度）；`battery_epd.c` 在 USB 接入、充电芯片截止且电压 ≥ 4100 mV 时执行硬件满电 100% 校准。 |
+| **触摸屏（FT5446）** | I²C2 时钟 `PA04`、数据 `PA03`、中断 `PA02`、复位 `PA01`、供电控制 `PA05`（`CTP_3.3V`）。 |
+| **TF 卡槽（SDMMC2）** | `PA51` 检测插卡，`PA52` 高电平控制 3.3 V 卡槽供电；固件在探测与插卡时上电，空槽或卸载释放完成后断电。 |
+| **无线与 USB** | AIC8800D40-N Wi-Fi、LCPU 蓝牙（音频/PAN）、CherryUSB 原生 USB TF 卡读卡器、UART1（1000000 8N1）烧录与日志。 |
+| **音频** | 扬声器功放（GPIO 54 使能 NS4150B）、PDM 麦克风、蓝牙音频输出。 |
 
-迁回官方分支前，需要确认上述通用修复和必要驱动均已可用，不能仅根据版本号相同就替换。
+## 四、向新板卡移植检查项
 
-## 字体修复的内容与接口影响
+如果计划将平台移植到其他 SF32LB57 板型，请按顺序核对以下清单：
+1. 在 `boards/<new_board>/` 下建立独立的引脚、外设与 `board.conf` 配置，在 `project/<new_board>/` 下建立配套 `ptab.json`、`custom_mem_map.h`、`link.lds`、`proj.conf` 与 `compute.json`，并同步更新 `project/SConstruct` 中的板型校验白名单。
+2. 调整 `src/boards/` 中的屏驱分辨率、波形文件与电源时序，并确认 `wave_table` 分区足以容纳新波形。
+3. 核对默认 `release`、`DEBUG_CONSOLE=1`、`TEST_DEBUG=1` 与 `RELEASE_SLIM=1` 四种构建变体均可成功编译且不超分区上限。
+4. 同步登记 `tools/build_release.py`（`BOARD_WAVEFORMS`）与 `tools/package_dfu.py`（`BOARD`），再运行 `python tools/build_release.py` 核验分区边界并生成对应的 `epd-app-sdk-<new_board>.zip`（新板卡应用将携带新的 `target` 标识，自动防止与旧板 `.sap` 混装）。
 
-TinyTTF 修复文件读取、定位和分配失败的传播；创建失败时关闭来源并清理对象；调整字号时清除旧尺寸相关缓存；无效或未完成字形不进入有效缓存。修复保留正常字体的尺寸、字宽与像素行为，文件和内存两类来源都参与回归。
+## 相关文档
 
-公开函数调用方式保持兼容。可选错误处理及资源预算通过默认兼容的宏接入，其他项目无需增加平台专用参数。CFF 支持及默认轮廓能力不被本项目限制替换；本项目在 `compute_reader_font` 中显式设置轮廓预算和支持范围。
-
-## 软件混音修复的内容与接口影响
-
-混音把多个声音转换到输出格式后合成。补丁修正客户端增益、固定硬件增益基准、播放中曲线变化时的正增益与饱和处理，并保留原有零档静音配置、公共静音、私有音量、EQ 调试和蓝牙音量语义。缓存时长按实际进入混音队列的数据格式计算。
-
-公开函数签名保持不变。关闭软件混音时，codec/I2S 两类配置的预处理输出已与对应上游基线比对一致。开启混音时行为得到修正，因此依赖旧错误行为的项目仍需验证输出音量。
-
-当前 SDK 在软件混音开启时强制启用 TWS 混音，不能仅从外部定义 `TWS_MIX_ENABLE=0` 推断最终存在非 TWS A2DP 原始缓存路径。应以实际预处理结果判断构建分支。
-
-本平台尚未完成所有蓝牙播放路径的音量适配验证。恢复通用语义后，不能继续只依赖分类私有音量控制 TWS 输出；只修改 PCM 包装也会遗漏 SDK MP3/WAV 播放路径。这是发布前待处理事项，不是公开接口签名变化。
-
-## 两套板级目录
-
-| 对象 | 路径 | 职责 |
-| --- | --- | --- |
-| 本项目板型 | `boards/sf32lb57-epd-gyd7n6` | 配合项目显示、触摸、电源、音频与 USB 服务运行；构建名为 `sf32lb57-epd-gyd7n6_hcpu`。 |
-| SDK 独立板型 | `SiFli-SDK/customer/boards/sf32lb57-epd_n16r16` | 按 SDK 目录、引脚、初始化、电源和构建惯例描述板子，使用 SDK 原生 E0470A03 选择项。 |
-
-项目板型采用主板 PCB V1.1。触摸屏的 I²C2 时钟和数据分别接 PA04、PA03，中断接 PA02，复位接 PA01。TF 卡使用 SDMMC2，PA51 检测插卡，PA52 高电平使能卡槽的 3.3 V 电源。主固件在启动探测和插卡时先上电，空槽在探测结束后断电，拔卡后等文件系统和块设备释放再断电。裸机 DFU 在识别卡时上电，在卸载或识别失败后断电。屏幕电源就绪状态通过 I²C 读取 TPS65185 的 PG 寄存器。
-
-新增 SDK 板级支持的主体是 `customer/boards`，另有中英文支持板列表用于文档发现。板配置定义硬件连接和默认能力，应用负责启用具体业务；平台服务、应用状态机和项目私有驱动不随新增板型一并迁入 SDK。
-
-独立板目录提供 PA 与麦克风供电函数；SDK 通用 PDM 驱动没有为此修改，不能据函数存在就声称所有原生录音流程都会自动调用。该独立板也没有替换本项目构建所用板型。
-
-板级配置、SDK Kconfig 与工程配置共同决定最终 `rtconfig.h`。某个外设未启用时，保存菜单配置可能不保留其依赖项的值；判断实际硬件参数，应检查启用该外设后形成的有效配置，不孤立比较被裁掉的条目。
-
-源码入口：项目板目录（源码：`boards/sf32lb57-epd-gyd7n6/`）、项目板服务（源码：`src/boards/`）、SDK 板目录（源码：`SiFli-SDK/customer/boards/sf32lb57-epd_n16r16/`）、[构建配置](../build/build-configuration.md)。
+- [构建配置与分区表](../build/build-configuration.md)
+- [扩展平台能力与导出规范](platform-development.md)
+- [固件与应用构建指南](../build/building.md)

@@ -1,56 +1,119 @@
 ---
-title: "电源管理"
+title: "电源管理与休眠锁"
+description: "在动态应用受管后台服务中正确持有与释放休眠锁、实现非阻塞 flush() 持久化屏障，并适配锁屏、前台待机与墙纸休眠。"
 ---
 
-# 电源管理
+# 电源管理与休眠锁
 
-系统将界面锁屏、显示墙纸后的系统休眠和关机分别处理。应用使用受管服务声明持续工作及保存状态；电源状态机位于 `src/ui/platform/epd_power.c`，硬件交接位于 `src/boards/board_pm.c` 和 `board_service.c`。
+平台将**锁屏**、**前台待机**、**墙纸系统休眠**与**关机**分层管理。动态应用无需直接操作外设电源或 SDK 低功耗接口，只需通过受管后台服务声明持续工作的休眠锁与保存屏障，即可安全协同全机省电。底层状态机与外设挂起细节见 [电源状态机与恢复](../architecture/power-architecture.md)。
 
-## 状态与输入
+## 一、应用需要感知的四类电源状态
 
-锁屏保留当前应用和页面，屏蔽普通导航。KEY1 短按进入锁屏，长按三秒打开电源菜单；锁屏时短按按用户前光偏好临时点亮三秒。锁屏控件持续按住 0.5 秒后解锁。
+| 状态 | 表现与对应用的影响 |
+| --- | --- |
+| **前台待机（`EPD_FOREGROUND_STANDBY`）** | 解锁状态下满足**触摸屏已显式关闭断电（`bsp_touch_disabled()`）**、Wi-Fi 与 BT PAN 关闭、前光 0%、显示空闲、无弹窗/控制中心/导航切换/安装或存储交接、无休眠锁、空闲 ≥ 400 ms 且下次唤醒窗口 ≥ 30 ms 时，切入 `PM_SLEEP_MODE_DEEP`（最长 500 ms 有界节拍，并将面板 PMIC 切入冷休眠）；因触摸引脚非 AON 唤醒源，仅由实体按键（`KEY1`）或 ≤ 500 ms 定时唤醒。 |
+| **锁屏（Screen Sleep）** | 短按 KEY1 或超时后进入；保留当前应用页面、模块与外设连接，屏蔽普通导航，非交互后台画面刷新自动节流至 60 s（`EPD_REFRESH_LOCK_INTERVAL_MS`）并随后挂起前光。 |
+| **墙纸系统休眠（`POWER_ASLEEP`）** | 锁屏后继续空闲且无活跃休眠锁时，刷新墙纸、暂停普通 LVGL 定时并挂起外设进入 `PM_SLEEP_MODE_DEEP`（全构建变体均使用 `DEEP`；`LIGHT`/`IDLE` 仅区分运行态空闲策略）；**模块与内存状态保留**，唤醒后存活 worker 通过 `EPD_SERVICE_WAKE` 继续工作。 |
+| **关机（Shutdown）** | 协调所有应用 `flush()` 保存、刷关机墙纸并断电；重启后从持久化存储/冷状态检查点重建应用。 |
 
-墙纸系统休眠保留页面、模块和业务内存，暂停普通 LVGL 定时处理。实体键唤醒的整次按压只恢复锁屏，不继续分发给应用或触发长按菜单。唤醒后存活 worker 通过原有 `EPD_SERVICE_WAKE` 事件继续工作。
+## 二、后台持续任务的休眠锁
 
-关机协调保存和资源关闭，之后进入板级关机流程。重新开机从持久化记录重建应用；内存中的朗读缓存或未保存的页面对象不跨关机恢复。
-
-## 持续任务的休眠锁
-
-`src/services/app_service.h` 提供：
+头文件：`#include "services/app_service.h"`：
 
 ```c
 bool epd_service_sleep_acquire(epd_service_t *service);
 void epd_service_sleep_release(epd_service_t *service);
 ```
 
-服务在接受下载、播放、生成或保存任务前申请，成功后才入队。返回 `false` 表示服务正在停止或系统已经提交休眠；应用保留待处理意图，恢复后再尝试。
+- **返回值是 `bool`**（`true` 表示加锁成功，`false` 表示服务正在停止或系统已提交休眠，切勿与 `RT_EOK` 比较）。
+- **幂等计数规则**：同一服务重复调用 `acquire` 幂等；若应用内有多个并行子任务，应在最后一个任务与清理全部结束后再调用 `epd_service_sleep_release()`。
+- **保护范围**：休眠锁阻止进入墙纸系统休眠（不阻止锁屏）；系统 AI、语音、Portal 与安装器会各自持有独立休眠锁，但如果你的应用在收到结果后还需落盘或继续后处理，仍需自行持有服务休眠锁直至全部收尾完成。
 
-同一服务重复申请是幂等操作。服务内部存在多个任务时，服务汇总活动，在最后一个任务及资源收尾结束后释放。平台停止服务时等待 worker、在途调用和 UI 清理完成再移除持有状态。
+## 三、实现非阻塞 `flush()` 保存屏障
 
-该锁阻止墙纸系统休眠，不阻止锁屏。设备正在使用 DMA、总线或音频时，由驱动持有相应 SDK 电源约束。
+当系统准备进入关机或存储交接时，平台会在 **UI 线程** 调用 `epd_app_background.flush()`：
 
-## 保存与维护步骤
+- **禁止在 `flush()` 中阻塞等待工作线程**；应只提交取消/落盘意图并唤醒 worker，如果数据尚未持久化完成则返回 `false`，待所有脏数据落盘后再在后续轮询中返回 `true`。
+- 休眠期间平台仍会在原 UI 线程调度 `epd_service_ui_request()` 显式申请的有界维护步骤（保持墙纸不提交普通页面绘制），回调必须短小有界。
 
-受管描述符的 `flush()` 在 UI 线程执行，只提交取消和保存请求，不能阻塞等待 worker。返回 `false` 表示未保存完成或保存失败；只有业务记录已经提交后才返回 `true`。
+### 完整可编译示例
 
-系统休眠期间仍在原 UI 线程处理服务停止、存储释放和 `epd_service_ui_request()` 明确申请的维护步骤，保持墙纸，不提交普通页面绘制。应用的维护回调必须限制单次工作量。
+```c
+#define LOG_TAG "pmapp"
+#include <stdbool.h>
+#include <stdint.h>
+#include <rtdbg.h>
+#include "services/app_service.h"
+#include "services/storage_file.h"
 
-TF 卡或 USB 所有权交接沿用存储会话及保存协议。旧卡会话失效后，旧任务不能向新卡提交数据。见[应用生命周期](../development/application-lifecycle.md)。
+#define PMAPP_CFG_MAGIC 0x504D4150u
 
-## 外设准入
+static epd_service_t *g_service;
+static volatile bool g_dirty;
+static uint32_t g_counter;
 
-普通锁屏保留外设服务。显示墙纸并进入系统休眠时，平台按以下顺序交接；关机也等待这些服务停止后才进入 Hibernate。
+static void save_snapshot(epd_service_t *service)
+{
+    char dir[STORAGE_PATH_MAX];
+    char path[STORAGE_PATH_MAX];
+    if (!epd_service_sleep_acquire(service)) {
+        LOG_I("system sleeping or service stopping, defer save");
+        return;
+    }
+    /* storage_mkdirs 会把传入路径的最后一级也创建为目录，因此必须先对 "" 根目录调用 */
+    if (storage_app_path(dir, sizeof(dir), "pmapp", STORAGE_APP_DATA, "") &&
+        storage_mkdirs(dir) &&
+        storage_app_path(path, sizeof(path), "pmapp", STORAGE_APP_DATA, "state.bin")) {
+        uint32_t val = g_counter;
+        if (storage_record_save(path, PMAPP_CFG_MAGIC, 1u, &val, sizeof(val))) {
+            g_dirty = false;
+        }
+    }
+    /* 无论成功或失败，确保成对释放休眠锁 */
+    epd_service_sleep_release(service);
+}
 
-1. 暂停电池轮询和网络校时，等待在途采样、DNS 和 UDP 请求结束。电池服务释放自己的 ADC 引用，充电硬件继续独立工作。
-2. 停止 WLAN 连接、蓝牙扫描和重连。WLAN 驱动关闭并确认 SDIO、IRQ、DMA 空闲后，停止卡时钟并拉低模块使能脚；蓝牙等待断链、SDK 关闭确认和扫描关闭确认。
-3. 显示墙纸并完成全刷，确认前光关闭；触摸控制器进入停止扫描的休眠模式，随后允许 SDK DEEP。
+static void my_worker(epd_service_t *service)
+{
+    g_service = service;
+    while (!epd_service_cancelled(service)) {
+        uint32_t ev = epd_service_wait(service, RT_TICK_PER_SECOND * 10);
+        if (ev & EPD_SERVICE_STOP) {
+            break;
+        }
+        if (g_dirty || (ev & EPD_SERVICE_WAKE)) {
+            save_snapshot(service);
+        }
+    }
+    if (g_dirty) {
+        save_snapshot(service);
+    }
+    g_service = NULL;
+}
 
-各服务的 `suspend()` 提交请求，`suspend_result()` 返回 `-RT_EBUSY` 表示仍在收尾，返回 `RT_EOK` 才表示准备完成。失败、中途唤醒或准备超过 60 秒时取消休眠。同步 DNS 未返回时仍保留休眠锁，不强行删除线程。正在播放的蓝牙音频或由其他服务拥有的 BLE 活动会阻止本轮休眠。
+static bool my_flush(void)
+{
+    if (g_dirty) {
+        if (g_service) {
+            epd_service_wake(g_service);
+        }
+        return false; /* 尚未落盘，非阻塞返回等待下轮确认 */
+    }
+    return true;
+}
 
-唤醒先恢复 SDK 运行约束和触摸控制器，再恢复网络服务、电池轮询及校时。WLAN 重新上电、初始化并尝试恢复休眠前的连接；蓝牙按原开关和连接目标恢复。电池立即更新一次状态和电压，网络校时等待网络就绪。整个过程不改写用户的开关、自动连接和自动校时设置；触摸恢复结果单独记录，失败不再跳过网络、电池和校时等独立服务的恢复；电源策略保留故障状态并限制下一次自动休眠。长睡眠触摸异常的未确认原因见[问题记录](../troubleshooting/troubleshooting.md)，完整状态顺序见[电源与恢复](../architecture/power-architecture.md)。
+const epd_background_t epd_app_background = {
+    .run = my_worker,
+    .stack_size = 8192u,
+    .priority = 24u,
+    .network = false,
+    .flush = my_flush,
+};
+```
 
-热点开启时保持系统运行。关机由网页热点服务先停止热点；若关机失败，服务恢复原热点请求并复用当次名称和密码。关机的触摸断电操作持有驱动锁，返回时先恢复供电，再重新配置控制器和中断。
+## 相关文档
 
-进入 SDK DEEP 要求显示完成、后台休眠锁全部释放，并且外设交接成功。具体 WLAN 条件见[网络服务](wifi.md)。
-
-动态锁屏的声明与解锁入口见[应用界面](../development/touch-ui.md#动态锁屏)。关机和唤醒由平台协调，普通应用通过受管服务参与保存和恢复。
+- [电源状态机与恢复](../architecture/power-architecture.md)
+- [应用生命周期与后台服务](../development/application-lifecycle.md)
+- [应用存储与持久化](../development/application-storage.md)
+- [界面、输入与系统集成](../development/touch-ui.md#七动态锁屏platformepd_lockh)

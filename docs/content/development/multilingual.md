@@ -1,109 +1,90 @@
 ---
-title: "多语言"
+title: "多语言本地化"
+description: "通过 i18n/strings.json、epd_get_str()、格式编译检查与 epd_locale_revision() 实现支持中英文动态切换的应用。"
 ---
 
-# 多语言
+# 多语言本地化
 
-## 使用入口
+系统在“设置 → 通用与时间 → 语言”（子页标题“更多设置”）中支持 **简体中文（`zh_cn`）** 与 **English（`en_us`）** 实时切换（语言偏好保存于 `/flash/system/language.bin`）。平台菜单、桌面图标名称与应用提示文本随系统语言即时更新，无需重启或重载模块。
 
-在“设置 → 更多设置 → 语言”选择“简体中文”或“English”。平台先保存语言记录，再更新界面；保存失败时继续使用原语言。系统语言保存在 `/flash/system/language.bin`。
+## 一、维护翻译源表（`i18n/strings.json`）
 
-平台菜单、应用入口和应用自身提示随语言变化。书籍正文、文件名、用户输入和词库内容保持原文。天气应用当前固定以 `lang=zh` 请求服务器，因此返回的城市名、天气描述等仍为中文；这个限制不影响天气应用自身菜单和提示切换语言。
-
-## 翻译源文件
-
-翻译使用 UTF-8 JSON 表，平台位于 `src/ui/i18n/` 和 `src/ui/platform/i18n/`，应用位于 `modules/<id>/i18n/`。书架还合并 `modules/common/reader/i18n/strings.json`。
+在应用工程目录建立 `i18n/strings.json`，使用 UTF-8 合法 JSON，顶层包含 `locales` 与 `strings` 两个键：
 
 ```json
 {
   "locales": ["zh_cn", "en_us"],
   "strings": {
-    "notes_title": {"zh_cn": "笔记", "en_us": "Notes"},
-    "notes_count": {"zh_cn": "共 %u 条", "en_us": "%u notes"}
+    "notes_title": { "zh_cn": "笔记", "en_us": "Notes" },
+    "notes_count": { "zh_cn": "共 %u 条", "en_us": "%u notes" }
   }
 }
 ```
 
-文字标识表达业务含义，不使用中文原文作为查询键。源表的 `locales` 列出需要维护的语言，每个文字标识都必须提供这些语言的非空译文，格式参数也必须一致。共享表和应用表中的标识必须唯一。
+### 强校验规则（构建期 `tools/i18n.py` 检查）
 
-生成器先校验全部源表语言，再选择实际编入语言包的集合。普通平台与应用构建编入源表中的全部语言；调用生成接口时可以通过 `c_locales` 选取子集，但未选中的源表列仍须通过校验。实际编译集合必须包含默认语言。
-
-`tools/i18n.py` 校验源表后，直接调用 SDK `lang_excel_pack.py` 的 C 文件生成函数，产生 `lang_pack.h`、`lang_pack.c` 和各语言源文件；运行期继续使用 SDK 资源管理器。JSON 是项目的源表格式，不需要在构建时准备 Excel 或下载翻译资源。
-
-平台生成目录为 `project/build_<board>/i18n/`，仓库内应用为 `modules/<id>/output/i18n/`。生成文件不手动编辑；普通构建会根据源表依赖更新生成物。
-
-## 默认语言与应用名称
-
-应用清单声明默认语言和显示名称：
+- 语言代码须匹配 `^[a-z]{2,3}_[a-z]{2}$`（如 `zh_cn`、`en_us`）。
+- 键名须匹配 `^[a-z][a-z0-9_]*$`、不得为 C 保留关键字且不得使用中文原文；JSON 中禁止重复键名；所有条目必须对 `locales` 中的每种语言提供非空译文。
+- 含格式化占位符的条目，各语言版本的参数数量、顺序与类型必须完全一致。
+- 同时须在 `app.json` 中填写 `default_locale` 与 `localized_names`（`localized_names` 须包含 `default_locale` 且其语言键集合须与 `i18n/strings.json` 的 `locales` 完全一致，每项 1～47 UTF-8 字节）：
 
 ```json
 {
   "default_locale": "zh_cn",
-  "localized_names": {"zh_cn": "笔记", "en_us": "Notes"}
+  "localized_names": {
+    "zh_cn": "笔记",
+    "en_us": "Notes"
+  }
 }
 ```
 
-这些字段与清单的 `id`、`name`、版本等字段一起维护。`id` 保持稳定；平台优先读取当前语言名称，再读取默认语言名称，均不可用时使用 `name`。本地化应用为支持的语言提供名称，默认语言必须存在于翻译表和实际编译的语言集合中。
+## 二、读取译文与编译期格式检查
 
-语言代码采用小写 `语言_地区`，满足 `[a-z]{2,3}_[a-z]{2}`，例如 `zh_cn`、`en_us`、`fr_fr`。系统与应用使用完整代码匹配；目标语言不存在时使用应用默认语言。默认语言由清单决定，翻译表的排列顺序不会改变默认语言。
-
-平台生成目录快照时读取本地化名称，不为名称加载动态模块。后台安装校验使用不翻译的元数据；UI 列表使用 `app_package_read_display()` 取得当前语言的显示名称。
-
-## 查询文字与格式化
-
-应用界面源文件包含自己的公共多语言接口：
+在 UI 线程包含 `platform/epd_i18n.h`：
 
 ```c
+#include "platform/epd_app.h"
 #include "platform/epd_i18n.h"
 
-epd_app_text(title, epd_get_str(notes_title));
-char text[64];
-EPD_FMT_notes_count(text, sizeof(text), count); /* count is unsigned int */
-epd_app_text(label, text);
+epd_app_text(title_label, epd_get_str(notes_title));
+
+char buf[64];
+EPD_FMT_notes_count(buf, sizeof(buf), (unsigned)count);
+epd_app_text(count_label, buf);
 ```
 
-`epd_get_str()` 使用当前应用的 SDK 语言资源管理对象。格式化宏按当前语言调用 `rt_snprintf()`，同时保留默认译文的字面量，让目标编译器检查参数类型。平台 UI 和使用语言表的应用模块均启用 `-Wformat -Werror=format`；格式错误会使构建失败。
+- `epd_get_str(key)` 查询当前模块绑定的 SDK 语言表，无需手动释放返回指针。
+- `EPD_FMT_<key>(buf, cap, ...)` 调用 `rt_snprintf()` 并在编译期启用 `-Wformat -Werror=format` 对默认译文字面量执行类型校验，格式不匹配直接阻断编译。
+- 支持的格式化说明符：整数、字符、字符串、固定或 `*` 宽度/精度、`%%` 与 `h`/`l` 修饰符；**不支持** `ll`、`hh`、`z`、位置参数、`#` 与浮点 `%f`（需先转为字符串再以 `%s` 拼接）。用户输入或远端文本只能作为 `%s` 参数，不可作为格式字符串。
 
-当前格式集合支持整数、字符、字符串、固定宽度、`*` 宽度和 `%%`，以及整数的 `h`、`l` 修饰符。当前 SDK 启用了 `RT_PRINTF_PRECISION`，整数和字符串可以使用固定精度或 `*` 精度；动态宽度和精度参数也参与签名检查。`ll`、`hh`、`z`、位置参数、浮点和 `#` 不属于当前已接入集合。其他数值先转换为业务字符串，再用 `%s` 插入。译文之间的参数数量、顺序和类型必须一致。
+## 三、模块初始化、动态切语言与线程禁区
 
-输出遵循当前 SDK 的 `rt_snprintf`，不承诺与主机标准库的输出完全相同。该后端显式精度为零或负值时，字符串保留完整内容，整数不输出数字；需要截断字符串时使用正精度。格式检查器只检查合法语法和实参类型，实际输出遵循 SDK 的格式化实现。
+### 1. 模块初始化与清理宏
 
-输出缓冲、容量和业务实参只在实际输出分支执行一次。服务器文本和用户输入只能作为参数，不能作为格式字符串。
-
-## 模块与页面生命周期
-
-每个拥有语言表的模块只声明一组 SDK 初始化与清理入口：
+使用语言表的动态应用须在主模块 `.c` 中声明唯一一组 SDK 入口宏（并在 `exports.map` 导出 `module_init` 与 `module_cleanup`）：
 
 ```c
-MODULE_INIT_DEF(NULL);
-MODULE_CLEANUP_DEF(NULL);
+MODULE_INIT_DEF(NULL)
+MODULE_CLEANUP_DEF(NULL)
 ```
 
-已有业务初始化或清理函数时，将函数作为对应宏的回调参数。SDK 首次初始化先选择显式默认语言，再尝试系统语言。运行期间平台遍历已有模块记录，为模块选择目标语言，失败时显式回到默认语言；不重载模块、不重启后台服务。
+- 首次加载时自动按系统语言选择译文表（目标语言缺失时回退 `default_locale`）。
+- 用户切换系统语言时，平台遍历已加载模块直接切换其语言表，**不重启后台服务、不重置当前阅读或编辑进度**。
+- 页面在 `GUI_APP_MSG_ONSTART` 记录 `page->locale_rev = epd_locale_revision()`，通过 `epd_app_ui_listen(..., EPD_SERVICE_UI_SETTINGS, ...)`（或组合 `EPD_SERVICE_UI_DISPLAY`）以及在 `ONRESUME` 检测到版本号变化时重新调用 `epd_app_text()` 刷新文字。
 
-SDK 清理宏先销毁语言资源，再执行最终业务清理回调。最终清理回调只释放剩余资源，不再查询文字。需要翻译的页面和服务状态在最终卸载前处理完毕。
+### 2. 后台线程严禁读取语言表
 
-页面在 UI 线程保存 `epd_locale_revision()` 的已应用版本。当前页面处理新版本，暂停页面在 `ONRESUME` 更新文字。只更新控件文字，不因为语言变化重置阅读位置、学习会话或下载任务。原始业务文字继续由 `epd_app_text()` 比较，不通过可能已被省略处理的 LVGL 标签内容判断变化。
+::: danger 线程隔离规则
+**后台工作线程绝不能调用 `epd_get_str()` 或操作 LVGL 控件。** 后台服务只保存业务枚举状态码、原始错误码或数据快照，由 UI 线程（页面刷新回调或 `epd_app_background.ui_process`）按当前语言映射为最终提示文字。可参考 [docs/examples/ai_summary/app_main.c](../../examples/ai_summary/app_main.c) 中的 `aisum_status_kind_t` + `status_text_ui()` 模式。
+:::
 
-## 后台结果与摘要
+## 四、构建集成说明
 
-后台只发布业务结果码、参数和原始服务详情；页面持有需要继续显示的结果副本，并按当前语言生成提示。语言变化只重译仍在显示的结果，不重复执行业务请求，也不重新弹出已经关闭的提示。
+- 使用 `epd_dev.py init` 创建的工程已自动配好 `SConscript` 中的 `i18n.add_module_resources(objects, cwd)`，执行 `epd_dev.py check` 或 `epd_dev.py build`（以及仓内 `scons -C modules APPS=<id>`）均会自动校验源表、在 `output/i18n/` 生成 `epd_strings.h` 与 `lang_pack.c` 并编入 `<id>.so`。
+- `i18n/strings.json` 不会原样打入 `.sap` 归档，生成报告位于 `output/i18n/i18n-report.json`。
 
-天气摘要由受管服务的 `ui_process` 唯一发布。回调在同一次锁保护下取得业务快照和版本，再结合语言版本决定是否更新摘要。正常运行返回 `false`；收到 `stopping=true` 后释放自身 UI 资源并返回 `true`，允许服务管理器释放模块引用。后台线程不读取语言表、不操作控件。
+## 相关文档
 
-## 构建与安装
-
-在 `SiFli-EPD-Platform` 平台源码根目录执行以下命令，环境准备见[平台与应用构建](../build/building.md)。翻译表和生成工具已经纳入依赖，正常编译自动更新生成代码。完整 EPD 配套构建示例：
-
-```powershell
-. .\SiFli-SDK\export.ps1
-scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=../boards APPS=all PREINSTALL=weather,books STORAGE_IMAGE=1 -j8
-```
-
-配套 `.sap` 安装包位于 `project/build_sf32lb57-epd-gyd7n6_hcpu/app-packages/`，天气和书架写入同次生成的 `fs_root.bin`。影响公共结构布局或函数契约的变化需要更新 ABI 并重建应用；构建标识仅记录来源配置，见[兼容规则](application-development.md#二进制兼容与公共符号)。
-
-应用的 `SConstruct` 调用 `native_module.configure(repo, firmware, module_dir)`，为 SDK `BuildLibrary` 准备应用生成目录，并过滤固件的专属文字表目录。使用语言表时，`SConscript` 调用 `i18n.add_module_resources(objects, cwd)`，根据应用清单生成翻译代码并加入编译依赖；`exports.map` 保留应用入口和模块初始化、清理符号。可直接参考 `modules/hello/`。
-
-应用自身的生成头文件优先于继承的包含目录，文字标识只依赖应用表及显式合并的共享表。没有翻译表的应用使用普通源码组，不调用 `add_module_resources()`。
-
-生成目录中的 `i18n-report.json` 记录条目数、语言和字符串字节数。安装清单中的 `load_bytes` 表示模块可加载段的跨度；它与 `.so` 文件大小分别统计，不将字符串字节数再次加到已包含这些资源的加载跨度上。
+- [应用清单（app.json）](../reference/app-manifest.md)
+- [界面、输入与系统集成](touch-ui.md)
+- [可验证代码模式集](code-examples.md)

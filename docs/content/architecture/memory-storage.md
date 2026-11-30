@@ -1,72 +1,88 @@
 ---
-title: "内存与存储"
+title: "内存治理与存储体系"
 ---
 
-# 内存与存储
+# 内存治理与存储体系
 
-平台将时间敏感的控制数据与大容量业务数据分开分配。片上 SRAM 支撑内核及有硬件约束的数据，PSRAM 容纳应用、图像、阅读缓存和计算工作区。Flash 保存程序、资源与持久化文件。当前没有把任意运行中对象自动换出到 Flash 的机制。
+在 445.75 KiB HCPU SRAM、13.5 MiB HCPU PSRAM 与 4.375 MiB 内部 LittleFS 的硬件边界内，同时支撑墨水屏 UI、多动态应用、大书阅读缓存和网络/音频任务，要求平台对每一份内存与每一块存储介质都实施显式的所有权与生命周期治理。
 
-## 内存区域与所有权
+## 内存拓扑与隔离原则
 
-| 区域 | 用途 | 分配与释放责任 |
+设备主控侧的 RAM/PSRAM 分区由 `project/sf32lb57-epd-gyd7n6_hcpu/ptab.json` 静态锁定：
+
+| 内存区域 | 地址范围与容量 | 分配归属 | 核心约束 |
+| --- | --- | --- | --- |
+| **HCPU SRAM**（`HCPU_RAM_DATA`） | `0x20000000`，445.75 KiB（`0x6F700`） | RT-Thread 内核、线程栈、互斥锁、DMA 敏感结构 | 稀缺资源；禁止存放大文本、图片、缓存或网络响应 |
+| **ACPU SRAM**（`ACPU_RAM_DATA`） | `0x2006F700`，64 KiB（`0x10000`） | ACPU 内核与计算调度高频状态 | 仅 ACPU 使用 |
+| **HCPU PSRAM**（`PSRAM_DATA`） | `0x60000000`，13.5 MiB（`0xD80000`） | LVGL 对象池、动态应用模块代码/数据、阅读缓存、跨核共享缓冲、网络/音频缓冲 | 动态应用大块数据首选；分配失败**绝不回退到 SRAM** |
+| **ACPU PSRAM**（`ACPU_PSRAM`） | `0x60D80000`，2.5 MiB（`0x280000`） | ACPU 计算组件私有工作区（文档 ≤ 1 MiB、字体 ≤ 704 KiB） | 与 HCPU 物理隔离，由各计算组件硬配额管控 |
+
+::: warning 单向分配纪律
+`epd_app_alloc(..., EPD_APP_PSRAM)` 在 PSRAM 不足时直接返回 `NULL`，绝不悄悄降级到 SRAM。若把几百 KiB 的业务缓冲回退到 445.75 KiB 的 HCPU SRAM，将直接导致内核线程、中断栈或蓝牙/Wi-Fi 控制块分配失败而整机宕机。
+:::
+
+## 记账式内存治理（`epd_memory_manager`）
+
+平台通过 `RT_USING_MEMHEAP_OWNER` 钩子将 `rt_malloc` / `lv_malloc` 与 `epd_app_alloc()` 统一纳入归属记账，同时**不导出未记账的标准 libc `malloc`/`free`**，并在构建期与 Stage B 预检中严格拦截 32 个平台内部记账结算与受信任上下文原语（`PRIVATE_MEMORY_IMPORTS`，如 `epd_memory_credit_*`、`epd_memory_*_trusted`、`rt_memheap_owner_transfer*`）。动态应用的大块业务缓冲应通过 `epd_app_alloc(..., EPD_APP_PSRAM)` 分配，由统一记账层（`src/platform/epd_memory.h`、`epd_memory_manager`）跟踪归属与峰值：
+
+### 内存作用域（Scope）
+
+| 作用域 | 典型归属对象 | 释放与审计特性 |
 | --- | --- | --- |
-| HCPU SRAM | 内核对象、控制结构、硬件要求的工作区与部分线程栈。 | 内核、驱动或创建对象的模块释放。不能通过增加阅读缓存挤占此区域。 |
-| HCPU PSRAM 分区，13.5 MiB | 应用模块、大块业务数据、图像和阅读缓存。 | 实际应用池需扣除静态区及其他专用堆；应用使用 `epd_app_alloc` / `epd_app_free` 配对管理。 |
-| LVGL 专用堆 | 控件、布局及 LVGL 内部对象。 | 用 LVGL 对象生命周期和分配器管理，不能与应用内存释放接口混用。 |
-| ACPU PSRAM 分区，2.5 MiB | 解码、字体、排版组件的私有上下文及工作区。 | 组件预算与公共计算调度共同约束，CLOSE 时释放。 |
-| ACPU 片上 RAM，64 KiB | ACPU 固件运行所需的片上数据。 | 由配套链接配置划分。 |
-| 跨核共享缓冲 | 请求、输入输出、页面像素的跨核访问。 | HCPU 客户端拥有，ACPU 在约定生命周期内借用；完成缓存同步后才能换所有者。 |
+| `APP` | 动态应用级常驻配置与状态 | 随模块卸载全部审计归零 |
+| `PAGE` | 单页面内业务模型与临时视图缓冲 | 页面 `ONSTOP` 时应完整回收 |
+| `TASK` | 后台工作线程与异步操作缓冲 | 随受管操作完成或取消释放 |
+| `SERVICE` | 常驻后台服务（如音乐、日历提醒、书架缓存） | 支持压力协调器触发 `flush()` 后有序回收 |
+| `CLEANUP` | 延迟清理队列中待远端确认的共享缓冲 | 待 `CLOSE` 成功后立即释放 |
+| `SHARED` | 跨核计算共享缓冲（32 字节对齐） | 归属 HCPU，远端仅在活跃会话内借用 |
+| `CREDIT` | 显式申请的活动内存额度（`epd_memory_credit_t` / `epd_resource_credit_t`） | 用于重型操作前预先向资源治理层声明峰值需求 |
 
-地址和容量以 源码：`project/sf32lb57-epd-gyd7n6_hcpu/ptab.json` 为准。分区容量、某个内存池的空闲量和可分配的最大连续块是不同指标，不能只根据 PSRAM 总剩余量判断一次大块分配一定成功。
+### 资源准入与压力回收
 
-`epd_app_alloc(..., EPD_APP_PSRAM)` 失败时返回空指针，不回退占用 SRAM。`realloc` 成功前保留原指针，释放仍使用同一分配体系。接口用法见[应用内存](../development/application-memory.md)。
+1. **分级准入与 1 MiB 安全余量**：`epd_resource` 按操作优先级评估剩余空间。在 `src/platform/epd_memory_sdk.c` 中，对 `NEARBY` 与 `OPTIONAL` 等非关键预取任务强制保留 **1 MiB 平台安全余量**，防止后台预取耗尽前台交互或弹窗所需内存。
+2. **三级确定性压力回收与按代状态追踪**：当高优先级请求或前台应用面临内存紧张时，压力协调器（`src/platform/app_memory_pressure.c`）暂停新的后台自动加载，并按固定三层顺序回收（整轮回收超时上限 `APP_MEMORY_PRESSURE_TIMEOUT_MS = 5000 ms`）：
+   - 第一层：通过 `epd_resource_reclaim()` 回收已注册的可重建资源缓存；
+   - 第二层：通过 `app_modules_reclaim()` 淘汰空闲的 `EPD_APP_BG_STATE` 留存应用实例（卸载前自动捕获其检查点）；
+   - 第三层：按策略挑选声明 `reclaimable` 且无活跃 `callers`、`reclaim_holds`、`cleanup_holds` 或未完成后台任务的目录后台服务（前台应用及正在播放的音乐等受保护服务不会被强杀），先调用 `flush()` 保存状态，再停止服务并卸载模块。
+   - **按代历史表与唤醒**：协调器维护 8 槽有界历史表（`PRESSURE_HISTORY_COUNT = 8`）并导出 `app_memory_pressure_query_generation(generation, &out)`，使并发分配失败的调用方可精准查询所属代数结果而不受新一轮回收或超额拒绝覆盖；每轮回收结束时自动通知 `EPD_SERVICE_UI_FONT` 唤醒因内存挂起的字体请求。
+3. **碎片边界意识**：分配失败后平台会在 `epd_memory_sdk.c` 中扫描完整空闲链表核验连续块碎片（与压力准入保持一致）；即便累计释放总量达标，大块连续分配仍可能受堆碎片影响，大尺寸操作应优先采用分块流式处理并在任务前通过受管资源接口申请活动额度。
 
-## 预算与优先级
+## 冷状态检查点（`epd_cold_state` 与 `epd_checkpoint_*`）
 
-阅读缓存上限分别为排版 2 MiB、图片 2 MiB、页面帧 6 MiB，并保留应用可用内存余量；这些上限按需使用，不构成静态预留。文档转换的 ACPU 私有预算最多 1 MiB，字体远端会话最多 704 KiB（含远端状态、16 KiB 协作线程栈、控制结构预留和算法分配）。共享输入输出另计，因此不能只相加组件私有预算来推算整机峰值。
+为了支持应用在内存紧张时安心释放常驻内存、并在用户再次返回时迅速恢复上下文，平台分层提供常驻持久化存储后端与动态应用检查点协议：
 
-发生分配压力时，阅读器先释放窗口外缓存，再请求平台回收后台服务。平台排除前台应用、正在被调用的服务和没有声明可回收的服务。音乐播放等仍在工作的业务通过服务引用和活动保持受到保护；平台没有按应用名称强制杀进程的机制。
+- **常驻存储后端（`epd_cold_state`，仅固件内部可用）**：分配 **16 个固定槽位**，单槽上限 **4,096 字节**，带校验头与版本标记，防止无节制写爆内部 Flash。`epd_cold_state_*` 不向动态 `.sap` 模块导出。
+- **动态应用协议（`epd_checkpoint_*`，`epd_cold_runtime.h`）**：动态应用注册 `capture` / `restore` / `detach` 回调（有效载荷上限 **4,084 字节**，`4096 - 12` 字节头），修改业务状态前调用 `epd_checkpoint_changed()` 并声明 `EPD_APP_BG_STATE`；当实例被淘汰或模块关闭时，由平台在 GUI 线程经 `app_background_prepare_close()` 自动调用 `capture()` 落盘，下次拉起时再经 `restore()` 无缝续接。
 
-当前明确接入可回收声明的后台应用是天气。其他应用必须通过受管服务的 `epd_service_set_reclaimable()` 接入，且在回收前完成保存。未接入的后台内存不会被强行释放。
+详见[受管异步操作与冷状态](../development/managed-operations.md)与 [ADR-009](decisions/009-memory-accounting-and-cold-state.md)。
 
-| 回收阶段 | 平台行为 | 结束条件 |
-| --- | --- | --- |
-| 请求 | 记录需要的可用量、请求序号和是否由实际分配失败触发。 | 当前容量已满足时直接返回；超过池容量的请求直接结束。 |
-| 选择 | 逐步寻找声明可回收的后台服务，跳过前台和在途使用者。 | 找到候选或已无候选。 |
-| 保存与停止 | 请求 flush，确认没有新的业务、调用和保护引用，再停止服务。 | worker、UI 清理和模块引用全部结束才算真正释放。 |
-| 完成 | 检查空闲量。 | 达到目标、候选耗尽或五秒超时。结果分别报告。 |
-| 恢复 | 空闲量达到带余量的水位并稳定后，允许后台重新装载。 | 避免刚释放就立即恢复，形成反复装载。 |
+## 双存储卷体系与介质隔离
 
-实现见 源码：`src/platform/app_memory_pressure.c` 与 源码：`src/services/app_service.c`。状态为“已请求停止”不表示内存已经释放。
+平台提供两个独立的文件系统卷，由 `src/services/storage.c` 与 `storage_file.c` 统一抽象和仲裁：
 
-## 文件布局
+| 存储卷 | 挂载路径 | 文件系统与容量 | 定位与典型内容 |
+| --- | --- | --- | --- |
+| **内部存储** | `/flash` | LittleFS，4.375 MiB | 掉电可靠、常驻在线；存放系统设置、核心预装应用、日历/账号等小体积高可靠数据 |
+| **外部 TF 卡** | `/sdcard` | FAT32，支持大容量扩展 | 可热插拔与 USB 导出；存放电子书、音乐、图片、笔记附件、外置字体及大容量动态应用 |
 
-| 内容 | 内部存储 | TF 卡 |
-| --- | --- | --- |
-| 应用程序与资源 | `/flash/apps/<id>` | `/sdcard/.epd/apps/<id>` |
-| 应用标准业务数据 | `/flash/data/<id>` | `/sdcard/.epd/data/<id>` |
-| 应用可重建缓存 | 通过 `storage_app_path` 的缓存类别取得。 | 通过相同接口按安装卷取得。 |
-| 笔记库 | 应用程序可安装在内部存储。 | 笔记业务库固定在 `/sdcard/Notes`。 |
-| 日历提醒 | `/flash/system/reminders/calendr.bin` | 安装在 TF 卡也沿用该系统记录。 |
+### 原子写入、版本签名与会话保护
 
-程序路径和业务数据路径不要求相同。卸载应用保留业务数据的规则只适用于安装器负责的目录，具体应用还可能使用上表列出的专用路径。完整应用操作见[应用使用手册](../user/application-guide.md)。
+- **安全提交**：关键配置与索引文件不得直接覆写原文件，应通过 `storage_file` 的临时文件写入 + 原子提交语义落盘，避免意外断电造成半截 JSON 或损坏索引。
+- **短锁原则**：后台大文件读写应按块（例如 4 KiB）分段持有存储锁，严禁在纯内存计算或网络等待期间持有存储锁，否则会阻塞前台界面或拔卡响应。
+- **内容签名与卡会话分工**：`storage_file_signature()`（32 位 FNV-1a 哈希）与 `storage_path_revision()` 用于检测文件内容变更与缓存失效（弥补 LittleFS 无 `mtime`）；而防止 TF 卡拔出/换卡或切换 USB 读卡器后写入错位介质由 `storage_card_session()`、`storage_session_valid()` 及 `storage_file_replace_session()` / `storage_file_import_session()` 保障。
 
-## 文件版本、锁和持久化
+### 选择性 TF 卡释放与 USB 读卡器模式
 
-公共存储锁保护一次必要的文件操作及发布动作；分段复制、转换、校验和内存解析不会整段占住公共锁。应用保留存储会话和文件版本，在下一段操作前检查是否仍有效。文件签名可与文件修改版本绑定复用；外部改写、重新挂载和替换后，旧验证结果不再直接使用。
+开启 USB 读卡器模式后，主机独占访问 TF 卡扇区。平台对动态应用默认执行**全量停服卸载**，仅通过显式 opt-in 的**选择性 TF 释放协议（`bool epd_app_release_tf(epd_service_t *service, uint32_t release_id)`）**保留满足全部条件的 Flash 应用：
 
-设置先在内存中生效，由串行后台任务保存，失败状态回传界面。需要原子替换的记录先写临时文件，检查写入与同步结果，再发布正式文件。保存完成前关机流程需要等待 flush，界面不能把“接受了保存请求”当作已经落盘。
+1. 默认情况下，**所有动态应用（无论装在 `/sdcard` 还是 `/flash`）**都会先退出页面、停止后台服务并卸载模块，确保彻底释放 TF 卡文件句柄；
+2. 仅当动态应用同时满足（a）安装在内部 Flash（`STORAGE_FLASH`）、（b）仅有单个活跃根服务且无辅助服务、（c）导出 `bool epd_app_release_tf(epd_service_t *service, uint32_t release_id)` 并在关闭所有 TF 句柄后针对 `release_id` 返回 `true` 时（例如正在播放内部 Flash 音频的音乐服务），该应用可与常驻固件核心服务一起**保持不被中断**；
+3. 主机安全弹出磁盘并关闭 USB 读卡器后，系统自动重新挂载 `/sdcard` 并递增卡会话代数，应用即可恢复访问。
 
-字体导入分段复制时同时计算内容签名；完整校验属于新字体安装流程。已安装字体启动时利用安装记录、大小及关键头部执行轻检查。轻检查不能发现所有大小和头部都未变的离线改写；实际解析仍会报告读取或格式错误。
+## 相关文档
 
-## TF 卡与 USB 所有权交接
-
-1. 开启读卡器或拔卡时，平台使旧 TF 卡会话失效，禁止新任务继续使用旧路径。
-2. 应用停止相关请求、关闭文件、退出需要 TF 程序的页面，并释放程序引用。后台完成后由界面维护步骤结束清理。
-3. 卡上文件系统退出本机使用后，USB 大容量存储才接管块设备；USB 工作期间持有电源约束。
-4. 关闭读卡器后停止 USB 访问，重新挂载 TF 卡，产生新的会话和文件有效性状态。
-5. 用户确认加载卡上应用后才发布对应应用入口。锁屏期间不弹出该确认框，解锁后再处理有效请求。
-
-等待旧使用者退出期间保留保护引用，不能因为等待超时就强制释放。迁移某个应用的数据失败只限制该应用，其他正常应用及卸载入口仍可用。发生持续存储故障时按照[问题排查](../troubleshooting/troubleshooting.md)确认状态，再决定重插卡或恢复。
-
-主要接口与实现：源码：`src/services/storage.h`、源码：`src/services/storage_file.c`、USB 读卡器（源码：`src/services/usb_card_reader.c`）、应用安装器（源码：`src/ui/platform/`）。
+- [应用内存与资源准入](../development/application-memory.md)
+- [应用存储与持久化](../development/application-storage.md)
+- [存储与文件 API](../reference/api-storage.md)
+- [ADR-002：内存分区策略](decisions/002-memory-partitioning.md)
+- [ADR-009：记账内存治理与冷状态检查点](decisions/009-memory-accounting-and-cold-state.md)

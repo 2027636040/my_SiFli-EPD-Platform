@@ -1,72 +1,88 @@
 ---
-title: "图像与字体"
+title: "图像、图标与阅读字体"
+description: "管理动态应用图标（icon.ezip）、随包资源文件、受管公共图片缓存、界面缩放字体与异步阅读字体。"
 ---
 
-# 图像与字体
+# 图像、图标与阅读字体
 
-应用自有资源与源码一起放在 `modules/<id>/`，随 `.sap` 安装。平台公共图标和字体由主固件提供；应用通过接口引用公共资源，私有内容通过安装路径访问。本页构建及图标生成命令在 `SiFli-EPD-Platform` 平台源码根目录执行。
+动态应用的私有图标与资源随 `.sap` 打包安装；平台系统图标、MiSans 界面字体与全局阅读字体由固件统一托管，通过公开接口访问。
 
-## 随应用打包文件
+## 一、应用图标与随包资源
 
-普通应用的打包入口收集 `assets/` 和 `res/`，去掉这一级目录名后合并到包内 `res/`。例如 `assets/data.json` 和 `res/cover.ezip` 分别安装为 `res/data.json` 和 `res/cover.ezip`。同名或文件与目录的路径冲突会报错，大小写不同的同名也属于冲突。入口图标 `assets/icon.png` 单独处理。放入资源后执行 `scons -C modules APPS=<id>`。
+在应用工程中放入资源后，无论使用 `python tools/epd_dev.py build`（独立 SDK / 仓内通用）还是 `scons -C modules APPS=<id>`，构建器均按统一规则打包：
 
-应用入口图标使用 `assets/icon.png`，构建工具调用 SDK 转换为包根的 `icon.ezip`。图标来源和授权保存在应用自己的 `assets/icon.source.json`、`assets/icon.LICENSE.txt`。天气、书架和单词还通过 源码：`tools/native_apps.py` 收集专用资源；新增普通应用从通用资源目录开始即可。
+- **应用入口图标**：放置在 `assets/icon.png`，构建时自动调用 SDK `ezip.exe` 转为包根目录的 `icon.ezip`（同时校验 LVGL 9 EZIP 头与尺寸一致性）。仓内 `scons -C modules` 强制要求配套 `assets/icon.source.json` 与 `assets/icon.LICENSE.txt` 记录来源与许可；独立 SDK 工程同样建议保留。
+- **其他只读资源**：`assets/`（除 `icon.png`）与 `res/` 中的所有文件去除顶层目录名后合并到安装包的 `res/` 目录（禁止同名冲突或仅大小写不同的重名冲突；仓内 `native_apps.py` 会在打包期拦截，独立工程通过 `epd_dev.py build` 构建时请自行避免仅大小写不同的文件名）。
 
-运行时查询资源路径：
+运行时按安装卷读取包内资源：
 
 ```c
-#include "storage_file.h"
+#include "services/storage_file.h"
 
-static bool image_path(char *path, size_t size)
+static bool get_cover_path(char *out, size_t cap)
 {
-    return storage_app_path(path, size, "myapp",
-                            STORAGE_APP_CODE, "res/cover.ezip");
+    return storage_app_path(out, cap, "myapp", STORAGE_APP_CODE, "res/cover.ezip");
 }
 ```
 
-EZIP 是 SDK 的压缩图像格式。通用 `res/` 收集保留文件内容，不会把任意 PNG 自动转换为 EZIP；需要压缩图像时使用 SDK 转换器，参数和 LVGL V9 文件头校验可参考 `native_apps.py` 的 `add_package()`。JPEG、PNG 等外部文件按格式解码，相关源码在 源码：`modules/common/image/`。
+## 二、受管公共图片显示（`platform/app_image.h`）
 
-## 显示和释放图像
+在 **UI 线程**为 `lv_image` 控件绑定压缩图像，平台公共图片组件会自动处理像素缓存与跨控件引用共享，无需应用自建图片淘汰器：
 
-在 UI 线程为 `lv_image` 控件调用 `epd_app_image_set(image, path, fallback)`，接口位于 源码：`src/ui/platform/app_image.h`。成功后组件为该控件保留压缩图像；传入 `NULL` 路径使用固件后备图像，相同来源不会重复触发重绘。
+```c
+#include "platform/app_image.h"
 
-页面 `ONPAUSE` 时调用 `epd_app_image_release()`，在 `ONRESUME` 时重新设置图像。删除控件也会自动释放。若路径位于 TF 卡，会话失效后停止读取并释放引用；应用不能在卸载卷后继续保留文件访问任务。
+/* 在 GUI_APP_MSG_ONRESUME 绑定图像（path 为 NULL 时使用 fallback 图像描述符） */
+epd_app_image_set(page->cover_img, path, &default_cover_dsc);
 
-## 界面字体
+/* 在 GUI_APP_MSG_ONPAUSE 与 ONSTOP 释放引用（删除控件时也会自动释放） */
+epd_app_image_release(page->cover_img);
+```
 
-按钮、标题和说明文字使用 `epd_app_font_role()` 返回的角色字体，随系统界面缩放调整。合成粗体、斜体可通过 `epd_app_font_style()` 取得；这些返回值由平台拥有，应用不释放。
+若图像位于 TF 卡，拔卡或交接 USB 读卡器使会话失效后，应用须停止读取并调用 `epd_app_image_release()`（内部 `/flash` 图像按路径修订号缓存，不受无关卷代数变化误失效；当共享图片缓存达到容量上限时，组件会自动尝试回收未引用条目后再重试）。
 
-用角色字体实际度量布局，并在界面尺度变化时重新排版。示例见触摸示例（源码：`modules/hello/hello.c`）与[界面输入和字体](application-development.md#界面输入和字体)。
+### 图像硬件加速与 JPEG 解码（`platform/epd_image.h`）
 
-## 阅读字体
+除受管 `lv_image` 控件外，`platform/epd_image.h` 向动态应用导出三组硬件加速图像原语（SVG 解码由 ACPU 组件 `epd/reader-image-svg` 内部提供，不向 HCPU 动态应用导出 `epd_svg` 接口）：
 
-阅读正文可以选用内置 MiSans 或用户安装的静态 TrueType `.ttf`。字体可从网页或设备字体管理页面安装，单个文件最大 32 MiB，安装目标为内部存储或 TF 卡。安装、预览和切换见[设备管理](../getting-started/device-management.md#字体和服务设置)。
+- **JPEG 硬件解码**：`epd_image_jpeg_layout()` 与 `epd_image_jpeg_decode()` 在工作线程同步解码 baseline YCbCr 4:2:0 JPEG（输入缓冲 32 字节对齐并向上填充至 32 字节边界，工作/输出缓冲 64 字节对齐）。
+- **EPIC 灰度裁剪缩放与抖动**：`epd_image_epic_gray_transform()` 支持对 L8 源缓冲执行硬件裁剪缩放，输出 L8 或带可选 Floyd-Steinberg 抖动的打包 4bpp 灰度（`dst` 须 32 字节对齐且 `dst_capacity >= RT_ALIGN(dst_h * dst_stride_bytes, 32)`，硬件不可用或未对齐时自动回退软件路径）。
+- **EZIP LZ4 硬件解压**：`epd_image_ezip_lz4_decompress()` 利用 SF32LB57X 硬件解压 2 KiB 滑窗 LZ4 块（`input` 须 4 字节对齐且前置 `uint32_t lz4_len`，`output` 须 32 字节对齐）。
 
-应用在打开新的阅读会话时调用一次 `epd_app_reading_font_begin()`，然后读取实际字体 ID 和 revision。字体 ID 是稳定目录标识，不是列表下标；同一 ID 内容变化时 revision 也可能变化，复用排版前比较两者。
+## 三、界面字体与阅读字体
 
-UI 线程调用 `epd_app_reading_font_create(family, size, weight, &identity, &fallback)` 创建异步阅读字体。`family` 是目录 ID；返回字体由应用拥有，`fallback` 返回 NULL。返回对象后，界面仍需等待 `epd_app_font_status()` 为 1 才使用度量；字形像素通过准备接口排队，并检查对应就绪状态。已经确认缺字时才使用远端 MiSans 补字，加载等待和来源错误不按缺字处理。
+### 1. 界面字体（同步、平台持有）
 
-后台排版使用 `epd_app_font_metrics()` 读取度量副本，合成时用 `epd_app_font_glyph_acquire()` 获取带有效期的字形数据，完成后调用 `epd_app_font_glyph_release()`。移除控件和绘制引用后，再以 `epd_app_font_destroy()` 释放字体。来源、字号、字重和版式版本共同决定缓存是否可复用，不能只比较字体指针。
+菜单、标题、按钮与正文说明优先使用随全局缩放自动调整的角色字体：
 
-`epd_app_font_create()` 仍提供同步的系统界面 MiSans，只接受 `family=0`；需要外置阅读字体时使用上述阅读专用创建入口。完整参数、引用及线程契约见 源码：`src/ui/platform/epd_app_font.h`，字体供数与 ACPU 流程见[阅读架构](../architecture/reading-architecture.md)。
+```c
+const lv_font_t *title_f = epd_app_font_role(EPD_FONT_TITLE);
+const lv_font_t *bold_f  = epd_app_font_style(EPD_FONT_BODY, EPD_FONT_STYLE_BOLD);
+```
 
-## 重新生成平台图标
+返回指针由平台持有，应用**不得销毁**。确需自定义字号的系统 MiSans 界面字体时，在 UI 线程调用 `epd_app_font_create(0, size, weight, &identity, &fallback)`（`identity` 与 `fallback` 指针均须非 `NULL`），并在移除控件引用后配对调用 `epd_app_font_destroy()`。
 
-平台图标源文件及映射位于 源码：`assets/icons/`，应用图标位于各自 `assets/`。从 SVG 重新生成 PNG 需要 Node.js、npm 和 `sharp`。以下示例使用 Node.js 22.x 与 `sharp` 0.34.4。
+### 2. 异步阅读字体（`platform/epd_app_font.h` / `platform/epd_reader_font.h`）
 
-在平台源码根目录安装本地图标依赖并确认可加载：
+阅读正文使用用户选定的内置 MiSans 或外置静态 TrueType（`.ttf`，上限 32 MiB，仅支持 `glyf` 轮廓，不支持 CFF）。完整接入步骤：
+
+1. **新阅读会话初始化**（UI 线程）：调用一次 `epd_app_reading_font_begin()`（或辅助封装 `epd_reader_font_begin()`），随后读取 `epd_app_reading_font_id()`（稳定目录 ID）与 `epd_app_reading_font_revision()`（内容版本号），复用缓存前须同时比对两者（也可用 `epd_reader_font_fingerprint()` 生成联合指纹）。
+2. **创建异步字体**（UI 线程）：先可选检查 `epd_app_reading_font_can_create()`（当平台正在执行协同内存压力回收时该函数会暂时返回 `false`，调用方应让出 UI 循环等待回收完成信号后再重试），再调用 `epd_app_reading_font_create(family_id, size, weight, &identity, &fallback)`（`identity` 与 `fallback` 须非 `NULL`）；创建成功不代表度量或字形已就绪，且 ACPU 端内存紧张时框架会自动淘汰空闲的远端字体源会话以腾出配额。
+3. **等待就绪与准备字形**：在 UI 步进或定时器中检查 `epd_app_font_status(font)`（`-3` 即 `EPD_APP_FONT_NO_MEMORY` 内存不足，可配合 `epd_app_font_retry_memory()` 重试；`-2` 即 `EPD_APP_FONT_PIN_PENDING`；`-1` 失败；`0` 加载中；`1` 就绪，**切勿忙等**）；使用 `epd_app_font_prepare()` / `epd_app_font_prepare_text()` 排队准备所需字形并检查 `epd_app_font_glyph_ready()`，整页常驻锁定可使用 `epd_app_font_page_create()` / `epd_app_font_page_pin()` / `epd_app_font_page_release()`。
+4. **排版、获取字形与销毁**：工作线程用 `epd_app_font_metrics()` 获取线程安全度量快照，合成时严格配对 `epd_app_font_glyph_acquire()` / `epd_app_font_glyph_release()`；退出阅读会话移除全部控件与绘制引用后调用 `epd_app_font_destroy(font)`。
+
+## 四、平台维护者：从 SVG 批量重生成 PNG 图标
+
+普通应用与固件构建直接使用已有 PNG，无需安装 Node.js。仅当修改仓库内 SVG 图标源文件（`assets/icons/` 或各应用 `assets/`）时，在仓库根目录安装 `sharp@0.34.4` 并执行生成脚本：
 
 ```powershell
 npm install --no-save --package-lock=false sharp@0.34.4
-node -e "console.log(require('sharp').versions.sharp)"
-```
-
-再按修改范围选择生成器：
-
-```powershell
 node tools/generate_ui_icons.cjs
 node tools/generate_app_icons.cjs --apps hello
-node modules/weather/tools/generate_icons.cjs
 ```
 
-应用图标命令中的 `hello` 替换为实际 ID，多个 ID 以逗号分隔；省略 `--apps` 会生成所有具备 SVG 来源的应用图标。系统图标 PNG 由 源码：`assets/SConscript` 转为固件 EZIP C 资源。普通固件与应用构建使用已有 PNG，无需安装这组 Node.js 依赖。
+## 相关文档
+
+- [平台接口总览与导出规则](../reference/api-reference.md)
+- [阅读引擎与异构计算](../architecture/reading-architecture.md)
+- [阅读字体组件](../../../components/compute_reader_font/README.md)

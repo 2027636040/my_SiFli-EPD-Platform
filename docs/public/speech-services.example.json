@@ -7,7 +7,7 @@
       "provider": "ali",
       "enabled": true,
       "secret": "replace-with-api-key",
-      "workspace": "replace-with-beijing-workspace",
+      "workspace": "",
       "voice": "longanyang",
       "rate": 1
     }

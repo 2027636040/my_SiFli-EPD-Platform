@@ -1,219 +1,212 @@
 ---
-title: "应用生命周期"
+title: "应用生命周期与后台服务"
+description: "掌握动态应用前台页面回调（ONSTART/ONRESUME/ONPAUSE/ONSTOP）、多页面导航、受管后台线程、UI 分步服务、停止协议与留存策略。"
 ---
 
-# 应用生命周期
+# 应用生命周期与后台服务
 
-## 核心概念
+SiFli-EPD-Platform 将动态应用的运行实体划分为**前台页面**与**受管后台服务**两部分，两者共享同一个动态模块（`<id>.so`）的引用计数。只要页面尚未退出、后台线程尚未返回或仍有在途受管回调，平台就不会执行 `dlclose()` 卸载模块代码。
 
-动态应用可以在前台显示页面，也可以在后台运行任务。平台会管理应用的加载、运行和卸载，确保资源正确释放。
+::: tip 线程铁律
+- **所有 LVGL 对象创建、修改、销毁、字体查询与 `epd_get_str()` 只能在 UI 线程调用。**
+- **所有阻塞性网络请求、长耗时解析、文件重型 I/O 必须在受管后台工作线程执行**，通过加锁快照 + `epd_service_ui_request()` 驱动 UI 线程更新。
+:::
 
-## 网络访问
+## 一、前台页面生命周期
 
-所有网络请求都通过统一的网络服务。不要自己去连接 Wi-Fi 或蓝牙，直接用 `network.h` 的接口就行。
+应用由 `app_main(intent_t intent)` 启动，注册首个页面的消息回调并声明页面私有状态大小（由 `app_fwk` 管理分配）：
 
-### 检查网络状态
+```text
+app_main(intent)
+   └─▶ GUI_APP_MSG_ONSTART   创建控件、分配页面业务缓冲、监听缩放/语言与按键
+         └─▶ GUI_APP_MSG_ONRESUME  页面可见：加载图片资源、按需重排与刷新显示
+               │   ▲
+               ▼   │  （切至子页 / 锁屏 / 切出前台 ↔ 返回本页）
+         GUI_APP_MSG_ONPAUSE       页面不可见：释放页面图片引用、暂停临时轮询
+               │
+               ▼  （用户返回退出 / 框架关闭页面）
+         GUI_APP_MSG_ONSTOP        停止定时器、释放页面业务内存、解除后台订阅
+```
+
+### 页面回调规范与常见陷阱
+
+| 回调 | 推荐职责 | 注意事项 |
+| --- | --- | --- |
+| `GUI_APP_MSG_ONSTART` | 初始化页面状态结构体（`gui_app_this_page_memory()`）、`epd_app_header()`/`epd_app_set_immersive()`、创建控件与 `epd_app_ui_listen()`。 | 若关键初始化失败，在返回前调用 `epd_app_page_start_failed(err)` 通知导航层安全回收，不拖累常驻后台服务。 |
+| `GUI_APP_MSG_ONRESUME` | 调用 `epd_app_image_set()` 绑定图片；比对 `page->scale_rev` 与 `epd_ui_scale_revision()` 及 `epd_locale_revision()` 决定是否重排和重译。 | **不要**用函数内 `static` 局部变量记录 `scale_rev`，必须保存在页面实例结构体中，否则重新打开页面会漏掉重排。 |
+| `GUI_APP_MSG_ONPAUSE` | 调用 `epd_app_image_release()` 释放图片缓存引用，暂停非必要的界面定时器。 | 页面对象本身仍存活，不要在此销毁控件。 |
+| `GUI_APP_MSG_ONSTOP` | 删除本页创建的 `lv_timer_t`、释放 `epd_app_alloc()` 申请的业务缓冲、解除 `epd_app_background_unsubscribe()`，将指向本页的全局指针置空。 | 页面关闭后平台禁止普通 LVGL 回调再执行；LVGL 控件随屏幕自动销毁，无需在 `ONSTOP` 后再访问控件指针。 |
+
+### LVGL v9 定时器规范
+
+平台使用 **LVGL v9**，`lv_timer_t` 是不透明结构体，获取上下文必须使用 `lv_timer_get_user_data(timer)`（不可访问 LVGL v8 的 `timer->user_data`）：
 
 ```c
+#include <stdbool.h>
+#include "platform/epd_app.h"
+
+typedef struct {
+    bool active;
+    lv_obj_t *status_label;
+} my_page_t;
+
+static void on_poll_timer(lv_timer_t *timer)
+{
+    my_page_t *page = lv_timer_get_user_data(timer);
+    if (!page || !page->active) {
+        return;
+    }
+    epd_app_text(page->status_label, "已更新");
+}
+```
+
+### 多页面导航
+
+- 打开子页面：`gui_app_create_page_for_app_ext("myapp", "detail", detail_msg_handler, NULL, sizeof(detail_page_t));`（参数结构体须提前完整声明，再取 `sizeof(...)`）。
+- 返回上一级：`gui_app_goback();`，并通过 `epd_app_input_back(screen, back_btn)` 将系统返回手势/按键绑定到标准返回按钮。
+
+---
+
+## 二、受管后台服务（`epd_app_background`）
+
+需要在页面关闭后继续执行下载、定时刷新、AI 流式调用、媒体播放或向内容看板发布摘要的应用，应接入平台受管服务管理器，**禁止自行裸建不受管的 `rt_thread_create()` 线程**。
+
+### 1. 清单与符号导出
+
+1. 在 `app.json` 声明 `"background": true`；
+2. 在 `exports.map` 的 `global:` 段导出 `epd_app_background`；
+3. 在 C 源码文件作用域直接定义 `const epd_background_t epd_app_background = { ... };`。
+
+::: warning 强制参数范围（越界会被直接拒绝启动）
+当设置 `.run` 工作线程时，服务管理器（[app_service.c](../../../src/services/app_service.c#L1077-L1078)）严格校验：
+- `.stack_size`：必须在 **`2048`～`32768`** 字节之间（栈自动分配自 PSRAM）；
+- `.priority`：必须在 **`20`～`RT_THREAD_PRIORITY_MAX - 1`** 之间（推荐 `24`；填 `10` 会导致 `app_service_start()` 拒绝启动、记录 `stage=worker_config rc=-10` 即 `-RT_EINVAL` 并返回 `NULL`）。
+:::
+
+### 2. 完整工作线程 + UI 步进 + 停止回调模式
+
+```c
+#define LOG_TAG "bgdemo"
+#include <rtdbg.h>
+#include "services/app_service.h"
 #include "services/net/network.h"
 
-// 检查网络是否可用
-if (network_ready()) {
-    // 可以发起网络请求
-    make_http_request();
-}
-
-// 获取详细状态
-network_snapshot_t state;
-network_snapshot(&state);
-
-if (state.ready) {
-    // ready = true 表示有可用网络
-    // source 表示用的是 Wi-Fi 还是蓝牙网络共享
-    LOG_I("app", "Network ready, source=%d", state.source);
-}
-```
-
-::: tip 网络选择策略
-平台自动选择最优网络：
-- 优先使用 Wi-Fi
-- Wi-Fi 不可用时自动切换到蓝牙网络共享（如果已连接）
-:::
-
-### 监听网络变化
-
-后台任务可以订阅网络变化事件：
-
-```c
-// 创建事件对象
-struct rt_event network_event;
-rt_event_init(&network_event, "myapp_net", RT_IPC_FLAG_FIFO);
-
-// 订阅网络变化
-uint32_t token = network_subscribe(&network_event, 1);
-if (token == 0) {
-    // 订阅失败
-    return -1;
-}
-
-// 在工作线程中等待事件
-while (!stopping) {
-    rt_uint32_t events;
-    rt_event_recv(&network_event, 1, RT_EVENT_FLAG_OR | RT_EVENT_FLAG_CLEAR,
-                  RT_WAITING_FOREVER, &events);
-    
-    // 网络状态变化，重新检查
-    network_snapshot_t state;
-    network_snapshot(&state);
-    
-    if (state.ready) {
-        // 网络恢复，重试请求
-        retry_failed_requests();
-    }
-}
-
-// 清理
-network_unsubscribe(token);
-rt_event_detach(&network_event);
-```
-
-::: warning 注意
-`network_unsubscribe()` 返回后才能删除事件对象。这样能确保不会再收到事件通知。
-:::
-
-## 后台任务
-
-应用可以在页面关闭后继续运行后台任务，比如下载数据、处理文件等。
-
-### 创建后台服务
-
-在 `app.json` 中声明：
-
-```json
+static void on_stop_signal(void *ctx)
 {
-  "id": "myapp",
-  "background": true
+    /* 收到停止请求时立即通知正在阻塞的 AI / HTTP / 计算任务取消 */
+    (void)ctx;
 }
-```
 
-实现后台服务：
+static void my_service_run(epd_service_t *service)
+{
+    epd_service_on_stop(service, on_stop_signal, NULL);
+    LOG_I("background worker started");
 
-```c
-static void my_service_run(epd_service_t *service) {
-    LOG_I("myapp", "Service started");
-    
     while (!epd_service_cancelled(service)) {
-        // 等待事件（1 秒超时）
-        uint32_t events = epd_service_wait(service, 1000);
-        
+        /* 超时单位为 RT-Thread ticks，使用 RT_TICK_PER_SECOND 或 rt_tick_from_millisecond() */
+        uint32_t events = epd_service_wait(service, RT_TICK_PER_SECOND * 5);
+
         if (events & EPD_SERVICE_STOP) {
-            // 收到停止请求
             break;
         }
-        
-        if (events & EPD_SERVICE_WAKE) {
-            // 被唤醒，处理任务
-            process_task();
-            
-            // 通知 UI 更新
-            epd_service_ui_request(service, 100);
-        }
-        
-        if (events & EPD_SERVICE_NETWORK) {
-            // 网络状态变化
-            handle_network_change();
+        if (events & (EPD_SERVICE_WAKE | EPD_SERVICE_NETWORK)) {
+            if (!network_ready()) {
+                continue;
+            }
+            /* epd_service_sleep_acquire 返回 bool（true 表示加锁成功） */
+            if (!epd_service_sleep_acquire(service)) {
+                continue;
+            }
+            /* 执行受保护的后台任务 */
+            epd_service_sleep_release(service);
+
+            /* 请求 UI 线程在 100 ms 内执行一次 ui_process 合并刷新 */
+            epd_service_ui_request(service, 100u);
         }
     }
-    
-    // 清理资源
-    cleanup();
-    LOG_I("myapp", "Service stopped");
+
+    epd_service_on_stop(service, NULL, NULL);
+    LOG_I("background worker exited");
 }
 
-// 导出服务
+static bool my_ui_process(epd_service_t *service, bool stopping)
+{
+    (void)service;
+    if (stopping) {
+        /* 此时 worker 与命令入口均已返回，释放仍由 UI 持有的服务资源 */
+        return true;
+    }
+    /* 有界 UI 更新（切勿阻塞等待网络或信号量） */
+    return false;
+}
+
 const epd_background_t epd_app_background = {
     .run = my_service_run,
-    .stack_size = 8192,      // 线程栈大小（2-32 KiB）
-    .priority = 10,          // 优先级（20 到 RT_THREAD_PRIORITY_MAX-1）
-    .network = true,         // 接收网络变化事件
-};
-```
-    .run = background_run,
-    .stack_size = 4096,
-    .priority = 24,
-    .network = true
+    .stack_size = 8192u,
+    .priority = 24u,
+    .network = true,
+    .ui_process = my_ui_process,
 };
 ```
 
-内部后台应用在开机目录枚举、安装/更新完成后启动，不需要先打开页面。
-TF 卡应用在完成当前插卡会话的用户确认及数据迁移后允许运行。
-显示入口图标本身仍不装载程序；声明常驻后台才会被服务管理器主动装载。
-页面打开与后台各持有一个 SDK 模块引用。页面 ONSTOP 关闭页面上下文；后台是否继续执行取决于 RELEASE、STATE、TASKS 策略和当前任务。应用通过 `epd_app_background_set()` 声明需求，具体接口见[应用内存](application-memory.md#后台留存)。
+### 3. 纯 UI 分步服务（无独立工作线程）
 
-停止顺序：阻止新打开 → UI 线程退出该应用页面 → 置停止标志并唤醒任务 →
-任务取消请求、关闭资源并返回 → 等待在途模块命令返回 → 注销网络订阅 → UI 线程释放后台引用。
-包装线程在公布完成后不再访问模块代码或服务对象，因此可以在 UI 线程执行最后一次 `dlclose()`。
-不以 `rt_thread_delete()` 强杀仍在运行的模块任务，也不允许应用另留无人管理的线程或外部回调。
-页面在生命周期回调中主动暂停业务并清理资源。页面关闭后，平台拒绝普通 LVGL 回调继续执行；在途工作结束后，UI 线程清理该上下文及其子上下文的对象、事件、定时器、动画、异步回调和输入订阅。对象析构在模块引用仍有效时执行。最终模块清理函数只执行一次，全部执行引用释放后才卸载代码。
-
-### UI 线程分步任务
-
-需要使用 LVGL 字体度量的任务不能与 UI 并发操作字体缓存。只需要 UI 分步工作的服务可以在
-`epd_app_background` 中仅设置 `ui_process`，不设置 `run`、网络订阅、线程栈或优先级。
-纯 UI 分步服务的描述符如下：
+若任务只需要在 UI 线程分步执行（例如安全更新摘要文字或读取多语言表），可仅设置 `.ui_process`（不设 `.run`、`.network`、`.stack_size`、`.priority`）：
 
 ```c
 const epd_background_t epd_app_background = {
-    .ui_process = app_ui_process
+    .ui_process = my_ui_process,
 };
 ```
 
-平台每轮 UI 处理调用一次步骤函数；应用必须将工作拆成有限步骤，不能在其中阻塞等待网络或事件。
-步骤函数签名为 `bool app_ui_process(epd_service_t *service, bool stopping)`。正常运行返回 `false`；停止阶段在工作线程及在途命令返回后，以 `stopping=true` 调用步骤函数。应用释放仍由界面持有的资源并返回 `true`，平台随后释放服务模块引用。`run` 与 `ui_process` 至少设置一个，也可同时设置，两部分共用服务槽和模块引用。
+`run` 与 `ui_process` 至少设置一个，也可同时设置（共享服务槽位与模块引用）。完整 AI + TTS + 看板摘要的实战范例见 [docs/examples/ai_summary/app_main.c](../../examples/ai_summary/app_main.c)。
 
-当前书架清单为 `background: false`，打开阅读页面时按需启动服务。文档 worker 响应文件请求，`rdview` worker 调度 ACPU 文档、字体、排版与页面合成；UI 步骤绑定完成结果并处理控件，不承担整章同步排版。页面退出后，服务按取消和关闭协议清理资源；不能根据后台描述符存在就认定应用会开机常驻。完整数据流见[阅读与双核计算](../architecture/reading-architecture.md)。
+### 4. 按需启动与常驻启动
 
-`modules/netdemo` 演示等待网络事件的受管服务及页面定时器，服务停止时统一解除网络订阅。`modules/hello` 演示页面、触摸、语言切换，以及通过状态保存接口恢复计数；示例不注册独立后台线程。
+- `"background": true` 且安装在内部 Flash 的应用会在开机目录扫描或安装完成后自动启动后台服务；安装在 TF 卡的应用会在当前插卡会话经用户确认加载后启动。
+- `"background": false` 的应用（如 `books`）不会开机常驻，可在页面打开时通过 `app_service_start("<id>", &epd_app_background, dlmodule_find("<id>"))`（调用 `dlmodule_find()` 须显式 `#include <dlmodule.h>`）按需启动，并在页面退出后调用 `app_service_stop("<id>")` 停止。
 
-## 更新事务
+---
 
-用户在设备网页上传 `.sap`，或从“应用安装”浏览并选择存储中的 `.sap` 文件；TF 卡来源文件可放在任意可浏览目录。首次安装选择内部存储或 TF 卡，同 ID 的更新沿用原安装位置。
-更新要求更高的应用版本；相同版本、降级、类型变化均拒绝。`build_id` 不参与更新版本判断。
-更新前后 `data_version` 必须相同，不自动猜测数据迁移格式。卸载后重装时应用自行校验保留记录的版本。
+## 三、停止协议与后台留存策略
 
-安装准备阶段先请求页面退出及后台停止，最多等待 35 秒；超时返回“应用仍在使用，请重试”。
-超时不修改应用文件，不强行回收模块；任务最终退出后可重新启动旧版本。
-完整天气包与其他后台模块使用同一停止协议。
-类型转换仅允许已知的旧天气资源包版本 1 升级为天气模块包版本 2 或更高版本，仍要求数据版本一致。
+### 平台优雅停止顺序
 
-| 当前阶段 | 执行内容 |
-|---|---|
-| 准备 | 等待页面、后台任务和模块退出 |
-| 检查 | 核对存储会话、应用版本、数据版本及目标卷空间 |
-| 写入与校验 | `.sap` 解包到目标卷 `.app-install`，边写入边计算文件摘要并与包清单核对，再使用本次记录检查清单、ABI 和 ELF 元数据 |
-| 完成处理 | 更新时先将旧目录改名 `.app-old`，再将暂存目录改名发布到 `apps/<id>` |
-| 清理 | 清理旧包备份及 `cache/<id>` |
-| 迁移数据 | 目标没有数据时，按下述规则从另一卷迁移 |
-| 卸载 | 将已安装目录改名 `.app-remove`，删除该目录及缓存 |
+无论是用户卸载、原地升级（在 Stage B 符号预检通过之后）、关机还是 TF 卡读卡器交接，平台都按以下顺序停止应用，**绝不使用 `rt_thread_delete()` 粗暴强杀线程**：
 
-安装来源统一为 `.sap` 文件，安装后的程序、资源和清单保存在应用目录中。
-摘要读取和文件写入使用 32 KiB PSRAM 缓冲。写入处理短写，核对文件及整包长度，
-检查 `fsync` 和文件操作结果。解包得到的文件摘要记录交给后续包验证复用，不再为同一安装重复完整读取所有文件；结构、长度、ABI 和 ELF 检查仍保留。
-UI 显示实际阶段，校验和复制分别按该阶段的已处理字节数与总字节数显示百分比；
-数据迁移有字节总量时也显示本阶段百分比，其他阶段只显示名称，不合成为总体进度。
+1. 阻止新的页面打开或服务启动请求；
+2. 通知 UI 线程依次退出该应用全部活动页面（触发 `ONPAUSE` → `ONSTOP`）；
+3. 触发 `epd_service_on_stop()` 回调，置停止标志并向工作线程投递 `EPD_SERVICE_STOP`；
+4. 等待 `run()` 线程取消在途请求、释放休眠锁/文件句柄、注销网络订阅（`network_unsubscribe()`）并自然返回，同时等待在途 `command` 调用与 `reclaim_holds` / `cleanup_holds` 归零；
+5. 若服务标脏则先触发 `flush()`，再以 `stopping = true` 调用 `ui_process()`；待返回 `true` 后释放模块引用，由 `app_modules_process()` 依次完成 `app_background_prepare_close()`（`EPD_APP_BG_STATE` 模式下捕获 `epd_checkpoint`）、排空冷状态/`epd_operation`/`epd_resource` 所有者、执行 `cleanup_func` 并最终调用 `dlclose()`。
 
-内部临时目录位于 `/flash/`，TF 卡临时目录位于 `/sdcard/.epd/`。更新前，安装器将应用 ID 写入 `/flash/system/app-transaction.bin` 或 `/sdcard/.epd/app-transaction.bin` 并同步，然后将旧包改名为 `.app-old`，再将 `.app-install` 发布为正式目录。
+### 后台留存策略（`epd_app_background_set`）
 
-启动或插卡时，安装器检查旧包：存在 `.app-old` 时读取日志，日志中的 ID 有效且正式目录缺失时，将旧包恢复到原位置；正式目录已存在时清理旧包。清理成功后删除未完成的 `.app-install`、`.app-remove` 和日志。存在旧包却无法读取有效日志，或恢复、清理失败时，返回错误并暂停对应卷的应用准备。未完成的复制不会续传。正常运行中发布 `rename` 失败，也会尝试当场移回旧目录。
+前台页面退出后，默认采用 `EPD_APP_BG_RELEASE`（停止并释放实例）。应用可通过 `services/app_background.h` 向平台声明更明确的留存意图：
 
-安装、更新和卸载事务均保留对应卷的 `data/<id>`。更换安装位置的数据迁移在应用停止后单独完成：
-目标已有数据时不覆盖，也不清理另一卷的源数据；目标为空时先复制并核对长度，再发布目录并清理源。可重建缓存不迁移。
-数据迁移不保存恢复标记；目标尚未发布时，下一次迁移先丢弃当前应用对应的遗留暂存目录，再重新复制。
-复制失败或拔卡时不发布未完成复制的包；存储事务无法恢复时保留对应卷的错误状态，不格式化存储。单个应用的数据迁移失败只限制该应用，其他正常应用仍可启动和卸载；失败应用的卸载入口也保留。插卡后的临时文件清理在后台执行，用户确认加载后才迁移数据、发布入口并启动后台应用。
-拔卡时 UI 同时推进安装准备和服务退出，等安装线程关闭文件后才确认允许卸载文件系统。
+```c
+#include "services/app_background.h"
 
-运行模块及服务绑定原安装卷与插卡会话。拔卡立即使旧会话无效，迟到请求不转向下一张卡。
-释放等待超过 35 秒时保留未结束模块，TF 卡继续处于等待释放状态；在 UI 回调能够返回的前提下，允许内置页面继续使用，不强制卸载仍在执行的代码。应用完成释放并提交确认后，组件可以继续退出流程。
-等待释放期间检测到稳定的重新插卡后，组件可以发起一次新的释放请求。SDK 的 FAT 关闭失败可能遗留文件句柄。组件在卸载阶段确认仍有句柄、卸载失败或 SDK 请求超时后，会进入持续故障隔离；此时不强制卸载，也不挂载新卡，需要重启恢复。
-SD 组件采用探卡 `1000 × 30 ms`、移除 `100 × 30 ms` 的等待预算；SDK 请求超时后保持卡隔离至重启。运行步骤和恢复条件见
-[应用开发](application-development.md)及SD 卡组件源码（源码：`components/sdcard/`）。
+epd_app_background_policy_t policy = {
+    .mode = EPD_APP_BG_STATE,          /* EPD_APP_BG_RELEASE / STATE / TASKS */
+    .group = EPD_APP_TASK_GROUP_NONE,  /* 仅 EPD_APP_BG_TASKS 时传入任务组 */
+    .after_tasks = EPD_APP_BG_RELEASE, /* 任务完成后切回的策略 */
+};
+uint32_t revision = 0;
+epd_memory_result_t res = epd_app_background_set(&policy, &revision);
+```
+
+- `EPD_APP_BG_STATE`：内存充裕时保留实例，内存紧张回收前经检查点或业务持久化后安全卸载。
+- `EPD_APP_BG_TASKS`：保护指定任务组（`epd_app_task_group_create()` + `epd_app_task_begin()`）内已受理的异步工作完成，再自动转入 `after_tasks`。
+- 需要让页面实时展示后台留存与持久化状态时，使用 `epd_app_background_subscribe()`，详见 [应用内存与资源准入](application-memory.md#三后台状态订阅)。
+
+### 安装事务与 TF 卡释放说明
+
+动态应用的 Stage B 预检、原子目录切换（`.app-install` / `.app-old` / `app-transaction.bin`）与 TF 卡 35 秒卸载保护协议详见 [应用运行时与安装事务](../architecture/application-runtime.md) 及 [SAP 安装包格式与预检](../reference/sap-format.md)。网络事件细节详见 [网络服务与状态订阅](../services/wifi.md)。
+
+## 相关文档
+
+- [应用内存与资源准入](application-memory.md)
+- [受管异步操作与冷状态](managed-operations.md)
+- [电源管理与休眠锁](../services/power-management.md)
+- [应用运行时与安装事务](../architecture/application-runtime.md)

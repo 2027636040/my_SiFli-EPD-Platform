@@ -1,21 +1,21 @@
 ---
-title: "构建与部署"
+title: "固件与应用构建指南"
+description: "涵盖仓内 SCons 主固件构建、动态应用与预装镜像生成、便携式 epd-app-sdk 产出、TF 卡 DFU 打包与备份导入。"
 ---
 
-# 构建与部署
+# 固件与应用构建指南
 
-本页固件与应用命令在 `SiFli-EPD-Platform` 平台源码根目录的 PowerShell 中执行，该目录包含 `src/`、`project/`、`modules/` 和 `SiFli-SDK/`。当前平台构建使用 `sf32lb57-epd-gyd7n6_hcpu`，硬件配置位于项目板级目录（源码：`boards/sf32lb57-epd-gyd7n6/`）。送审中的 SDK 独立板型不参与当前平台构建，两者的用途见[两套板级目录](../contributing/sdk-board.md#两套板级目录)。
+本页覆盖平台固件全量编译、仓内动态应用编译、独立 `epd-app-sdk` 产出、出厂预装镜像生成与 TF 卡 DFU 更新打包。所有仓内命令均在 `SiFli-EPD-Platform` 根目录的 PowerShell 中执行，默认板型为 `sf32lb57-epd-gyd7n6_hcpu`（板级目录 [boards/sf32lb57-epd-gyd7n6](../../../boards/sf32lb57-epd-gyd7n6)）。
 
-## 开发工具与执行目录
+## 工具要求与准备环境
 
-| 工作 | 工具要求 | 执行目录与入口 |
+| 任务 | 所需工具 | 入口 |
 | --- | --- | --- |
-| 构建固件和动态应用 | SDK 安装脚本提供的 Python、SCons 与 Arm GNU 工具链。使用已有 PNG，不需要 Node.js。 | 平台源码根目录；本页的 `scons` 命令。 |
-| 从 SVG 生成图标 | Node.js 22.x、npm 和 `sharp` 0.34.4。 | 平台源码根目录；[图标生成](../development/application-resources.md#重新生成平台图标)。 |
+| 编译固件与动态应用 | SiFli-SDK 配套 Python、SCons、Arm GNU 工具链（使用已有 PNG 无需 Node.js） | 仓库根目录 `scons` 或 `tools/epd_dev.py` |
+| 离线校验 `.sap` 安装包 | 仅需 Python 3（零工具链，无需 ARM GCC） | `tools/check_community_sap.py` |
+| 从 SVG 重新生成平台图标 | Node.js 22.x、npm 与 `sharp@0.34.4` | 见 [图像、图标与阅读字体](../development/application-resources.md) |
 
-## 准备环境
-
-新电脑先完成[开发工具安装](../getting-started/getting-started.md#安装开发环境)。已有 SDK 环境时，在平台源码根目录执行：
+首次搭建见 [固件编译与首次烧录](../getting-started/getting-started.md#一准备开发环境)。每次打开新终端需激活环境；SDK、Python 依赖或 SD 卡组件变更后重新执行 `prepare_build.py`：
 
 ```powershell
 git submodule update --init --recursive
@@ -23,47 +23,80 @@ git submodule update --init --recursive
 python tools/prepare_build.py
 ```
 
-`export.ps1` 激活已经安装的 SDK、Python 和 Arm GNU 工具链。准备脚本执行以下检查与安装：
+## 一、构建平台固件
 
-1. 比较 SDK 的 HEAD 与主仓库暂存区记录的子模块提交。SDK 不匹配时终止。
-2. 使用 uv 将 `tools/requirements-font.txt` 中的 `zopfli` 安装到运行准备脚本的 Python 环境，用于压缩内置字体。版本满足要求时复用已安装的包；首次安装需要访问 Python 包源，并沿用 `SIFLI_SDK_PYPI_DEFAULT_INDEX` 指定的镜像地址。
-3. 从 `components/sdcard/conan.lock` 读取依赖，在本地创建 SD 卡组件包，并核对实际生成的包修订号与项目依赖声明、锁文件是否一致。缺少基础配方 `sf-pkg-base` 时需要访问 Conan 配置中的 `artifactory` 源。
-4. 在 `project/` 执行 `sdk.py sf-pkg install`，生成组件 Kconfig 后再解析板级配置。
-
-SDK、Python 依赖清单或 SD 卡组件更新后重新执行准备脚本。普通增量构建直接运行 SCons。SDK 使用项目记录的子模块版本，公共仓库地址见源码根目录的 `.gitmodules`；克隆必须能取得该提交及其递归子模块。
-
-## 构建平台
-
-板级、项目配置与生成文件之间的关系见[构建配置](build-configuration.md)。
+基础命令（默认 `release` 变体，不含平台调试 MSH 命令）：
 
 ```powershell
 scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=../boards -j8
 ```
 
-输出位于 `project/build_sf32lb57-epd-gyd7n6_hcpu/`，包括主固件、配套 ACPU 和启动镜像、公共资源、`fs_root.bin` 及下载脚本。下载脚本同时引用源码中的 `src/boards/epd_e0470a03_57x/waveform/epd_waveform.bin`。默认不编译应用；平台构建不需要单词词库、Node.js 或 `sharp`。
+常用构建变体（完整参数说明见 [构建配置与分区表](build-configuration.md#二构建变体矩阵)）：
 
-文件系统镜像由 SDK 的 `tools/mklfsimg/mklfsimg.exe` 生成，使用可选的 `disk/` 初始内容；`disk/` 不存在时从空文件系统开始，再叠加 `PREINSTALL` 应用。普通下载清单不包含 `fs_root.bin`。
+```powershell
+# 调试控制台版（启用 28 条平台 MSH 调试命令，保持运行态 LIGHT 策略与同提交 release 相同 build_id）
+scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=../boards DEBUG_CONSOLE=1 -j8
 
-## 构建应用包
+# 串口回归版（运行态 IDLE 保持 UART RX 在线 + 启用 29 条平台 MSH 调试命令）
+scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=../boards TEST_DEBUG=1 -j8
 
-先完成一次平台构建，再执行：
+# 精简发布版（叠加 proj_release_slim.conf 裁剪 FinSH/断言/LVGL 日志，与上述两者互斥）
+scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=../boards RELEASE_SLIM=1 -j8
+```
+
+产物位于 `project/build_sf32lb57-epd-gyd7n6_hcpu/`，包含 HCPU 固件（`main.elf`、`main.bin/ER_IROM1.bin`、`ER_IROM2.bin`）、ACPU 固件（`acpu/acpu.bin`）、启动镜像（`ftab/ftab.bin`、`bootloader/bootloader.bin`、`dfu/dfu.bin`）、文件系统镜像（`fs_root.bin`）、`app-profile.json`、`epd_app_profile.h` 与下载脚本。
+
+## 二、构建动态应用（两种路径）
+
+### 路径 A：使用 `epd_dev.py`（支持仓内与独立 `epd-app-sdk`）
+
+推荐第三方应用与外部工程统一使用 [tools/epd_dev.py](../../../tools/epd_dev.py)，支持任意目录（含空格路径）、一键编译、导入校验、图标转 EZIP、打包 `.sap` 与生成 IDE `compile_commands.json`：
+
+```powershell
+# 创建工程
+python tools/epd_dev.py init myapp --template hello --dir "C:/work/my app"
+
+# 编译、校验符号、打包并生成 clangd 编译数据库
+python tools/epd_dev.py build --dir "C:/work/my app" --compile-commands
+
+# 离线零工具链二次验包（传入 exports.json 无需 ARM GCC；仓内有工具链时也可传 main.elf）
+python tools/check_community_sap.py "C:/work/my app/output/myapp.sap" `
+  --exports path/to/epd-app-sdk/firmware/exports.json `
+  --target sf32lb57-epd-gyd7n6_hcpu
+
+# 通过设备 Portal 无线推送安装
+python tools/epd_dev.py push "C:/work/my app/output/myapp.sap" --host 192.168.169.1 --volume sd --user admin
+```
+
+如需为外部开发者打包独立便携 `epd-app-sdk`（内置公开头文件、`firmware/exports.json`、模板与 Schema）：
+
+```powershell
+python tools/build_app_sdk.py --firmware project/build_sf32lb57-epd-gyd7n6_hcpu
+```
+
+### 路径 B：仓内批量构建官方应用（`scons -C modules`）
+
+完成一次主固件构建后，可批量构建 `modules/` 下的动态应用，产物输出至 `project/build_<board>/app-packages/<id>.sap`：
 
 ```powershell
 scons -C modules APPS=hello -j8
-scons -C modules APPS=weather,books -j8
+scons -C modules APPS=weather,books,notes -j8
 scons -C modules APPS=all FIRMWARE=build_sf32lb57-epd-gyd7n6_hcpu -j8
-scons -C modules APPS=netdemo,cfgdemo FIRMWARE=build_sf32lb57-epd-gyd7n6_hcpu -j8
 ```
 
-| 参数 | 含义 |
+也可在编译主固件时一并构建指定应用：
+
+```powershell
+scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=../boards APPS=weather,books -j8
+```
+
+| 参数 | 说明 |
 | --- | --- |
-| `APPS` | 逗号分隔的应用 ID；`all` 选择九个配套应用，省略或 `none` 不构建应用。 |
-| `FIRMWARE` | `project/` 下的固件目录名或绝对路径；默认是 `build_sf32lb57-epd-gyd7n6_hcpu`。 |
-| `WORDS_DICTIONARY` | 可选的 WDB 词库绝对路径，只在选择 `words` 时使用。 |
+| `APPS` | 逗号分隔的应用 ID；`all` 选择 `tools/native_apps.py` 中 `select_apps()` 定义的 9 个应用，省略或 `none` 不编应用。 |
+| `FIRMWARE` | 配套固件目录名（相对 `project/`）或绝对路径；默认 `build_sf32lb57-epd-gyd7n6_hcpu`。 |
+| `WORDS_DICTIONARY` | 可选的 WDB 词库路径（相对或绝对路径，需在同目录提供配套 `<file>.wdb.json` 报告；省略时自动解压仓内预置 `modules/words/assets/dictionary/library.wdb.gz`）。 |
 
-应用集合见下表。普通新应用按[开发指南](../development/application-development.md#创建新应用)放在 `modules/<id>/`，直接使用 `APPS=<id>` 构建。音乐需要固件启用 `AUDIO_LOCAL_MUSIC` 和 `PKG_LIB_FLAC`；AI 对话使用平台键盘提供拼音输入，富文本显示需要 `LV_USE_SPAN`。
-
-### 应用选择对照
+### 应用集合对照
 
 | 应用 | ID | `APPS=all` / `PREINSTALL=all` | 八应用发布预装 |
 | --- | --- | --- | --- |
@@ -74,70 +107,70 @@ scons -C modules APPS=netdemo,cfgdemo FIRMWARE=build_sf32lb57-epd-gyd7n6_hcpu -j
 | 日历 | `calendr` | 包含 | 包含 |
 | 图库 | `gallery` | 包含 | 包含 |
 | 音乐 | `music` | 包含 | 包含 |
+| 笔记 | `notes` | 需显式指定 | 包含 |
 | 单词 | `words` | 包含 | 不包含 |
 | 触摸示例 | `hello` | 包含 | 不包含 |
-| 笔记 | `notes` | 不包含，需显式选择 | 包含 |
-| 网络示例 | `netdemo` | 不包含，需显式选择 | 不包含 |
-| 配置示例 | `cfgdemo` | 不包含，需显式选择 | 不包含 |
+| 网络示例 / 配置示例 | `netdemo`、`cfgdemo` | 需显式指定 | 不包含 |
 
-`all` 的九应用名单由 源码：`tools/native_apps.py` 的 `select_apps()` 定义；八应用预装组合由[发布命令](release.md#构建八个预装应用)显式指定。`notes`、`netdemo`、`cfgdemo` 和新增应用通过具体 ID 选择，例如 `APPS=notes,calendr`。
+## 三、构建预装文件系统镜像与备份导入
 
-`PREINSTALL` 本身会构建选中的应用并放入文件系统镜像，无需再写同一组 `APPS`。两项同时指定时构建二者并集，只预装 `PREINSTALL` 中的应用。
-
-所选固件目录必须包含 `main.elf`、`rtconfig.h`、`cconfig.h`、`rtua.py` 和 `app-profile.json`。应用通过 `native_module.configure(repo, firmware, module_dir)` 继承该固件的配置和包含路径，由 SDK `ua.BuildLibrary` 编译、链接；平台在打包前检查模块格式、固件导入符号和主应用入口。二进制接口兼容规则见[应用开发](../development/application-development.md#二进制兼容与公共符号)。
-
-安装包输出到 `project/build_<board>/app-packages/<id>.sap`。统一入口编译模块、转换图标并打包资源；单独运行模块目录的构建只生成中间产物。修改应用源码或资源后重新选择该应用构建，无需重新编译主固件，未选择应用的旧输出不会更新。
-
-单词应用使用已有 PNG 和预生成词库，普通构建由 Python 解压、校验词库，由 SDK 转换图标。词库生成与打包脚本位于单词工具目录（源码：`modules/words/tools/`）。平台和应用的翻译表由普通构建自动生成，见[多语言](../development/multilingual.md)。
-
-平台和应用也可一次构建：
+### 预装应用进 `fs_root.bin`
 
 ```powershell
-scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=../boards APPS=weather,books -j8
+# 构建并将指定应用写入 fs_root.bin，同时加入本次下载清单
+scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=../boards `
+  PREINSTALL=books,weather,ai_demo,board,calendr,gallery,music,notes STORAGE_IMAGE=1 -j8
 ```
 
-## 安装与预装
+- `PREINSTALL` 会自动构建对应应用并装入 4.375 MiB LittleFS 镜像；如同时指定 `APPS`，构建二者并集但仅预装 `PREINSTALL`。
+- **注意**：`STORAGE_IMAGE=1` 烧录后会覆盖设备内部文件系统（TF 卡不受影响）。普通固件升级请省略 `STORAGE_IMAGE=1`。
+- Windows 下制镜工具使用系统 ANSI 编码处理文件名，预置文件名请使用纯 ASCII 字符（文件内容可含中文 UTF-8）。
 
-在设备网页上传 `.sap` 可直接安装。也可以把 `.sap` 复制到 TF 卡任意可浏览目录，通过设备“设置 → 应用管理 → 应用安装”选择文件及安装目标。首次安装选择内部存储或 TF 卡，更新沿用原安装位置，要求应用版本递增且数据版本兼容，详见[安装包](../development/application-development.md#安装包与存储)。
+### 导入已有文件系统备份（`STORAGE_IMPORT`）
+
+备份目录结构需包含 `migration.json`（`format: 1`，记录 `flash/` 全部文件与 16 KiB `ble.bin` 的 SHA-256）、`ble.bin` 与 `flash/`：
 
 ```powershell
-# 构建并将天气和书架放入出厂镜像
-scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=../boards PREINSTALL=weather,books -j8
-
-# 将出厂镜像加入下载清单
-scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=../boards PREINSTALL=weather,books STORAGE_IMAGE=1 -j8
+scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=../boards `
+  STORAGE_IMPORT=C:/epd-backup PREINSTALL=weather -j8
 ```
 
-`PREINSTALL` 接受与 `APPS` 相同的 ID；`all` 的范围见[应用选择对照](#应用选择对照)。可选 `disk/` 目录中的文件也会进入镜像；所有预装内容必须装入分区表规定的 4.625 MiB 内部文件系统。
+`tools/lfs_image.py` 校验摘要并按当前分区表重建 `fs_root.bin`，同时将 `fs_root.bin` 和 `ble.bin` 加入下载清单（备份中已有同 ID 应用时预装不会覆盖）。
 
-运行 `project\build_sf32lb57-epd-gyd7n6_hcpu\uart_download.bat` 烧录。`STORAGE_IMAGE=1` 或 `STORAGE_IMPORT=<备份绝对目录>` 会将文件系统镜像加入下载清单，烧录后覆盖内部文件系统。备份导入格式见下节。初始化后重新构建时省略这两项，恢复保留用户数据的普通下载清单。
+## 四、打包 TF 卡 DFU 更新包
 
-SDK 制镜工具使用 Windows 系统 ANSI 编码处理文件名。非 UTF-8 环境中的非 ASCII 文件名可能无法生成设备所需的 UTF-8 路径，构建会报错；可使用英文预置文件名，文件正文仍可包含中文。
-
-## 导入已有文件系统备份
-
-`STORAGE_IMPORT` 接受一个已有备份目录：
-
-```text
-backup/
-    migration.json
-    ble.bin
-    flash/
-        apps/
-        data/
-        system/
-```
-
-`migration.json` 的 `format` 为 1，`files` 是相对路径到 SHA-256 的映射，覆盖 `flash/` 下全部文件和 `ble.bin`。`ble.bin` 必须为 16 KiB。`tools/lfs_image.py` 校验文件集合、摘要和长度后，从 `flash/` 按当前分区表重建 LittleFS 镜像。
+通过设备端 **“设置 → 固件更新”** 进行免电脑升级时，使用 `tools/package_dfu.py` 打包同一次构建的指定镜像：
 
 ```powershell
-scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=../boards STORAGE_IMPORT=C:/epd-backup PREINSTALL=weather -j8
+# 打包 HCPU 主固件与内置资源
+python tools/package_dfu.py --main --resources -o epd-update.zip
+
+# 一次性打包主固件、内置资源、ACPU 与面板波形
+python tools/package_dfu.py --all -o epd-update-full.zip
 ```
 
-导入构建同时将 `fs_root.bin` 和备份中的 `ble.bin` 加入下载清单。备份已有同 ID 应用目录时，预装包不覆盖该目录；使用设备应用安装流程更新旧包。镜像必须能装入当前 4.625 MiB 文件系统。烧录时覆盖对应分区，完成后省略 `STORAGE_IMPORT` 重新生成普通下载清单。
+支持选项：`--main`、`--resources`、`--acpu`、`--waveform`、`--all`。将生成的 ZIP 复制到 TF 卡，在设备端确认更新后将自动重启完成擦写。若从无 DFU 的旧分区布局首次迁移，需先通过串口一起烧录新 `ftab`、`bootloader`、`main`、`acpu`、`dfu` 并擦除 `0x12FFE000` 起 8 KiB 初始化 DFU 持久化扇区。
 
-## 应用开发与交付
+## 五、主机与真机回归测试
 
-[应用开发](../development/application-development.md)说明如何创建原生应用、使用公共接口和生成 `.sap`。
+```powershell
+# 查看全部已登记主机套件与风险映射（tests/suites.json）
+python tests/run.py --list
 
-保存发布对应的 `main.elf`、应用 `.so.nostrip`、源码和配置，以便使用[故障定位指南](../troubleshooting/dynamic-app-debugging.md)解释设备现场。
+# 仅运行当前改动涉及的主机套件（秒级~1 分钟）
+python tests/run.py --changed
+
+# 主机快速 / 完整回归（需要 Visual Studio 2022 C++ 工具与 CMake；Linux ASan 套件自动探测 WSL 或在 Ubuntu CI 执行）
+python tests/run.py quick --jobs 2
+python tests/run.py full --jobs 2
+
+# V1.1 单 USB-C 一键刷机校验 + epd_boot 核对 + 冒烟与性能基线对比（需先编好 TEST_DEBUG=1 固件）
+python tests/hardware/desktop_smoke.py --port COM9
+```
+
+## 相关文档
+
+- [构建配置与分区表](build-configuration.md)
+- [版本发布与配套打包](release.md)
+- [应用开发快速开始](../getting-started/quick-start.md)
+- [崩溃取证与符号还原](../troubleshooting/dynamic-app-debugging.md)

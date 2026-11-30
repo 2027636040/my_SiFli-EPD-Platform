@@ -1,57 +1,161 @@
 ---
-title: "第一个应用"
+title: "第一个动态应用"
+description: "通过 epd_dev.py init 从 hello 模板创建动态应用，逐文件拆解 app.json、页面生命周期、界面缩放与状态恢复，并推送到设备验收。"
 ---
 
-# 第一个应用
+# 第一个动态应用
 
-本例将触摸示例复制为 `myapp`，生成 `.sap`，安装到设备，再发布一次更新。开始前完成[开发环境和平台构建](../getting-started/getting-started.md)，设备运行该源码版本的配套固件。
+本教程基于官方最小模板 `hello`，带你完整构建、剖析并运行第一个 SiFli-EPD-Platform 动态应用。所有命令同时适用于独立便携式 `epd-app-sdk` 与平台完整源码仓库。
 
-## 复制工程
+## 前置条件
 
-在 `SiFli-EPD-Platform` 平台源码根目录执行以下命令；该目录包含 `modules/`、`project/` 和 `SiFli-SDK/`。本页后续命令沿用这个目录：
+- 已激活匹配版本的 `SiFli-SDK/export.ps1`（终端具备 `python`、`scons`、`arm-none-eabi-gcc`、`arm-none-eabi-nm`）。
+- 设备已启用 Web Portal 账户并与开发机处于同一局域网或设备热点（默认 `192.168.169.1`），见 [设备连接与网页管理](../getting-started/device-management.md)。
 
-```powershell
-New-Item -ItemType Directory modules/myapp
-Copy-Item modules/hello/hello.c,modules/hello/hello_state.c,modules/hello/hello_state.h,modules/hello/SConstruct,modules/hello/SConscript,modules/hello/rtconfig.py,modules/hello/app.json,modules/hello/exports.map modules/myapp
-Copy-Item modules/hello/i18n,modules/hello/assets modules/myapp -Recurse
-```
+## 第一步：初始化工程
 
-这些文件构成示例的源码、资源和构建输入；应用输出由本次构建生成。工程各部分的用途见[动态应用开发](application-development.md#创建新应用)。
-
-修改以下位置，使模块文件名、清单和页面入口使用同一 ID：
-
-| 文件 | 修改 |
-| --- | --- |
-| `app.json` | `id` 改为 `myapp`，`name` 和 `localized_names` 改为自己的显示名称；首版 `version` 设为 1 |
-| `SConstruct` | `BuildLibrary('hello.so', ...)` 改为 `BuildLibrary('myapp.so', ...)` |
-| `SConscript` | 将分组名 `hello` 改为 `myapp` |
-| C 源码 | `EPD_APP_DEFINE("hello")`、页面注册及跳转中使用的应用 ID 改为 `myapp` |
-| `i18n/` | 修改页面文字对应的翻译值，保留翻译键及格式参数的一致性 |
-
-检查复制后仍使用示例 ID 的位置：
+在 `epd-app-sdk` 目录（或平台源码仓库根目录）运行：
 
 ```powershell
-Get-ChildItem modules/myapp -Recurse -File | Where-Object { $_.Name -in @('SConstruct','SConscript','app.json') -or $_.Extension -eq '.c' } | Select-String 'hello'
+python tools/epd_dev.py init demo --template hello --name "演示应用" --dir "C:/work/epd-demo"
 ```
 
-按上表修改应用标识。应用 ID 为 1～7 个小写字母、数字或下划线，显示名称单独设置。翻译资源的生成方式见[多语言](multilingual.md)。
+生成的工程目录结构如下：
 
-## 构建和安装
+```text
+C:/work/epd-demo/
+├── app.json           # 应用清单（ABI、ID、版本、多语言名称）
+├── exports.map        # 导出符号脚本（app_main、epd_app_info、模块初始化/清理）
+├── SConstruct         # 便携构建入口（支持 EPD_SDK 与仓内双模式）
+├── SConscript         # 源文件与 i18n 资源收集脚本
+├── rtconfig.py        # 继承固件编译配置
+├── i18n/strings.json  # 中英文界面文案
+├── assets/            # 应用图标与来源许可（icon.png、icon.svg、icon.source.json、icon.LICENSE.txt）
+├── hello.c            # 主页面、子页面、缩放重排与触摸交互
+└── hello_state.c/.h   # 可选计数状态保存（基于检查点）
+```
+
+## 第二步：理解核心文件
+
+### 1. 应用清单（`app.json`）
+
+```json
+{
+  "abi": 2,
+  "id": "demo",
+  "version": 1,
+  "data_version": 1,
+  "name": "演示应用",
+  "default_locale": "zh_cn",
+  "localized_names": {
+    "zh_cn": "演示应用",
+    "en_us": "Demo App"
+  },
+  "background": false
+}
+```
+
+- `abi` 固定为 `2`，`id` 必须匹配 `^[a-z0-9_]{1,7}$` 且与 `EPD_APP_DEFINE("demo")` 一致。
+- `version` 与 `data_version` 均为正整数；后续迭代升级递增 `version` 并保持 `data_version` 不变即可无缝原地更新。（注：`epd_dev.py init` 会沿用模板原始 `version` 并将 `localized_names` 各语言均初始化为 `--name`，初始化后建议按需把 `version` 调整为 `1` 并把 `"en_us"` 改为英文名。）
+
+### 2. 导出表（`exports.map`）
+
+```text
+{
+    global:
+        app_main;
+        epd_app_info;
+        module_init;
+        module_cleanup;
+    local:
+        *;
+};
+```
+
+未列入 `global` 的业务符号全部隐藏为模块局部符号，避免与固件或其他动态应用发生符号冲突。若启用后台服务（`"background": true`），须额外导出 `epd_app_background`。
+
+### 3. 页面入口与生命周期（简化骨架）
+
+以下骨架浓缩了标准动态应用页面消息循环与入口结构（模板实际 `hello.c` 采用默认页眉搭配 `epd_app_back_button()`，并在 `app_main()` 注册页面前先调用 `hello_state_open(&model)` 恢复检查点）：
+
+```c
+#include <stdint.h>
+#include "platform/epd_app.h"
+#include "platform/epd_i18n.h"
+#include "services/app_service.h"
+
+typedef struct {
+    uint32_t scale_rev;
+    uint32_t locale_rev;
+} demo_page_t;
+
+EPD_APP_DEFINE("demo");
+MODULE_INIT_DEF(NULL)
+MODULE_CLEANUP_DEF(NULL)
+
+static void main_page_msg(gui_app_msg_type_t type, void *param)
+{
+    (void)param;
+    switch (type) {
+    case GUI_APP_MSG_ONSTART:
+        /* 1. 声明页面模式（如 epd_app_header / 默认页眉）并创建受管控件 */
+        /* 2. 使用 epd_ui_px() / epd_ui_touch() 与 epd_ui_content_area() 布局 */
+        /* 3. 调用 epd_app_ui_listen() 监听缩放与语言变更 */
+        break;
+    case GUI_APP_MSG_ONRESUME:
+        /* 界面重新可见：检查缩放/语言版本并刷新显示 */
+        break;
+    case GUI_APP_MSG_ONPAUSE:
+        /* 界面退到后台：暂停页面级临时轮询或释放页面图片引用 */
+        break;
+    case GUI_APP_MSG_ONSTOP:
+        /* 释放页面分配的业务内存，LVGL 屏幕对象由框架清理 */
+        break;
+    default:
+        break;
+    }
+}
+
+int app_main(intent_t intent)
+{
+    (void)intent;
+    /* 若使用持久化检查点，可在此先调用 hello_state_open(&model) */
+    return gui_app_regist_msg_handler_ext("demo", main_page_msg, NULL, sizeof(demo_page_t));
+}
+```
+
+## 第三步：修改文案、编译并校验
+
+打开 `i18n/strings.json` 修改主标题文字（注意同时维护 `zh_cn` 与 `en_us`，保持格式化参数一致），然后构建并生成 IDE 索引：
 
 ```powershell
-scons -C modules APPS=myapp -j8
+python tools/epd_dev.py build --dir "C:/work/epd-demo" --compile-commands
 ```
 
-成功后取得 `project/build_sf32lb57-epd-gyd7n6_hcpu/app-packages/myapp.sap`。构建会转换应用图标、检查模块导入、生成最终清单并打包应用资源。
+构建器会自动完成：
+1. 校验 `app.json` 与 `i18n/strings.json` 并生成翻译源码；
+2. 将 `assets/icon.png` 转换为 `icon.ezip`；
+3. 编译 `output/demo.so` 与 `output/demo.so.nostrip`；
+4. 对照 `firmware/exports.json` 校验所有导入符号且确认无私有符号违规；
+5. 打包输出 `output/demo.sap`（自动写入 `target`、`build_id`、`files_sha256` 与 `load_bytes`）。
 
-在[设备网页](../getting-started/device-management.md#安装应用)选择这个文件和安装位置，等待安装结果成功，然后从桌面打开应用。也可将 `.sap` 复制到 TF 卡目录，通过设备的应用安装页面选择文件；安装到 TF 卡后需加载卡内应用。
+## 第四步：推送安装与真机验收
 
-验证显示名称、首页按钮、子页进入和返回。返回父页后，计数应保留。示例通过 `hello_state.c` 注册 checkpoint，打开时保持默认 RELEASE，修改计数时才选择 STATE。STATE 在后台优先保留内存；需要回收时先保存计数，确认关闭并卸载后，再次打开会在新实例异步恢复。保存失败保留模型和待保存字节，重新打开或点击计数按钮会触发显式重试。页面对象不参与序列化，应用模型覆盖页面及保存任务的寿命。完整接口与关闭顺序见[受管异步操作与冷状态](managed-operations.md)。普通配置保存见[配置存储示例](application-storage.md#保存和读取配置)。
+```powershell
+python tools/epd_dev.py push "C:/work/epd-demo/output/demo.sap" `
+  --host 192.168.169.1 `
+  --volume sd `
+  --user admin
+```
 
-## 更新应用
+验收要点：
+- 桌面出现 **演示应用** 图标，点击进入主页面；
+- 点击 **点击计数** 观察文字即时刷新，点击 **进入子页面** 与左上角返回按钮确认多页导航；
+- 在“设置 → 显示与前光 → 界面缩放”调整缩放或在“设置 → 通用与时间 → 语言”切换中英文后重进应用，确认布局不重叠且文字自动切换；
+- 退出并重开应用，确认计数通过检查点成功恢复（进阶检查点协议见 [受管异步操作与冷状态](managed-operations.md)）。
 
-修改一处页面文字，将 `app.json` 的 `version` 从 1 改为 2，重新执行同一构建命令并安装新的 `myapp.sap`。更新沿用原安装卷。打开应用检查新文字，确认安装结果和程序版本一致。
+## 下一步
 
-`version` 是安装版本，`data_version` 是数据格式约定。更新要求更高的安装版本，已有非零数据版本须与新包一致；字段说明见[应用清单](../reference/app-manifest.md)。
-
-后续可按需要接入[存储](application-storage.md)、[图像与字体](application-resources.md)、[HTTPS](http-client.md)和[平台服务](../reference/api-reference.md)。
+- [工程结构与开发工作流](application-development.md)：了解双轨构建、头文件地图与固件导出符号边界。
+- [应用生命周期与后台服务](application-lifecycle.md)：为应用增加受管后台线程与 UI 步进任务。
+- [可验证代码模式集](code-examples.md)：复制经过头文件核验的存储、网络、AI 与控件代码片段。

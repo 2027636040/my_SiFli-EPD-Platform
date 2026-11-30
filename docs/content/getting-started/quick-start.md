@@ -1,143 +1,102 @@
 ---
-title: "快速开始"
+title: "应用开发快速开始"
+description: "使用便携式 epd-app-sdk 与 tools/epd_dev.py 在 5 分钟内完成动态应用初始化、编译、符号校验与真机推送。"
 ---
 
-# 快速开始
+# 应用开发快速开始
 
-**5 分钟快速上手 SiFli EPD Platform 应用开发**。本指南帮助你快速构建、烧录固件并运行第一个示例应用。
+本教程面向**动态应用开发者**。借助独立便携包 `epd-app-sdk-<board>.zip` 与统一 CLI `tools/epd_dev.py`，你无需克隆完整平台固件仓库或重新编译主固件，即可在电脑任意目录（支持含空格路径）完成创建、编译、校验与真机安装。
 
-## 前置要求
-
-- Windows 10/11 操作系统
-- Git 和 PowerShell
-- 开发板：sf32lb57-epd-gyd7n6（SF32LB57 + 684×1216 墨水屏）
-- USB 转串口线
-
-## 一、环境准备（3 分钟）
-
-### 1. 安装工具
-
-```powershell
-# 安装 uv（Python 包管理器）
-winget install --id=astral-sh.uv -e
-
-# 验证安装
-git --version
-uv --version
-```
-
-### 2. 获取源码
-
-```powershell
-git clone https://github.com/OpenSiFli/SiFli-EPD-Platform.git
-cd SiFli-EPD-Platform
-```
-
-### 3. 初始化 SDK 和依赖
-
-```powershell
-# 初始化 SDK 子模块
-git submodule update --init --recursive
-
-# 安装 SDK 工具链
-.\SiFli-SDK\install.ps1
-
-# 激活环境（每次打开新终端都需要执行）
-. .\SiFli-SDK\export.ps1
-
-# 准备构建依赖
-python tools/prepare_build.py
-```
-
-::: tip 提示
-如果遇到 PowerShell 执行策略错误，运行：`Set-ExecutionPolicy -Scope Process Bypass`
+::: tip 需要修改底层驱动或编译主固件？
+如果你的目标是编译/烧录平台固件或适配新硬件，请转到 [固件编译与首次烧录](getting-started.md)。
 :::
 
-## 二、构建固件（2 分钟）
+## 前置条件
+
+1. 一台已刷入配套 ABI v2 固件的 SiFli SF32LB57 墨水屏设备，并已通过 Wi-Fi 或设备热点（默认 `192.168.169.1`）启用网页管理账户（详见 [设备连接与网页管理](device-management.md)）。
+2. 与设备固件同版本的便携开发包 `epd-app-sdk-sf32lb57-epd-gyd7n6_hcpu.zip`：
+   - **外部开发者（推荐）**：直接从项目 [GitHub Releases](https://github.com/OpenSiFli/SiFli-EPD-Platform/releases) 下载对应固件版本的 `epd-app-sdk-sf32lb57-epd-gyd7n6_hcpu.zip` 并解压到任意目录；
+   - **源码仓内自制**：若已编译本地主固件，可执行 `python tools/build_app_sdk.py --firmware project/build_sf32lb57-epd-gyd7n6_hcpu --output epd-app-sdk-sf32lb57-epd-gyd7n6_hcpu.zip` 生成（详见 [版本发布与配套打包](../build/release.md)），或直接在仓库根目录运行下文相同的 `epd_dev.py` 命令。
+3. 已安装并激活对应版本的 Windows 原生 `SiFli-SDK` 工具链（提供 `SIFLI_SDK`、`scons` 与 `arm-none-eabi-gcc`）：
 
 ```powershell
-# 构建固件和触摸示例应用
-scons -C project --board=sf32lb57-epd-gyd7n6_hcpu `
-  --board_search_path=../boards `
-  PREINSTALL=hello `
-  STORAGE_IMAGE=1 `
-  -j8
+$SdkRoot = "C:/SiFli-SDK"
+. "$SdkRoot/export.ps1"
+Get-Command python,scons,arm-none-eabi-gcc,arm-none-eabi-nm
 ```
 
-**构建产物位置**：`project/build_sf32lb57-epd-gyd7n6_hcpu/`
+## 第一步：从模板初始化应用工程
 
-| 文件 | 说明 |
-|------|------|
-| `main.bin/` | HCPU 主固件 |
-| `acpu/acpu.bin` | ACPU 计算固件 |
-| `fs_root.bin` | 文件系统镜像（包含 hello 示例） |
-| `uart_download.bat` | 烧录脚本 |
+在解压后的 `epd-app-sdk` 目录（或平台仓库根目录）运行 `epd_dev.py init`，支持 4 套官方模板：
 
-::: warning 注意
-`STORAGE_IMAGE=1` 会覆盖设备内部文件系统，包括设置和应用数据。正式开发时不要使用此参数。
-:::
+| `--template` | 模板内容 | 适用场景 |
+| --- | --- | --- |
+| `hello`（默认） | 页面缩放、触摸计数、子页返回、多语言与检查点恢复 | 首次上手、轻量交互应用 |
+| `cfgdemo` | 受管异步操作与 `storage_record` 持久化 | 配置/数据读写类应用 |
+| `managed` | 公共图片、受管异步任务、额度动态扩容与取消结算 | 重型异步计算与媒体类应用 |
+| `ai` | 零密钥受管 AI 流式摘要、看板摘要发布与 TTS 朗读 | AI 与语音集成类应用 |
 
-## 三、烧录固件（2 分钟）
-
-### 1. 连接设备
-
-- 使用 USB 转串口线连接开发板的 UART1 接口
-- 在 Windows 设备管理器中查看 COM 端口号（如 COM18）
-
-### 2. 执行烧录
+创建一个 ID 为 `myapp` 的应用（ID 须为 1～7 位小写字母、数字或下划线，且不可使用保留名 `all` / `none` / `Main` / `settings` / `files` / `portal`）：
 
 ```powershell
-# 运行烧录脚本
-.\project\build_sf32lb57-epd-gyd7n6_hcpu\uart_download.bat
-
-# 根据提示输入 COM 端口号（例如：18）
+python tools/epd_dev.py init myapp --template hello --name "我的应用" --dir "C:/work/my app"
 ```
 
-烧录完成后，设备自动重启并显示桌面。
+命令会自动复制模板源码、同步修改 `app.json` 与 `EPD_APP_DEFINE("myapp")` 等标识符，并输出 JSON 结果。
 
-## 四、验证运行
+## 第二步：静态检查、编译并打包 `.sap`
 
-设备启动后应该看到：
+执行 `epd_dev.py build` 一次性完成三件事：静态校验 `app.json` / `i18n` / `exports.map`、编译 `<id>.so` 并按 `firmware/exports.json` 核验全部导入符号、打包输出 `.sap`（加 `--compile-commands` 可同时为 VS Code / clangd 生成代码补全索引）：
 
-1. **桌面界面** - 显示"触摸示例"应用图标
-2. **串口输出** - 显示 `msh />` 命令提示符（波特率：1000000）
+```powershell
+python tools/epd_dev.py build --dir "C:/work/my app" --compile-commands
+```
 
-### 运行示例应用
+成功后在 `C:/work/my app/output/` 生成：
+- `myapp.sap`：可直接安装到设备的标准应用包；
+- `myapp.so` 与 `myapp.so.nostrip`：共享模块及用于离线崩溃定位的带符号版本；
+- `compile_commands.json`（位于工程根目录）：供 IDE 精准解析平台公开头文件。
 
-1. 在桌面点击"触摸示例"（英文界面显示为 Touch Demo）
-2. 点击"计数按钮"，观察数字增加
-3. 点击"详细信息"进入子页面
-4. 点击返回按钮回到主页面（计数应保持）
+如需在无 ARM 工具链环境（如社区 CI）中二次验包，可运行纯 Python 零依赖校验器并传入 SDK 内置的 `firmware/exports.json`（注：若在仓内直接传入 `main.elf`，脚本仍需调用 `arm-none-eabi-nm` 解析符号表，无工具链环境请先在构建机用 `python tools/check_app_imports.py export --firmware project/build_sf32lb57-epd-gyd7n6_hcpu --output exports.json` 导出 JSON）：
+
+```powershell
+python tools/check_community_sap.py "C:/work/my app/output/myapp.sap" `
+  --exports firmware/exports.json `
+  --target sf32lb57-epd-gyd7n6_hcpu
+```
+
+## 第三步：一键推送并安装到设备
+
+将电脑连接到与设备相同的 Wi-Fi，或连接设备开启的热点（默认地址 `192.168.169.1`），执行：
+
+```powershell
+python tools/epd_dev.py push "C:/work/my app/output/myapp.sap" `
+  --host 192.168.169.1 `
+  --volume sd `
+  --user admin
+```
+
+- 交互输入网页管理密码后，工具会自动预检设备 `target`、目标卷剩余空间与已装版本号，随后上传 `.sap` 并实时轮询设备端 Stage B ELF32 符号预检与安装进度。
+- 安装到内部存储使用 `--volume flash`（Flash LittleFS 总容量 4.375 MiB，大体积应用优先选 `--volume sd`）。
+- 若推送报错，命令行会输出结构化 `reason_code` 与 `missing_symbol`，可直接对照 [安装错误码字典](../troubleshooting/troubleshooting.md#二安装错误码字典reason_code) 定位原因。
+
+## 第四步：在设备端验收与查看日志
+
+1. 如果安装到 TF 卡，首次插卡或交接后在设备上确认加载 TF 卡应用；随后在桌面点击 **我的应用** 打开。
+2. 点击 **点击计数** 按钮验证计数与刷新，点击 **进入子页面** 验证页面切换与左上角返回。
+3. 如需查看串口日志（不误触发板卡复位）或查询设备已装应用版本：
+
+```powershell
+# 查看当前设备目标板、ABI、build_id 与已安装应用列表
+python tools/epd_dev.py device-info --host 192.168.169.1 --user admin
+
+# 安全流式查看串口日志（不拉动 DTR/RTS）
+python tools/epd_dev.py logs --port COM9
+```
 
 ## 下一步
 
-::: tip 推荐学习路径
-- 📱 [创建第一个应用](../development/first-application.md) - 从示例开始开发自己的应用
-- 🏗️ [系统架构总览](../architecture/architecture.md) - 理解平台的整体设计
-- 📚 [应用开发指南](../development/application-development.md) - 深入学习开发技巧
-- 🔌 [API 参考](../reference/api-reference.md) - 查阅完整的平台接口
-:::
-
-## 常见问题
-
-### Q: 烧录失败，停在"等待芯片连接"？
-**A**: 按开发板上的复位键，让下载工具重新建立连接。
-
-### Q: 编译报错找不到某些文件？
-**A**: 确保正确执行了 `git submodule update --init --recursive` 和 `python tools/prepare_build.py`。
-
-### Q: 串口无法打开？
-**A**: 关闭所有占用该 COM 口的程序（串口终端、其他下载工具等）。
-
-### Q: 如何只更新固件不覆盖文件系统？
-**A**: 构建时去掉 `STORAGE_IMAGE=1` 参数：
-```powershell
-scons -C project --board=sf32lb57-epd-gyd7n6_hcpu -j8
-```
-
-## 更多资源
-
-- **设备管理**：[设备与网页管理](device-management.md)
-- **详细构建指南**：[首次运行](getting-started.md)
-- **故障排查**：[问题排查](../troubleshooting/troubleshooting.md)
-- **源码仓库**：[GitHub](https://github.com/OpenSiFli/SiFli-EPD-Platform)
+- [第一个动态应用](../development/first-application.md)：逐行拆解 `app.json`、页面消息回调、缩放适配与状态检查点。
+- [平台核心概念](core-concepts.md)：理解 HCPU/ACPU 分工、存储卷与受管生命周期。
+- [平台接口总览与导出规则](../reference/api-reference.md)：查阅公开头文件与 [导出符号与头文件索引](../reference/api-index.md)。
+- [示例与模板源码索引](/guides/examples/)：参考 `ai_summary`、`managed_app` 及 10+ 官方动态应用源码。

@@ -1,51 +1,42 @@
 ---
-title: "架构决策记录 (ADR)"
+title: "架构决策记录索引"
 ---
 
-# 架构决策记录 (ADR)
+# 架构决策记录索引
 
-本目录记录 SiFli EPD Platform 的关键架构决策、设计理由和技术选型依据。这些文档回答"为什么这样设计"，与其他架构文档中描述的"是什么"和"怎么做"形成互补。
+本目录以架构决策记录（Architecture Decision Record，ADR）的形式沉淀 SiFli EPD Platform 的关键架构选择、权衡过程与演进历史。子系统架构文档说明“当前系统如何运作”，而 ADR 回答“为什么这样设计，以及随性能与生态演进做了哪些修订”。
 
-## ADR 索引
+## ADR 总览
 
-| 编号 | 标题 | 状态 | 日期 |
+| 编号 | 标题 | 状态 | 修订与关联 |
 | --- | --- | --- | --- |
-| [ADR-001](001-dual-core-architecture.md) | 双核架构与任务分工 | 已采纳 | 2024 |
-| [ADR-002](002-memory-partitioning.md) | 内存分区策略 | 已采纳 | 2024 |
-| [ADR-003](003-technology-stack.md) | 技术栈选型 | 已采纳 | 2024 |
-| [ADR-004](004-dynamic-application-model.md) | 动态应用模型 | 已采纳 | 2024 |
-| [ADR-005](005-platform-comparison.md) | 平台定位与差异化 | 已采纳 | 2024 |
+| [ADR-001](001-dual-core-architecture.md) | 双核架构与任务分工 | 已采纳（部分修订） | 阅读合成执行核由 [ADR-006](006-hcpu-render-and-epd-fastpath.md) 修订 |
+| [ADR-002](002-memory-partitioning.md) | 内存分区策略 | 已采纳（部分修订） | 记账治理与冷状态由 [ADR-009](009-memory-accounting-and-cold-state.md) 补充 |
+| [ADR-003](003-technology-stack.md) | 技术栈选型 | 已采纳 | 随 SDK 2.5.x 与 LVGL 9 持续维护 |
+| [ADR-004](004-dynamic-application-model.md) | 动态应用模型 | 已采纳（部分修订） | 独立 SDK、运行库导出与 Stage B 预检由 [ADR-007](007-portable-sdk-and-stage-b-preflight.md) 演进 |
+| [ADR-005](005-platform-comparison.md) | 平台定位与差异化 | 已采纳 | 明确与通用移动系统及嵌入式框架的边界 |
+| [ADR-006](006-hcpu-render-and-epd-fastpath.md) | HCPU 本地光栅化与刷新快路径 | 已采纳 | 修订 ADR-001 / ADR-002 中的页面合成核归属 |
+| [ADR-007](007-portable-sdk-and-stage-b-preflight.md) | 便携式 App SDK 与 Stage B 预检 | 已采纳 | 扩展 ADR-004，建立外部开发者独立工作流与安装事务安全网 |
+| [ADR-008](008-firmware-build-profiles.md) | 固件构建变体与裁剪策略 | 已采纳 | 规范 `release` / `release-console` / `debug` / `release-slim` 四变体 |
+| [ADR-009](009-memory-accounting-and-cold-state.md) | 记账内存治理与冷状态检查点 | 已采纳 | 扩展 ADR-002，防止应用堆失控并支持低内存无缝恢复 |
 
-## 什么是 ADR
+## 状态约定
 
-架构决策记录 (Architecture Decision Record, ADR) 是一种轻量级的文档形式，用于记录项目中做出的重要架构决策。每条记录包含：
+- **提议中**：正在评审的技术方案
+- **已采纳**：当前生产代码库正在执行的架构决策
+- **已采纳（部分修订）**：核心原则依然成立，其中部分实现边界已由后续 ADR 演进
+- **已取代 / 已废弃**：不再使用的历史方案
 
-- **背景**：决策时的技术和业务环境
-- **决策**：具体选择的方案
-- **理由**：为什么选择这个方案
-- **后果**：决策带来的影响（正面和负面）
-- **替代方案**：考虑过但未采纳的其他方案
+## 按主题快速导览
 
-## 文档状态
-
-- **提议中**：正在讨论的方案
-- **已采纳**：已实施的决策
-- **已废弃**：不再使用的旧决策
-- **已取代**：被新决策替换
-
-## 阅读指引
-
-如果你想了解：
-
-- **为何采用双核架构** → 阅读 [ADR-001](001-dual-core-architecture.md)
-- **内存为何这样分配** → 阅读 [ADR-002](002-memory-partitioning.md)
-- **为何选择 RT-Thread 和 LVGL** → 阅读 [ADR-003](003-technology-stack.md)
-- **为何使用动态应用而非静态编译** → 阅读 [ADR-004](004-dynamic-application-model.md)
-- **与 Android/PebbleOS 的本质区别** → 阅读 [ADR-005](005-platform-comparison.md)
+- **多核协作与翻页延迟优化**：[ADR-001](001-dual-core-architecture.md) → [ADR-006](006-hcpu-render-and-epd-fastpath.md)
+- **内存边界、记账与低内存稳定性**：[ADR-002](002-memory-partitioning.md) → [ADR-009](009-memory-accounting-and-cold-state.md)
+- **动态应用机制与独立 SDK 生态**：[ADR-004](004-dynamic-application-model.md) → [ADR-007](007-portable-sdk-and-stage-b-preflight.md)
+- **技术底座、定位与发布裁剪**：[ADR-003](003-technology-stack.md)、[ADR-005](005-platform-comparison.md)、[ADR-008](008-firmware-build-profiles.md)
 
 ## 相关文档
 
-- [系统架构总览](../architecture.md)：描述当前系统的整体架构
-- [应用运行与生命周期](../application-runtime.md)：应用的运行机制
-- [内存与存储](../memory-storage.md)：内存管理的具体实现
-- [阅读与双核计算](../reading-architecture.md)：双核协作的实际应用
+- [系统架构总览](../architecture.md)
+- [阅读引擎与异构计算](../reading-architecture.md)
+- [应用运行时与安装事务](../application-runtime.md)
+- [内存治理与存储体系](../memory-storage.md)

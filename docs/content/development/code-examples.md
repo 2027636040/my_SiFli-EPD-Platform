@@ -1,19 +1,55 @@
 ---
-title: "代码示例集"
+title: "可验证代码模式集"
+description: "经过真实 C 头文件核验的高频动态应用代码模式：缩放页面、多语言、配置记录保存、后台服务、同步 HTTPS、冷状态检查点与 AI/语音调用。"
 ---
 
-# 代码示例集
+# 可验证代码模式集
 
-本文档提供 SiFli EPD Platform 应用开发的常见场景代码示例。所有示例都是可运行的真实代码。
+本页所有代码模式均对照仓库真实头文件（`epd_app.h`、`storage_file.h`、`app_service.h`、`network.h`、`epd_http.h`、`epd_cold_runtime.h`）与平台约束编写。完整可编译工程请直接参阅 [示例与模板源码索引](/guides/examples/)。
 
-## 基础应用结构
+## 一、最小合规应用与响应式布局
 
-### 最小应用
+- 规范 `app.json`（ABI v2、正整数 `version`/`data_version`、标准 `zh_cn`/`en_us` 地区码）：
+
+```json
+{
+  "abi": 2,
+  "id": "myapp",
+  "version": 1,
+  "data_version": 1,
+  "name": "示例应用",
+  "default_locale": "zh_cn",
+  "localized_names": {
+    "zh_cn": "示例应用",
+    "en_us": "My App"
+  },
+  "background": false
+}
+```
+
+- 规范 `i18n/strings.json`（必须包含 `locales` 与 `strings` 两层结构）：
+
+```json
+{
+  "locales": ["zh_cn", "en_us"],
+  "strings": {
+    "myapp_title": { "zh_cn": "示例应用", "en_us": "My App" },
+    "myapp_count": { "zh_cn": "点击次数：%u", "en_us": "Taps: %u" },
+    "myapp_tap": { "zh_cn": "点击计数", "en_us": "Tap" }
+  }
+}
+```
+
+- 响应界面缩放与语言切换的页面骨架：
 
 ```c
+#define LOG_TAG "myapp"
+#include <rtdbg.h>
+#include <string.h>
 #include "platform/epd_app.h"
+#include "platform/epd_i18n.h"
 #include "platform/epd_locale.h"
-#include "app_service.h"
+#include "services/app_service.h"
 
 EPD_APP_DEFINE("myapp");
 MODULE_INIT_DEF(NULL)
@@ -21,767 +57,310 @@ MODULE_CLEANUP_DEF(NULL)
 
 typedef struct {
     lv_obj_t *screen;
-    lv_obj_t *label;
-} page_t;
-
-static void page_message(gui_app_msg_type_t message, void *param) {
-    page_t *page = gui_app_this_page_memory();
-    
-    if (message == GUI_APP_MSG_ONSTART) {
-        lv_obj_t *screen = lv_screen_active();
-        page->screen = screen;
-        
-        // 声明使用标准页眉
-        epd_app_header(screen);
-        
-        // 创建标签
-        const lv_font_t *font = epd_app_font_role(EPD_FONT_BODY);
-        page->label = epd_app_label(screen, "Hello, World!", 
-                                    80, 300, 524, font);
-        
-        // 创建返回按钮
-        epd_app_back_button(screen);
-    }
-}
-
-int app_main(intent_t intent) {
-    return gui_app_regist_msg_handler_ext("myapp", page_message, 
-                                          NULL, sizeof(page_t));
-}
-```
-
-**对应的 app.json**：
-```json
-{
-  "id": "myapp",
-  "name": "My App",
-  "version": 1,
-  "data_version": 0,
-  "localized_names": {
-    "zh": "我的应用",
-    "en": "My App"
-  }
-}
-```
-
-## 界面开发示例
-
-### 响应式布局（支持缩放）
-
-```c
-typedef struct {
-    lv_obj_t *screen;
-    lv_obj_t *title;
-    lv_obj_t *content;
-    lv_obj_t *button;
-    uint32_t scale_revision;
-} page_t;
-
-static void layout_page(page_t *page) {
-    // 获取内容区域
-    lv_area_t area;
-    epd_ui_content_area(page->screen, &area);
-    
-    // 使用缩放转换尺寸
-    int gap = epd_ui_px(24);
-    int padding = epd_ui_px(40);
-    int button_height = epd_ui_touch(100);  // 触摸友好尺寸
-    
-    int x = area.x1 + padding;
-    int y = area.y1 + gap;
-    int width = area.x2 - area.x1 + 1 - padding * 2;
-    
-    // 布局标题
-    const lv_font_t *title_font = epd_app_font_role(EPD_FONT_TITLE);
-    lv_obj_set_pos(page->title, x, y);
-    lv_obj_set_size(page->title, width, title_font->line_height);
-    y += title_font->line_height + gap;
-    
-    // 布局内容
-    lv_obj_set_pos(page->content, x, y);
-    lv_obj_set_width(page->content, width);
-    int content_height = lv_obj_get_height(page->content);
-    y += content_height + gap;
-    
-    // 布局按钮
-    lv_obj_set_pos(page->button, x, y);
-    lv_obj_set_size(page->button, width, button_height);
-    
-    // 记录缩放版本
-    page->scale_revision = epd_ui_scale_revision();
-}
-
-static void on_settings_changed(uint32_t events, void *ctx) {
-    page_t *page = ctx;
-    
-    // 检查缩放是否变化
-    if (page->scale_revision != epd_ui_scale_revision()) {
-        layout_page(page);
-    }
-}
-
-static void page_message(gui_app_msg_type_t message, void *param) {
-    page_t *page = gui_app_this_page_memory();
-    
-    if (message == GUI_APP_MSG_ONSTART) {
-        lv_obj_t *screen = lv_screen_active();
-        page->screen = screen;
-        epd_app_header(screen);
-        
-        // 创建控件
-        const lv_font_t *title_font = epd_app_font_role(EPD_FONT_TITLE);
-        const lv_font_t *body_font = epd_app_font_role(EPD_FONT_BODY);
-        
-        page->title = epd_app_label(screen, "响应式页面", 0, 0, 0, title_font);
-        page->content = epd_app_label(screen, "此页面支持界面缩放", 
-                                      0, 0, 0, body_font);
-        page->button = epd_app_button(screen, 0, 0, 0, 0, "按钮", NULL, NULL);
-        
-        // 初始布局
-        layout_page(page);
-        
-        // 监听设置变化
-        epd_app_ui_listen(screen, EPD_SERVICE_UI_DISPLAY, 
-                         on_settings_changed, page);
-    } else if (message == GUI_APP_MSG_ONSTOP) {
-        epd_app_ui_listen(page->screen, 0, NULL, NULL);
-    }
-}
-```
-
-### 多语言支持
-
-**i18n/strings.json**：
-```json
-{
-  "app_title": {
-    "zh": "我的应用",
-    "en": "My App"
-  },
-  "welcome_message": {
-    "zh": "欢迎使用本应用",
-    "en": "Welcome to this app"
-  },
-  "count_text": {
-    "zh": "计数: %u",
-    "en": "Count: %u"
-  },
-  "button_increment": {
-    "zh": "增加",
-    "en": "Increment"
-  }
-}
-```
-
-**应用代码**：
-```c
-#include "platform/epd_i18n.h"
-
-typedef struct {
-    lv_obj_t *screen;
-    lv_obj_t *title;
-    lv_obj_t *message;
+    lv_obj_t *back_btn;
+    lv_obj_t *title_label;
     lv_obj_t *count_label;
-    lv_obj_t *button;
-    uint32_t locale_revision;
-    unsigned int count;
-} page_t;
+    lv_obj_t *action_btn;
+    uint32_t  count;
+    uint32_t  scale_rev;
+    uint32_t  locale_rev;
+} myapp_page_t;
 
-static void update_text(page_t *page) {
-    // 更新固定文本
-    epd_app_text(page->title, epd_get_str(app_title));
-    epd_app_text(page->message, epd_get_str(welcome_message));
-    
-    // 更新格式化文本
-    char text[64];
-    EPD_FMT_count_text(text, sizeof(text), page->count);
-    epd_app_text(page->count_label, text);
-    
-    // 更新按钮文本
-    epd_app_text(lv_obj_get_child(page->button, 0), 
-                 epd_get_str(button_increment));
-    
-    page->locale_revision = epd_locale_revision();
-}
-
-static void on_settings_changed(uint32_t events, void *ctx) {
-    page_t *page = ctx;
-    
-    // 检查语言是否变化
-    if (page->locale_revision != epd_locale_revision()) {
-        update_text(page);
+static void update_texts(myapp_page_t *p)
+{
+    char buf[64];
+    bool ok = epd_app_text(p->title_label, epd_get_str(myapp_title));
+    EPD_FMT_myapp_count(buf, sizeof(buf), (unsigned)p->count);
+    ok = epd_app_text(p->count_label, buf) && ok;
+    lv_obj_t *btn_lbl = lv_obj_get_child(p->action_btn, 0);
+    if (btn_lbl) {
+        ok = epd_app_text(btn_lbl, epd_get_str(myapp_tap)) && ok;
+    }
+    if (ok) {
+        p->locale_rev = epd_locale_revision();
     }
 }
 
-static void on_button_click(lv_event_t *e) {
-    page_t *page = lv_event_get_user_data(e);
-    page->count++;
-    
-    // 只更新计数文本
-    char text[64];
-    EPD_FMT_count_text(text, sizeof(text), page->count);
-    epd_app_text(page->count_label, text);
+static void relayout(myapp_page_t *p)
+{
+    lv_area_t area;
+    epd_ui_content_area(p->screen, &area);
+    int32_t m = area.x1;
+    int32_t gap = epd_ui_px(24);
+    int32_t w = lv_area_get_width(&area);
+    const lv_font_t *tf = epd_app_font_role(EPD_FONT_TITLE);
+    const lv_font_t *bf = epd_app_font_role(EPD_FONT_BODY);
+
+    epd_app_back_button_layout(p->back_btn, epd_ui_px(24), epd_ui_px(81) + tf->line_height / 2);
+    int32_t title_x = m + epd_ui_touch(60) + epd_ui_px(16);
+    lv_obj_set_pos(p->title_label, title_x, epd_ui_px(81));
+    lv_obj_set_width(p->title_label, area.x2 + 1 - title_x);
+    lv_obj_set_style_text_font(p->title_label, tf, 0);
+
+    int32_t y = area.y1 + gap;
+    lv_obj_set_pos(p->count_label, m, y);
+    lv_obj_set_width(p->count_label, w);
+    lv_obj_set_style_text_font(p->count_label, bf, 0);
+
+    y += epd_ui_px(80);
+    lv_obj_set_pos(p->action_btn, m, y);
+    lv_obj_set_size(p->action_btn, w, epd_ui_touch(72));
+    lv_obj_t *btn_lbl = lv_obj_get_child(p->action_btn, 0);
+    if (btn_lbl) {
+        lv_obj_set_style_text_font(btn_lbl, bf, 0);
+        lv_obj_set_width(btn_lbl, w - epd_ui_px(24));
+        lv_obj_center(btn_lbl);
+    }
+    p->scale_rev = epd_ui_scale_revision();
 }
-```
 
-### 列表和滚动
+static void on_tap(lv_event_t *e)
+{
+    myapp_page_t *p = lv_event_get_user_data(e);
+    p->count++;
+    update_texts(p);
+}
 
-```c
-static void create_scrollable_list(lv_obj_t *parent) {
-    // 创建滚动容器
-    lv_obj_t *list = lv_obj_create(parent);
-    lv_obj_set_size(list, 604, 800);
-    lv_obj_set_pos(list, 40, 200);
-    lv_obj_set_style_bg_color(list, lv_color_white(), 0);
-    lv_obj_set_style_border_width(list, 2, 0);
-    lv_obj_set_style_pad_all(list, epd_ui_px(10), 0);
-    lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-    
-    // 添加列表项
-    const lv_font_t *font = epd_app_font_role(EPD_FONT_BODY);
-    for (int i = 0; i < 20; i++) {
-        char text[32];
-        snprintf(text, sizeof(text), "列表项 %d", i + 1);
-        
-        lv_obj_t *item = epd_app_button(list, 0, 0, 584, epd_ui_touch(80),
-                                        text, on_item_click, (void*)(intptr_t)i);
-        lv_obj_set_style_margin_bottom(item, epd_ui_px(8), 0);
+static void on_ui_event(uint32_t events, void *user)
+{
+    myapp_page_t *p = user;
+    if (events & (EPD_SERVICE_UI_SETTINGS | EPD_SERVICE_UI_DISPLAY)) {
+        if (p->scale_rev != epd_ui_scale_revision()) relayout(p);
+        if (p->locale_rev != epd_locale_revision()) update_texts(p);
     }
 }
+
+static void page_handler(gui_app_msg_type_t type, void *param)
+{
+    (void)param;
+    myapp_page_t *p = gui_app_this_page_memory();
+    switch (type) {
+    case GUI_APP_MSG_ONSTART:
+        memset(p, 0, sizeof(*p));
+        p->screen = lv_screen_active();
+        epd_app_object_init(p->screen);
+        epd_app_header(p->screen);
+        epd_app_input_group(p->screen);
+        p->back_btn = epd_app_back_button(p->screen); /* 内部已自动绑定 epd_app_input_back */
+        p->title_label = epd_app_label(p->screen, "", 0, 0, 100, epd_app_font_role(EPD_FONT_TITLE));
+        p->count_label = epd_app_label(p->screen, "", 0, 0, 100, epd_app_font_role(EPD_FONT_BODY));
+        p->action_btn = epd_app_button(p->screen, 0, 0, 100, 60, "", on_tap, p);
+        epd_app_ui_listen(p->screen, EPD_SERVICE_UI_SETTINGS | EPD_SERVICE_UI_DISPLAY, on_ui_event, p);
+        relayout(p);
+        update_texts(p);
+        break;
+    case GUI_APP_MSG_ONRESUME:
+        if (p->scale_rev != epd_ui_scale_revision()) relayout(p);
+        if (p->locale_rev != epd_locale_revision()) update_texts(p);
+        break;
+    case GUI_APP_MSG_ONSTOP:
+        LOG_I("page closed count=%lu", (unsigned long)p->count);
+        break;
+    default:
+        break;
+    }
+}
+
+int app_main(intent_t intent)
+{
+    (void)intent;
+    return gui_app_regist_msg_handler_ext("myapp", page_handler, NULL, sizeof(myapp_page_t));
+}
 ```
 
-## 存储操作示例
+## 二、安全的记录持久化（`storage_record_load/save`）
 
-### 保存和读取配置
+`storage_app_path()` 不自动创建目录，第 5 参数 `relative` **不可传 `NULL`**（取目录根路径须传 `""`），且全部记录读写函数返回 **`bool`**（切勿与 `RT_EOK` 比较）：
 
 ```c
-#include "services/storage.h"
+#define LOG_TAG "cfg"
+#include <rtdbg.h>
+#include <string.h>
 #include "services/storage_file.h"
 
-#define CONFIG_MAGIC 0x4D594150  // "MYAP"
-#define CONFIG_VERSION 1
+#define CFG_MAGIC   0x4D594346u
+#define CFG_VERSION 1u
 
 typedef struct {
-    uint32_t theme;
-    uint32_t font_size;
-    bool notifications_enabled;
-    char username[32];
-} app_config_t;
+    uint32_t interval_min;
+    uint8_t  auto_sync;
+    uint8_t  reserved[3];
+} app_cfg_t;
 
-static bool save_config(const app_config_t *config) {
-    char path[256];
-    if (!storage_app_path(path, sizeof(path), "myapp", 
-                         STORAGE_APP_AREA_DATA, "config.bin")) {
-        LOG_E("myapp", "Failed to get config path");
-        return false;
+static bool load_cfg(app_cfg_t *out)
+{
+    char path[STORAGE_PATH_MAX];
+    app_cfg_t loaded;
+    memset(out, 0, sizeof(*out));
+    out->interval_min = 30u;
+    out->auto_sync = 1u;
+    if (!storage_app_path(path, sizeof(path), "myapp", STORAGE_APP_DATA, "cfg.bin") ||
+        !storage_record_load(path, CFG_MAGIC, CFG_VERSION, &loaded, sizeof(loaded))) {
+        return false; /* 校验失败时保留 out 中的默认值，避免被半读/坏 CRC 字节覆盖 */
     }
-    
-    // 使用原子保存
-    rt_err_t err = storage_record_save(path, CONFIG_MAGIC, CONFIG_VERSION,
-                                       config, sizeof(app_config_t));
-    if (err != RT_EOK) {
-        LOG_E("myapp", "Failed to save config: %d", err);
-        return false;
-    }
-    
-    LOG_I("myapp", "Config saved successfully");
+    *out = loaded;
     return true;
 }
 
-static bool load_config(app_config_t *config) {
-    char path[256];
-    if (!storage_app_path(path, sizeof(path), "myapp",
-                         STORAGE_APP_AREA_DATA, "config.bin")) {
+static bool save_cfg(const app_cfg_t *cfg)
+{
+    char dir[STORAGE_PATH_MAX];
+    char path[STORAGE_PATH_MAX];
+    if (storage_changing() || !storage_app_available("myapp")) {
         return false;
     }
-    
-    // 加载配置
-    rt_err_t err = storage_record_load(path, CONFIG_MAGIC, CONFIG_VERSION,
-                                       config, sizeof(app_config_t));
-    if (err != RT_EOK) {
-        // 使用默认配置
-        config->theme = 0;
-        config->font_size = 16;
-        config->notifications_enabled = true;
-        config->username[0] = '\0';
-        LOG_W("myapp", "Using default config");
+    if (!storage_app_path(dir, sizeof(dir), "myapp", STORAGE_APP_DATA, "") ||
+        !storage_mkdirs(dir)) {
+        LOG_E("mkdir failed");
         return false;
     }
-    
-    LOG_I("myapp", "Config loaded successfully");
-    return true;
+    if (!storage_app_path(path, sizeof(path), "myapp", STORAGE_APP_DATA, "cfg.bin")) {
+        return false;
+    }
+    return storage_record_save(path, CFG_MAGIC, CFG_VERSION, cfg, sizeof(*cfg));
 }
 ```
 
-### 保存大文件（临时文件 + 原子替换）
+## 三、受管后台服务与同步 HTTPS 请求
+
+在工作线程中使用 `modules/common/http/epd_http.h` 发起同步 HTTPS 请求（须在 `SConscript` 中将 `../common/http` 加入 `CPPPATH` 并以 `variant_dir` + `duplicate=0` 引入 `../common/http/SConscript`，详见 [HTTPS 网络请求](http-client.md)），配合休眠锁（返回 `bool`）与取消检查：
 
 ```c
-static bool save_large_file(const char *filename, const void *data, size_t size) {
-    char path[256];
-    char temp_path[256];
-    
-    // 获取目标路径
-    if (!storage_app_path(path, sizeof(path), "myapp",
-                         STORAGE_APP_AREA_DATA, filename)) {
-        return false;
-    }
-    
-    // 生成临时文件路径
-    snprintf(temp_path, sizeof(temp_path), "%s.tmp", path);
-    
-    // 写入临时文件
-    FILE *fp = fopen(temp_path, "wb");
-    if (!fp) {
-        LOG_E("myapp", "Failed to create temp file: %s", temp_path);
-        return false;
-    }
-    
-    size_t written = fwrite(data, 1, size, fp);
-    fclose(fp);
-    
-    if (written != size) {
-        LOG_E("myapp", "Write incomplete: %zu/%zu", written, size);
-        unlink(temp_path);
-        return false;
-    }
-    
-    // 原子替换
-    rt_err_t err = storage_file_commit(temp_path, path);
-    if (err != RT_EOK) {
-        LOG_E("myapp", "Failed to commit file: %d", err);
-        unlink(temp_path);
-        return false;
-    }
-    
-    return true;
-}
-```
-
-## 后台服务示例
-
-### 简单后台任务
-
-```c
-typedef struct {
-    epd_service_t *service;
-    bool running;
-    int task_count;
-} service_ctx_t;
-
-static service_ctx_t g_service_ctx = {0};
-
-static void service_run(epd_service_t *service) {
-    g_service_ctx.service = service;
-    g_service_ctx.running = true;
-    
-    LOG_I("myapp", "Service started");
-    
-    while (!epd_service_cancelled(service)) {
-        // 等待事件（1 秒超时）
-        uint32_t events = epd_service_wait(service, 1000);
-        
-        if (events & EPD_SERVICE_WAKE) {
-            // 被唤醒，执行任务
-            LOG_I("myapp", "Service woke up, processing task");
-            process_task();
-            g_service_ctx.task_count++;
-            
-            // 请求 UI 更新
-            epd_service_ui_request(service, 100);
-        }
-        
-        if (events & EPD_SERVICE_STOP) {
-            LOG_I("myapp", "Service stop requested");
-            break;
-        }
-    }
-    
-    // 清理资源
-    cleanup_service();
-    g_service_ctx.running = false;
-    LOG_I("myapp", "Service stopped");
-}
-
-static bool ui_process(epd_service_t *service, bool stopping) {
-    // 更新 UI（快速执行）
-    update_ui_with_result();
-    
-    if (stopping) {
-        // 释放 UI 资源
-        cleanup_ui();
-        return true;
-    }
-    
-    return false;
-}
-
-static bool service_flush(void) {
-    // 保存状态
-    if (has_unsaved_data()) {
-        return save_data();
-    }
-    return true;
-}
-
-const epd_background_t epd_app_background = {
-    .run = service_run,
-    .ui_process = ui_process,
-    .flush = service_flush,
-    .stack_size = 8192,
-    .priority = 10,
-    .network = false,
-};
-
-// 启动服务（UI 线程）
-static void start_service(void) {
-    app_service_start("myapp", &epd_app_background, 
-                     rt_dlmodule_self());
-}
-
-// 停止服务（UI 线程）
-static void stop_service(void) {
-    app_service_stop("myapp");
-}
-
-// 唤醒服务（任何线程）
-static void wake_service(void) {
-    if (g_service_ctx.service) {
-        epd_service_wake(g_service_ctx.service);
-    }
-}
-```
-
-### 网络监听服务
-
-```c
+#define LOG_TAG "sync"
+#include <rtdbg.h>
+#include "epd_http.h"
+#include "services/app_service.h"
 #include "services/net/network.h"
 
-static void network_service_run(epd_service_t *service) {
+static bool http_is_cancelled(void *user)
+{
+    return epd_service_cancelled((epd_service_t *)user);
+}
+
+static void fetch_remote_summary(epd_service_t *service)
+{
+    if (!network_ready()) {
+        return;
+    }
+    if (!epd_service_sleep_acquire(service)) {
+        return;
+    }
+
+    epd_http_request_t req = {
+        .host = "api.example.com",
+        .path = "/v1/summary",
+        .method = "GET",
+        .timeout_ms = 15000u,
+        .body_limit = 32768u,
+        .cancelled = http_is_cancelled,
+        .user = service,
+    };
+    epd_http_response_t resp = {0};
+
+    if (epd_http_perform(&req, &resp) && resp.status == 200 && resp.body) {
+        /* 平台摘要上限 95 字节有效 UTF-8：实际业务应先解析出精简摘要再发布 */
+        epd_service_publish_summary(service, resp.body);
+        epd_service_ui_request(service, 0u);
+    } else {
+        LOG_W("request failed status=%d stage=%s detail=%d",
+              resp.status, resp.stage ? resp.stage : "none", resp.detail);
+    }
+
+    epd_http_response_clear(&resp);
+    epd_service_sleep_release(service);
+}
+
+static void sync_worker(epd_service_t *service)
+{
     while (!epd_service_cancelled(service)) {
-        uint32_t events = epd_service_wait(service, RT_WAITING_FOREVER);
-        
-        if (events & EPD_SERVICE_NETWORK) {
-            // 网络状态变化
-            network_snapshot_t state;
-            network_snapshot(&state);
-            
-            if (state.ready) {
-                LOG_I("myapp", "Network available, source=%d", state.source);
-                
-                // 获取休眠锁
-                if (epd_service_sleep_acquire(service) == RT_EOK) {
-                    // 执行网络任务
-                    perform_network_task();
-                    
-                    // 释放休眠锁
-                    epd_service_sleep_release(service);
-                }
-            } else {
-                LOG_W("myapp", "Network unavailable");
-                cancel_pending_requests();
-            }
+        uint32_t ev = epd_service_wait(service, RT_TICK_PER_SECOND * 60);
+        if (ev & EPD_SERVICE_STOP) {
+            break;
+        }
+        if (ev & (EPD_SERVICE_WAKE | EPD_SERVICE_NETWORK)) {
+            fetch_remote_summary(service);
         }
     }
 }
 
 const epd_background_t epd_app_background = {
-    .run = network_service_run,
-    .stack_size = 8192,
-    .priority = 10,
-    .network = true,  // 接收网络事件
+    .run = sync_worker,
+    .stack_size = 8192u,
+    .priority = 24u,
+    .network = true,
 };
 ```
 
-## 网络请求示例
+## 四、轻量化冷状态检查点（`epd_checkpoint_*`）
 
-### HTTP GET 请求
-
-```c
-#include "platform/epd_http.h"
-
-typedef struct {
-    char *response_data;
-    size_t response_size;
-    bool completed;
-    int status_code;
-} http_ctx_t;
-
-static void http_callback(epd_http_event_t event, void *data, 
-                         size_t size, void *user) {
-    http_ctx_t *ctx = user;
-    
-    switch (event) {
-        case EPD_HTTP_EVENT_DATA:
-            // 接收数据
-            if (data && size > 0) {
-                // 重新分配缓冲区
-                char *new_buf = epd_app_realloc(ctx->response_data, 
-                                                ctx->response_size + size,
-                                                EPD_APP_PSRAM);
-                if (new_buf) {
-                    memcpy(new_buf + ctx->response_size, data, size);
-                    ctx->response_data = new_buf;
-                    ctx->response_size += size;
-                }
-            }
-            break;
-            
-        case EPD_HTTP_EVENT_COMPLETE:
-            ctx->status_code = *(int*)data;
-            ctx->completed = true;
-            LOG_I("myapp", "HTTP request completed: %d", ctx->status_code);
-            break;
-            
-        case EPD_HTTP_EVENT_ERROR:
-            ctx->status_code = -1;
-            ctx->completed = true;
-            LOG_E("myapp", "HTTP request failed");
-            break;
-    }
-}
-
-static bool fetch_data(const char *url) {
-    if (!network_ready()) {
-        LOG_W("myapp", "Network not ready");
-        return false;
-    }
-    
-    http_ctx_t ctx = {0};
-    
-    epd_http_config_t config = {
-        .url = url,
-        .method = EPD_HTTP_METHOD_GET,
-        .timeout_ms = 10000,
-        .callback = http_callback,
-        .user_data = &ctx,
-    };
-    
-    epd_http_session_t *session = epd_http_request(&config);
-    if (!session) {
-        LOG_E("myapp", "Failed to create HTTP request");
-        return false;
-    }
-    
-    // 等待完成
-    while (!ctx.completed && !epd_service_cancelled(service)) {
-        rt_thread_mdelay(100);
-    }
-    
-    epd_http_session_destroy(session);
-    
-    // 处理响应
-    if (ctx.status_code == 200 && ctx.response_data) {
-        process_response(ctx.response_data, ctx.response_size);
-        epd_app_free(ctx.response_data);
-        return true;
-    }
-    
-    if (ctx.response_data) {
-        epd_app_free(ctx.response_data);
-    }
-    
-    return false;
-}
-```
-
-## 完整应用示例
-
-### 计数器应用（带状态保存）
+跨模块卸载恢复小型业务状态（上限 4084 字节）时，使用 `platform/epd_cold_runtime.h`（完整实现参考 `modules/hello/hello_state.c`）：
 
 ```c
+#include <string.h>
 #include "platform/epd_app.h"
-#include "platform/epd_locale.h"
-#include "platform/epd_cold_state.h"
-#include "app_service.h"
 
-EPD_APP_DEFINE("counter");
-MODULE_INIT_DEF(NULL)
-MODULE_CLEANUP_DEF(NULL)
-
-// 应用状态（可保存）
 typedef struct {
-    epd_cold_state_t cold;
-    int count;
-    bool dirty;
-} counter_state_t;
+    uint32_t counter;
+    epd_checkpoint_t handle;
+} demo_model_t;
 
-static counter_state_t g_state = {0};
-
-// 状态保存
-static size_t state_save(void *buffer, size_t capacity) {
-    if (capacity < sizeof(int)) return 0;
-    memcpy(buffer, &g_state.count, sizeof(int));
-    g_state.dirty = false;
-    return sizeof(int);
+static bool capture_cb(void *user, void *bytes, size_t capacity, size_t *size)
+{
+    demo_model_t *m = user;
+    if (!bytes || !size || capacity < sizeof(m->counter)) return false;
+    memcpy(bytes, &m->counter, sizeof(m->counter));
+    *size = sizeof(m->counter);
+    return true;
 }
 
-// 状态恢复
-static void state_restore(const void *buffer, size_t size) {
-    if (size == sizeof(int)) {
-        memcpy(&g_state.count, buffer, sizeof(int));
-        g_state.dirty = false;
-        LOG_I("counter", "State restored: count=%d", g_state.count);
+static bool restore_cb(void *user, const void *buffer, size_t size)
+{
+    demo_model_t *m = user;
+    if (size != sizeof(m->counter)) return false;
+    memcpy(&m->counter, buffer, sizeof(m->counter));
+    return true;
+}
+
+static void detach_cb(void *user)
+{
+    demo_model_t *m = user;
+    m->handle = 0;
+}
+
+static bool init_checkpoint(demo_model_t *m)
+{
+    epd_checkpoint_spec_t spec = {
+        .key = "counter",
+        .format_version = 1u,
+        .source_version = 1u,
+        .maximum_bytes = sizeof(m->counter),
+        .optional = true,
+        .user = m,
+        .capture = capture_cb,
+        .restore = restore_cb,
+        .detach = detach_cb,
+    };
+    if (!epd_checkpoint_register(&spec, &m->handle)) {
+        return false;
     }
-}
-
-// 页面数据
-typedef struct {
-    lv_obj_t *screen;
-    lv_obj_t *title;
-    lv_obj_t *count_label;
-    lv_obj_t *inc_button;
-    lv_obj_t *dec_button;
-    lv_obj_t *reset_button;
-    uint32_t locale_revision;
-    uint32_t scale_revision;
-} page_t;
-
-static void layout_page(page_t *page) {
-    lv_area_t area;
-    epd_ui_content_area(page->screen, &area);
-    
-    int gap = epd_ui_px(24);
-    int x = area.x1 + epd_ui_px(40);
-    int y = area.y1 + gap;
-    int width = area.x2 - area.x1 + 1 - epd_ui_px(80);
-    int btn_height = epd_ui_touch(100);
-    
-    const lv_font_t *title_font = epd_app_font_role(EPD_FONT_TITLE);
-    const lv_font_t *body_font = epd_app_font_role(EPD_FONT_BODY);
-    
-    // 标题
-    lv_obj_set_pos(page->title, x, y);
-    lv_obj_set_size(page->title, width, title_font->line_height);
-    y += title_font->line_height + gap * 2;
-    
-    // 计数显示
-    lv_obj_set_pos(page->count_label, x, y);
-    lv_obj_set_width(page->count_label, width);
-    y += lv_obj_get_height(page->count_label) + gap * 2;
-    
-    // 按钮
-    lv_obj_set_pos(page->inc_button, x, y);
-    lv_obj_set_size(page->inc_button, width, btn_height);
-    y += btn_height + gap;
-    
-    lv_obj_set_pos(page->dec_button, x, y);
-    lv_obj_set_size(page->dec_button, width, btn_height);
-    y += btn_height + gap;
-    
-    lv_obj_set_pos(page->reset_button, x, y);
-    lv_obj_set_size(page->reset_button, width, btn_height);
-    
-    page->scale_revision = epd_ui_scale_revision();
-}
-
-static void update_count_display(page_t *page) {
-    char text[64];
-    snprintf(text, sizeof(text), "%d", g_state.count);
-    epd_app_text(page->count_label, text);
-}
-
-static void update_text(page_t *page) {
-    epd_app_text(page->title, "计数器");
-    update_count_display(page);
-    epd_app_text(lv_obj_get_child(page->inc_button, 0), "增加");
-    epd_app_text(lv_obj_get_child(page->dec_button, 0), "减少");
-    epd_app_text(lv_obj_get_child(page->reset_button, 0), "重置");
-    page->locale_revision = epd_locale_revision();
-}
-
-static void on_inc_click(lv_event_t *e) {
-    page_t *page = lv_event_get_user_data(e);
-    g_state.count++;
-    g_state.dirty = true;
-    update_count_display(page);
-    epd_cold_state_checkpoint(&g_state.cold);
-}
-
-static void on_dec_click(lv_event_t *e) {
-    page_t *page = lv_event_get_user_data(e);
-    g_state.count--;
-    g_state.dirty = true;
-    update_count_display(page);
-    epd_cold_state_checkpoint(&g_state.cold);
-}
-
-static void on_reset_click(lv_event_t *e) {
-    page_t *page = lv_event_get_user_data(e);
-    g_state.count = 0;
-    g_state.dirty = true;
-    update_count_display(page);
-    epd_cold_state_checkpoint(&g_state.cold);
-}
-
-static void on_settings_changed(uint32_t events, void *ctx) {
-    page_t *page = ctx;
-    if (page->locale_revision != epd_locale_revision()) {
-        update_text(page);
+    epd_app_background_policy_t policy = {
+        .mode = EPD_APP_BG_STATE,
+        .group = EPD_APP_TASK_GROUP_NONE,
+        .after_tasks = EPD_APP_BG_RELEASE,
+    };
+    if (epd_app_background_set(&policy, NULL) != EPD_MEMORY_OK) {
+        epd_checkpoint_unregister(m->handle);
+        m->handle = 0;
+        return false;
     }
-    if (page->scale_revision != epd_ui_scale_revision()) {
-        layout_page(page);
-    }
-}
-
-static void page_message(gui_app_msg_type_t message, void *param) {
-    page_t *page = gui_app_this_page_memory();
-    
-    if (message == GUI_APP_MSG_ONSTART) {
-        lv_obj_t *screen = lv_screen_active();
-        page->screen = screen;
-        
-        epd_app_header(screen);
-        epd_app_back_button(screen);
-        
-        const lv_font_t *title_font = epd_app_font_role(EPD_FONT_TITLE);
-        const lv_font_t *body_font = epd_app_font_role(EPD_FONT_BODY);
-        
-        page->title = epd_app_label(screen, "", 0, 0, 0, title_font);
-        page->count_label = epd_app_centered_label(screen, "", 0, 0, 0,
-            epd_app_font_style(EPD_FONT_BODY, EPD_FONT_STYLE_BOLD));
-        lv_obj_set_style_text_font(page->count_label, 
-            epd_app_font_style(EPD_FONT_TITLE, 0), 0);
-        
-        page->inc_button = epd_app_button(screen, 0, 0, 0, 0, "",
-                                          on_inc_click, page);
-        page->dec_button = epd_app_button(screen, 0, 0, 0, 0, "",
-                                          on_dec_click, page);
-        page->reset_button = epd_app_button(screen, 0, 0, 0, 0, "",
-                                            on_reset_click, page);
-        
-        page->locale_revision = epd_locale_revision() - 1;
-        update_text(page);
-        layout_page(page);
-        
-        epd_app_ui_listen(screen, 
-            EPD_SERVICE_UI_SETTINGS | EPD_SERVICE_UI_DISPLAY,
-            on_settings_changed, page);
-            
-    } else if (message == GUI_APP_MSG_ONRESUME) {
-        epd_app_header_refresh(page->screen);
-        on_settings_changed(0, page);
-        
-    } else if (message == GUI_APP_MSG_ONSTOP) {
-        epd_app_ui_listen(page->screen, 0, NULL, NULL);
-    }
-}
-
-int app_main(intent_t intent) {
-    // 初始化状态保存
-    if (!epd_cold_state_open(&g_state.cold, "counter", "state",
-                             state_save, state_restore)) {
-        LOG_E("counter", "Failed to open cold state");
-        return -1;
-    }
-    
-    return gui_app_regist_msg_handler_ext("counter", page_message,
-                                          NULL, sizeof(page_t));
+    return true;
 }
 ```
 
-## 相关文档
+每次修改 `m->counter` 前调用 `if (epd_checkpoint_changed(m->handle)) { m->counter++; }` 标记脏修订，平台在低内存回收或退出时自动触发 `capture_cb` 并落盘。
 
-- **API 参考**：[应用接口参考](../reference/api-reference.md)
-- **开发指南**：[应用开发](../development/application-development.md)
-- **最佳实践**：[开发最佳实践](../development/best-practices.md)
+## 五、更多完整可编译范例
+
+- **AI 流式摘要 + 看板摘要 + TTS 朗读**：[docs/examples/ai_summary/app_main.c](../../examples/ai_summary/app_main.c)
+- **受管异步操作 + 容量扩容 + 公共图片**：[docs/examples/managed_app/README.md](../../examples/managed_app/README.md)
+- **全部内置与官方应用源码**：[示例与模板源码索引](/guides/examples/)

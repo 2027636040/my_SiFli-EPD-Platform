@@ -1,393 +1,496 @@
 {
-  "groups": [
-    {
-      "title": "用户使用",
-      "documents": [
-        [
-          "user/user-guide.md",
-          "设备使用手册"
-        ],
-        [
-          "user/application-guide.md",
-          "应用使用手册"
-        ]
-      ],
-      "id": "user",
-      "section": "device"
-    },
-    {
-      "title": "开始使用",
-      "documents": [
-        [
-          "getting-started/quick-start.md",
-          "快速开始"
-        ],
-        [
-          "getting-started/quick-start-5min.md",
-          "五分钟快速入门"
-        ],
-        [
-          "getting-started/getting-started.md",
-          "首次运行"
-        ],
-        [
-          "getting-started/core-concepts.md",
-          "核心概念"
-        ],
-        [
-          "getting-started/device-management.md",
-          "设备与网页管理"
-        ],
-        [
-          "getting-started/glossary.md",
-          "术语与缩写"
-        ]
-      ],
-      "id": "getting-started",
-      "section": "tutorials"
-    },
-    {
-      "title": "平台架构",
-      "documents": [
-        [
-          "architecture/architecture.md",
-          "系统架构总览"
-        ],
-        [
-          "architecture/reading-architecture.md",
-          "阅读与双核计算"
-        ],
-        [
-          "architecture/application-runtime.md",
-          "应用运行与生命周期"
-        ],
-        [
-          "architecture/memory-storage.md",
-          "内存与存储"
-        ],
-        [
-          "architecture/display-input.md",
-          "显示、输入与调度"
-        ],
-        [
-          "architecture/power-architecture.md",
-          "电源与恢复"
-        ],
-        [
-          "architecture/network-audio.md",
-          "网络、音频与在线服务"
-        ],
-        [
-          "architecture/decisions/README.md",
-          "架构决策记录"
-        ],
-        [
-          "architecture/decisions/001-dual-core-architecture.md",
-          "双核架构与任务分工"
-        ],
-        [
-          "architecture/decisions/002-memory-partitioning.md",
-          "内存分区策略"
-        ],
-        [
-          "architecture/decisions/003-technology-stack.md",
-          "技术栈选型"
-        ],
-        [
-          "architecture/decisions/004-dynamic-application-model.md",
-          "动态应用模型"
-        ],
-        [
-          "architecture/decisions/005-platform-comparison.md",
-          "平台定位与差异化"
-        ]
-      ],
-      "id": "architecture",
-      "section": "architecture"
-    },
-    {
-      "title": "构建与部署",
-      "documents": [
-        [
-          "build/building.md",
-          "构建与部署"
-        ],
-        [
-          "build/build-configuration.md",
-          "构建配置"
-        ],
-        [
-          "build/release.md",
-          "发布与版本配套"
-        ]
-      ],
-      "id": "build",
-      "section": "build"
-    },
-    {
-      "title": "应用开发",
-      "documents": [
-        [
-          "development/first-application.md",
-          "第一个应用"
-        ],
-        [
-          "development/application-development.md",
-          "动态应用开发"
-        ],
-        [
-          "development/code-examples.md",
-          "代码示例集"
-        ],
-        [
-          "development/best-practices.md",
-          "开发最佳实践"
-        ],
-        [
-          "development/application-lifecycle.md",
-          "应用生命周期"
-        ],
-        [
-          "development/lifecycle-complete-guide.md",
-          "应用生命周期完整指南"
-        ],
-        [
-          "development/touch-ui.md",
-          "界面与输入"
-        ],
-        [
-          "development/multilingual.md",
-          "多语言"
-        ],
-        [
-          "development/application-storage.md",
-          "应用存储"
-        ],
-        [
-          "development/application-memory.md",
-          "应用内存"
-        ],
-        [
-          "development/application-resources.md",
-          "图像与字体"
-        ],
-        [
-          "development/http-client.md",
-          "HTTPS 请求"
-        ],
-        [
-          "development/content-handlers.md",
-          "文件内容交接"
-        ],
-        [
-          "development/common-components.md",
-          "公共组件"
-        ],
-        [
-          "development/board-templates.md",
-          "内容看板模板"
-        ],
-        [
-          "development/managed-operations.md",
-          "受管异步操作与冷状态"
-        ]
-      ],
-      "id": "development",
-      "section": "guides"
-    },
-    {
-      "title": "平台服务",
-      "documents": [
-        [
-          "services/wifi.md",
-          "网络服务"
-        ],
-        [
-          "services/ai-services.md",
-          "AI 服务"
-        ],
-        [
-          "services/speech-services.md",
-          "语音服务"
-        ],
-        [
-          "services/power-management.md",
-          "电源管理"
-        ]
-      ],
-      "id": "services",
-      "section": "guides"
-    },
-    {
-      "title": "计算组件",
-      "documents": [
-        [
-          "components/document/README.md",
-          "文档转换"
-        ],
-        [
-          "components/font/README.md",
-          "阅读字体"
-        ],
-        [
-          "components/image/README.md",
-          "阅读图像"
-        ],
-        [
-          "components/render/README.md",
-          "页面合成"
-        ],
-        [
-          "components/data/README.md",
-          "阅读数据"
-        ]
-      ],
-      "id": "components",
-      "section": "components"
-    },
-    {
-      "title": "接口与格式",
-      "documents": [
-        [
-          "reference/api-reference.md",
-          "应用接口参考"
-        ],
-        [
-          "reference/api-index.md",
-          "API 参考索引"
-        ],
-        [
-          "reference/api-ui-controls.md",
-          "界面控件 API"
-        ],
-        [
-          "reference/api-storage.md",
-          "存储 API"
-        ],
-        [
-          "reference/api-network.md",
-          "网络 API"
-        ],
-        [
-          "reference/api-http.md",
-          "HTTP 客户端 API"
-        ],
-        [
-          "reference/faq.md",
-          "常见问题"
-        ],
-        [
-          "reference/app-manifest.md",
-          "应用清单"
-        ],
-        [
-          "reference/sap-format.md",
-          "SAP 格式"
-        ]
-      ],
-      "id": "reference",
-      "section": "reference"
-    },
-    {
-      "title": "调试与排查",
-      "documents": [
-        [
-          "troubleshooting/development-debugging.md",
-          "日常调试"
-        ],
-        [
-          "troubleshooting/dynamic-app-debugging.md",
-          "故障取证"
-        ],
-        [
-          "troubleshooting/recovery.md",
-          "恢复模式"
-        ],
-        [
-          "troubleshooting/troubleshooting.md",
-          "问题排查与最终处理"
-        ]
-      ],
-      "id": "troubleshooting",
-      "section": "guides"
-    },
-    {
-      "title": "平台开发",
-      "documents": [
-        [
-          "contributing/platform-development.md",
-          "扩展平台"
-        ],
-        [
-          "contributing/contributing.md",
-          "参与开发"
-        ],
-        [
-          "contributing/sdk-board.md",
-          "SDK 与板级适配"
-        ]
-      ],
-      "id": "contributing",
-      "section": "guides"
-    }
-  ],
   "sections": [
     {
-      "id": "tutorials",
+      "id": "getting-started",
       "title": "开始使用",
+      "description": "按角色选择入门路径：5 分钟用独立 App SDK 开发动态应用，或从源码编译并烧录平台固件。",
       "groups": [
-        "getting-started"
-      ]
-    },
-    {
-      "id": "device",
-      "title": "设备使用",
-      "groups": [
-        "user"
+        "tutorials",
+        "device"
       ]
     },
     {
       "id": "guides",
-      "title": "开发指南",
+      "title": "应用开发",
+      "description": "面向动态应用开发者的任务型指南：工程结构、生命周期、界面输入、存储内存、平台服务与可运行示例。",
       "groups": [
         "development",
-        "services",
-        "contributing",
-        "troubleshooting"
-      ]
-    },
-    {
-      "id": "architecture",
-      "title": "系统架构",
-      "groups": [
-        "architecture"
+        "services"
       ]
     },
     {
       "id": "reference",
       "title": "接口参考",
+      "description": "单一事实来源的技术参考：自动同步的固件导出符号表、核心 C API、应用清单、SAP 格式、Portal HTTP API 与术语表。",
       "groups": [
-        "reference"
+        "api",
+        "specs"
       ]
     },
     {
-      "id": "components",
-      "title": "计算组件",
+      "id": "architecture",
+      "title": "系统架构",
+      "description": "深入理解双核协同、HCPU 本地阅读渲染与墨水屏刷新快路径、记账内存模型、架构决策记录（ADR）与计算组件协议。",
       "groups": [
+        "subsystems",
+        "decisions",
         "components"
       ]
     },
     {
-      "id": "build",
-      "title": "构建与部署",
+      "id": "troubleshooting",
+      "title": "调试与排错",
+      "description": "覆盖构建变体选择、串口与 Portal 诊断、安装器错误码字典、崩溃符号还原、恢复模式与高频 FAQ。",
       "groups": [
-        "build"
+        "troubleshooting"
       ]
     },
     {
-      "id": "examples",
-      "title": "示例与源码",
-      "groups": []
+      "id": "platform",
+      "title": "固件与构建",
+      "description": "面向平台固件与板级开发者：SCons 构建变体、发布打包与版本配套、平台导出表扩展与贡献指南。",
+      "groups": [
+        "build",
+        "contributing"
+      ]
+    }
+  ],
+  "groups": [
+    {
+      "id": "tutorials",
+      "section": "getting-started",
+      "title": "快速入门",
+      "description": "从零完成环境准备、应用构建推送或固件首次烧录。",
+      "documents": [
+        [
+          "getting-started/quick-start.md",
+          "应用开发快速开始",
+          "使用便携式 epd-app-sdk 与 epd_dev.py 在 5 分钟内创建、编译并推送第一个动态应用。"
+        ],
+        [
+          "getting-started/getting-started.md",
+          "固件编译与首次烧录",
+          "面向平台固件开发者：初始化 SiFli-SDK、编译主固件与预装镜像并通过串口完成首次烧录与验收。"
+        ],
+        [
+          "getting-started/core-concepts.md",
+          "平台核心概念",
+          "快速建立双核协作、动态应用模型、存储卷布局、记账内存与多语言机制的整体认知。"
+        ],
+        [
+          "getting-started/device-management.md",
+          "设备连接与网页管理",
+          "通过设备 Web Portal、USB 读卡器与 epd_dev.py CLI 管理文件、应用、字体与诊断信息。"
+        ]
+      ]
+    },
+    {
+      "id": "device",
+      "section": "getting-started",
+      "title": "设备使用",
+      "description": "面向终端用户与测试人员的真机操作及官方应用说明。",
+      "documents": [
+        [
+          "user/user-guide.md",
+          "设备使用手册",
+          "开关机、桌面手势、系统设置、网络与网页管理、字体导入及固件更新指南。"
+        ],
+        [
+          "user/application-guide.md",
+          "内置与官方应用手册",
+          "书架、笔记、日历、内容看板、天气、AI 对话、音乐、图库与单词应用的使用说明。"
+        ]
+      ]
+    },
+    {
+      "id": "development",
+      "section": "guides",
+      "title": "应用开发指南",
+      "description": "围绕具体开发目标组织的实用操作指南。",
+      "documents": [
+        [
+          "development/first-application.md",
+          "第一个动态应用",
+          "从模板初始化到真机运行，完整掌握应用结构、界面缩放、状态保存与推送验收。"
+        ],
+        [
+          "development/application-development.md",
+          "工程结构与开发工作流",
+          "独立 epd-app-sdk 与仓内开发双轨工作流、头文件地图、IDE 索引与符号核验。"
+        ],
+        [
+          "development/application-lifecycle.md",
+          "应用生命周期与后台服务",
+          "页面回调（ONSTART/ONRESUME/ONPAUSE/ONSTOP）、受管后台线程、UI 分步服务与留存策略。"
+        ],
+        [
+          "development/touch-ui.md",
+          "界面、输入与系统集成",
+          "墨水屏控件规范、界面缩放、触摸与实体按键、全局输入法、通知、媒体会话与动态锁屏。"
+        ],
+        [
+          "development/multilingual.md",
+          "多语言本地化",
+          "使用 i18n/strings.json、epd_get_str() 与动态语言切换构建中英文应用。"
+        ],
+        [
+          "development/application-storage.md",
+          "应用存储与持久化",
+          "Flash/TF 卷路径、安全原子提交、记录保存与拔卡会话保护。"
+        ],
+        [
+          "development/application-memory.md",
+          "应用内存与资源准入",
+          "SRAM/PSRAM 分区预算、记账分配器、活动额度申请与低内存回收契约。"
+        ],
+        [
+          "development/application-resources.md",
+          "图像、图标与阅读字体",
+          "应用图标转换、受管公共图片组件与平台统一阅读字体接入。"
+        ],
+        [
+          "development/http-client.md",
+          "HTTPS 网络请求",
+          "在后台工作线程中使用同步及流式 HTTPS 客户端组件访问远程服务。"
+        ],
+        [
+          "development/content-handlers.md",
+          "文件类型关联与内容交接",
+          "声明 file_extensions 与 file_volume，接入文件管理器与跨应用内容打开流程。"
+        ],
+        [
+          "development/board-templates.md",
+          "内容看板模板与配置",
+          "编写符合复杂度边界的内容看板 JSON 布局，并接入设备端导入/导出与摘要卡片。"
+        ],
+        [
+          "development/managed-operations.md",
+          "受管异步操作与冷状态",
+          "使用 epd_operation、资源动态扩容与冷状态检查点实现可取消、可恢复的重型任务。"
+        ],
+        [
+          "development/common-components.md",
+          "公共源码组件",
+          "复用仓库内 HTTP、Markdown、阅读器与音频公共组件时的接入与打包边界。"
+        ],
+        [
+          "development/code-examples.md",
+          "可验证代码模式集",
+          "经过头文件核验的常用开发模式：页面缩放、配置保存、后台服务、HTTPS 与检查点。"
+        ],
+        [
+          "development/best-practices.md",
+          "开发最佳实践",
+          "墨水屏交互、内存安全、线程模型、存储可靠性和多语言设计的生产级清单。"
+        ]
+      ]
+    },
+    {
+      "id": "services",
+      "section": "guides",
+      "title": "平台服务",
+      "description": "接入系统统一托管的网络、AI、语音与电源能力。",
+      "documents": [
+        [
+          "services/wifi.md",
+          "网络服务与状态订阅",
+          "通过 network.h 检查连接状态、订阅网络变化事件，以及 WLAN 与蓝牙 PAN 切换策略。"
+        ],
+        [
+          "services/ai-services.md",
+          "AI 服务",
+          "零密钥接入平台托管 AI 服务、显式授权、请求预检、流式回调与联网搜索。"
+        ],
+        [
+          "services/speech-services.md",
+          "语音服务",
+          "接入语音输入面板、在线 ASR/TTS 流式会话、能力探针与录音接口。"
+        ],
+        [
+          "services/power-management.md",
+          "电源管理与休眠锁",
+          "在后台任务期间安全持有与释放休眠锁，响应关机/休眠刷新屏障与前台待机。"
+        ]
+      ]
+    },
+    {
+      "id": "api",
+      "section": "reference",
+      "title": "应用接口参考",
+      "description": "面向动态应用公开的 C API、导出符号表与使用约束。",
+      "documents": [
+        [
+          "reference/api-reference.md",
+          "平台接口总览与导出规则",
+          "按模块速览全部公开头文件、486 个增量运行库导出符号范围与禁止导入的私有符号清单。"
+        ],
+        [
+          "reference/api-index.md",
+          "导出符号与头文件索引",
+          "由构建脚本直接从仓库源码与公开头文件自动生成，保证与固件 RTM 导出表零漂移。"
+        ],
+        [
+          "reference/api-ui-controls.md",
+          "界面控件与刷新 API",
+          "epd_app.h 提供的标题栏、按钮、返回键、文本更新、局部/全刷调度与横屏接口。"
+        ],
+        [
+          "reference/api-storage.md",
+          "存储与文件 API",
+          "storage.h 与 storage_file.h 的卷信息、应用路径、原子提交、记录存取与会话校验接口。"
+        ],
+        [
+          "reference/api-network.md",
+          "网络状态与事件 API",
+          "network.h 的连接快照、接口状态与网络事件订阅接口。"
+        ],
+        [
+          "reference/api-http.md",
+          "HTTPS 客户端 API",
+          "modules/common/http 中 epd_http.h 与 epd_http_stream.h 的同步及流式 HTTPS 接口。"
+        ]
+      ]
+    },
+    {
+      "id": "specs",
+      "section": "reference",
+      "title": "协议、格式与术语",
+      "description": "机器可校验的数据格式、设备 HTTP 协议与平台统一术语。",
+      "documents": [
+        [
+          "reference/app-manifest.md",
+          "应用清单（app.json）",
+          "源码字段（含 sleep_cover/widgets）、自动生成字段（含 target/build_id）、JSON Schema 约束与校验规则。"
+        ],
+        [
+          "reference/sap-format.md",
+          "SAP 安装包格式与预检",
+          ".sap 二进制封包结构、SHA-256 清单、Stage B 流式 ELF32 符号预检与离线校验工具。"
+        ],
+        [
+          "reference/portal-api.md",
+          "设备 Portal HTTP API",
+          "设备网页与 epd_dev.py 使用的会话认证、/api/info、/api/apps、/api/package 与 /api/layout 协议规范。"
+        ],
+        [
+          "reference/glossary.md",
+          "术语与缩写",
+          "平台核心概念、硬件核心、构建变体与动态应用相关标准术语表。"
+        ]
+      ]
+    },
+    {
+      "id": "subsystems",
+      "section": "architecture",
+      "title": "子系统架构",
+      "description": "平台整体分层及六大核心子系统的运行原理与设计边界。",
+      "documents": [
+        [
+          "architecture/architecture.md",
+          "系统架构总览",
+          "HCPU/ACPU/LCPU 分工、动态应用生态、刷新与内存边界及固件构建变体总览。"
+        ],
+        [
+          "architecture/reading-architecture.md",
+          "阅读引擎与异构计算",
+          "文档解析、字体字形、分页排版与 HCPU 本地 L8/A8 光栅化的协作流水线。"
+        ],
+        [
+          "architecture/application-runtime.md",
+          "应用运行时与安装事务",
+          "模块加载引用计数、Stage B 预检、原子发布事务、跨卷数据恢复与导出表边界。"
+        ],
+        [
+          "architecture/memory-storage.md",
+          "内存治理与存储体系",
+          "SRAM/PSRAM/Flash 分区、记账式内存作用域、资源准入余量、冷状态与双存储卷隔离。"
+        ],
+        [
+          "architecture/display-input.md",
+          "显示快路径、输入与调度",
+          "原生 L8/EPIC 条带渲染、L8 旁路直写、6 种刷新模式与 DU_FAST/A2、85.4 Hz Ring-LUT 动画与 HV/VCOM 保活。"
+        ],
+        [
+          "architecture/power-architecture.md",
+          "电源状态机与恢复",
+          "锁屏、前台待机、空闲与深度休眠、外设挂起恢复、关机墙纸与唤醒恢复路径。"
+        ],
+        [
+          "architecture/network-audio.md",
+          "网络、Portal 与音频",
+          "统一网络仲裁、Portal HTTP 控制面、软件混音、蓝牙音频与语音服务架构。"
+        ]
+      ]
+    },
+    {
+      "id": "decisions",
+      "section": "architecture",
+      "title": "架构决策记录（ADR）",
+      "description": "记录平台关键架构选择的背景、权衡与演进脉络。",
+      "documents": [
+        [
+          "architecture/decisions/README.md",
+          "架构决策记录索引",
+          "全部 ADR 的状态总览、修订关系与编写规范。"
+        ],
+        [
+          "architecture/decisions/001-dual-core-architecture.md",
+          "ADR-001：双核架构与任务分工",
+          "HCPU 与 ACPU 协同分工原则及其在阅读渲染上的演进说明。"
+        ],
+        [
+          "architecture/decisions/002-memory-partitioning.md",
+          "ADR-002：内存分区策略",
+          "445.75 KiB HCPU SRAM、13.5 MiB + 2.5 MiB PSRAM 与 16 MiB Flash 的分区权衡。"
+        ],
+        [
+          "architecture/decisions/003-technology-stack.md",
+          "ADR-003：技术栈选型",
+          "SiFli SDK、RT-Thread、LVGL 9、LittleFS 与 CherryUSB 的选型依据与取舍。"
+        ],
+        [
+          "architecture/decisions/004-dynamic-application-model.md",
+          "ADR-004：动态应用模型",
+          "基于 RT-Thread dlmodule 与 .sap 包的动态应用加载、校验与隔离模型。"
+        ],
+        [
+          "architecture/decisions/005-platform-comparison.md",
+          "ADR-005：平台定位与差异化",
+          "与通用嵌入式框架及消费级电子书方案的架构定位对比。"
+        ],
+        [
+          "architecture/decisions/006-hcpu-render-and-epd-fastpath.md",
+          "ADR-006：HCPU 本地光栅化与刷新快路径",
+          "阅读页面光栅化迁回 HCPU 与 L8 旁路 / DU_FAST / HV 与 VCOM 保活的性能优化决策。"
+        ],
+        [
+          "architecture/decisions/007-portable-sdk-and-stage-b-preflight.md",
+          "ADR-007：便携式 App SDK 与 Stage B 预检",
+          "独立 epd-app-sdk、零代码膨胀运行库增量导出、build_id 溯源与安装前 ELF32 校验决策。"
+        ],
+        [
+          "architecture/decisions/008-firmware-build-profiles.md",
+          "ADR-008：固件构建变体与裁剪策略",
+          "default release、DEBUG_CONSOLE=1、TEST_DEBUG=1 与 RELEASE_SLIM=1 的职责划分。"
+        ],
+        [
+          "architecture/decisions/009-memory-accounting-and-cold-state.md",
+          "ADR-009：记账内存治理与冷状态检查点",
+          "作用域记账、资源准入与 16 槽位持久化检查点对系统稳定性的保障设计。"
+        ]
+      ]
+    },
+    {
+      "id": "components",
+      "section": "architecture",
+      "title": "计算组件协议",
+      "description": "随源码同步收录的阅读计算组件接口、内存预算与线协议。",
+      "documents": [
+        [
+          "components/document/README.md",
+          "文档转换组件",
+          "TXT、Markdown、EPUB、MOBI 解压与解析线协议（v6）及内存边界。"
+        ],
+        [
+          "components/font/README.md",
+          "阅读字体组件",
+          "静态 TrueType 字体度量、字形生成、缓存预算与远程剖析线协议（v3）。"
+        ],
+        [
+          "components/image/README.md",
+          "阅读图像组件",
+          "嵌入式图像解码接口、资源预算与主机回归验证说明。"
+        ],
+        [
+          "components/render/README.md",
+          "页面合成组件",
+          "阅读页软件合成协议（RR v5 / 组件注册 v4）、HCPU 本地 L8 热点行混合快路径与暗色/单色渲染标志。"
+        ],
+        [
+          "components/data/README.md",
+          "阅读数据组件",
+          "书签、批注与阅读进度数据结构及序列化规范。"
+        ]
+      ]
+    },
+    {
+      "id": "troubleshooting",
+      "section": "troubleshooting",
+      "title": "诊断、排错与 FAQ",
+      "description": "面向应用与固件开发者的日常排障工具链、错误码速查与恢复流程。",
+      "documents": [
+        [
+          "troubleshooting/development-debugging.md",
+          "日常调试与构建变体",
+          "区分 4 种固件变体、读取 epd_boot 启动横幅、使用 epd_dev.py logs/diag 与调试控制台。"
+        ],
+        [
+          "troubleshooting/troubleshooting.md",
+          "问题排查与安装错误码字典",
+          "按现象快速定位构建、安装、网络、存储与内存问题，附完整 reason_code 错误码手册。"
+        ],
+        [
+          "troubleshooting/dynamic-app-debugging.md",
+          "崩溃取证与符号还原",
+          "使用 J-Link、GDB 与 .so.nostrip load_bias 定位动态应用硬故障与调用栈。"
+        ],
+        [
+          "troubleshooting/recovery.md",
+          "应用恢复模式与故障隔离",
+          "在动态应用导致无法进入桌面时启用恢复模式卸载异常包并恢复系统。"
+        ],
+        [
+          "troubleshooting/faq.md",
+          "常见问题（FAQ）",
+          "环境配置、构建打包、API 使用、存储权限、多语言与版本升级高频问答。"
+        ]
+      ]
+    },
+    {
+      "id": "build",
+      "section": "platform",
+      "title": "固件构建与发布",
+      "description": "完整固件编译、配置矩阵、DFU 打包与版本发布自动化。",
+      "documents": [
+        [
+          "build/building.md",
+          "固件与应用构建指南",
+          "SCons 全仓编译、动态应用构建、预装镜像生成、便携 SDK 产出与 TF 卡 DFU 打包。"
+        ],
+        [
+          "build/build-configuration.md",
+          "构建配置与分区表",
+          "Kconfig 合并顺序、4 种构建变体、ptab.json 分区地址与 app-profile 构建溯源说明。"
+        ],
+        [
+          "build/release.md",
+          "版本发布与配套打包",
+          "使用 build_release.py 一键产出校验版固件包与配套 epd-app-sdk，以及社区包验签流程。"
+        ]
+      ]
+    },
+    {
+      "id": "contributing",
+      "section": "platform",
+      "title": "平台扩展与贡献",
+      "description": "向平台新增公开能力、维护板级适配与参与开源协作的工程规范。",
+      "documents": [
+        [
+          "contributing/platform-development.md",
+          "扩展平台能力与导出规范",
+          "新增 RTM 导出接口、使用 gen_platform_exports.py、EPD_DEBUG_CONSOLE 门控与测试要求。"
+        ],
+        [
+          "contributing/sdk-board.md",
+          "SDK 配套与板级适配",
+          "SiFli-SDK 固定提交同步机制、板级配置结构、屏幕与外设移植检查项。"
+        ],
+        [
+          "contributing/contributing.md",
+          "参与贡献指南",
+          "社区动态应用贡献者与平台固件贡献者的提交流程、检查清单与问题反馈模板。"
+        ]
+      ]
     }
   ]
 }

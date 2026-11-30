@@ -1,60 +1,71 @@
 ---
-title: "文件内容交接"
+title: "文件类型关联与内容交接"
+description: "在 app.json 声明 file_extensions 与 file_volume，并通过 platform/app_content.h 安全接收文件管理器传入的文件路径。"
 ---
 
-# 文件内容交接
+# 文件类型关联与内容交接
 
-文件管理器根据已安装应用的 `app.json` 发现文件处理者。点击普通文件时，一个处理者会直接打开文件；多个处理者会显示可翻页的应用选择列表；没有处理者时继续显示文件名和大小。
+文件管理器根据已安装应用的 `app.json` 元数据发现文件处理者（不会为此加载模块 ELF）。用户点击文件时：唯一处理者直接打开；多个处理者弹出选择列表；无处理者仅展示文件信息。
 
-## 声明支持的文件
-
-应用源码清单 `app.json` 通过 `file_extensions` 声明文件类型。下面只展示该字段，以书架支持的格式为例；合并到应用已有清单中，其余字段沿用该应用的实际配置：
+## 一、在 `app.json` 声明关联扩展名与卷范围
 
 ```json
 {
-  "file_extensions": ["txt", "md", "markdown", "epub", "mobi"]
+  "file_extensions": ["txt", "md", "markdown", "epub", "mobi"],
+  "file_volume": "sdcard"
 }
 ```
 
-扩展名使用不带点的小写 ASCII 字母或数字。数组中的元素必须是非空字符串，不能重复。字段可以省略，也可以是空数组。资源包不能声明非空处理者列表。扩展名数量和字符串长度不设额外固定上限，仍受实际 manifest 读取和内存分配结果约束。
+- `file_extensions`：纯小写 ASCII 字母或数字，不带前导点，不可重复（例如 `["png", "jpg", "jpeg"]`）；纯资源包（`"kind": "resources"`）禁止声明。
+- `file_volume`（可选）：取值为 `"flash"` 或 `"sdcard"`，将文件关联严格限定在指定存储卷（如 `modules/gallery/app.json` 声明 `"file_volume": "sdcard"`）；省略时默认允许匹配两卷上的普通文件。**该字段限定待打开文件所在卷，与应用本身安装在 Flash 还是 TF 卡相互独立。**
+- 匹配规则忽略扩展名大小写，且隐藏文件（如仅含扩展名的 `.txt`）不匹配。
 
-`tools/package_app.py` 校验并将字段复制到安装包；设备端包校验和元数据读取执行相同的格式检查。平台匹配最后一个路径分量的最后一个扩展名，忽略扩展名的 ASCII 大小写。只含扩展名的隐藏文件（例如 `.txt`）不匹配。
+## 二、在 `app_main()` 中安全接收文件路径
 
-使用可选字段 `file_volume` 将关联限制到 `flash`（内部存储）或 `sdcard`（TF 卡）。省略时通常允许两个卷。旧版图库的清单省略该字段时仍限定为 TF 卡。关联的文件所在卷与应用安装卷独立。
+在 **UI 线程** 包含 `platform/app_content.h`，通过 `app_content_receive()` 将传入路径完整复制到应用自有缓冲区（**切勿保存 `intent_get_string()` 返回的借用指针**）：
 
-书架的完整声明见 `modules/books/app.json`，其 `background` 为 `false`，阅读任务在使用时启动。图库声明处理 TF 卡上的 PNG、JPG 和 JPEG。具体文件是否能够解码由应用判断。
+```c
+#define LOG_TAG "viewer"
+#include <errno.h>
+#include <rtdbg.h>
+#include "platform/epd_app.h"
+#include "platform/app_content.h"
+#include "services/storage.h"
 
-## 平台接口
+static char g_pending_path[STORAGE_PATH_MAX];
+static bool g_has_pending;
 
-应用包含 `platform/app_content.h`，公开声明位于 `src/ui/platform/app_content.h`。接口在 UI 线程使用。
+int app_main(intent_t intent)
+{
+    g_has_pending = false;
+    int rc = app_content_receive(intent, g_pending_path, sizeof(g_pending_path));
+    if (rc == RT_EOK) {
+        g_has_pending = true;
+    } else if (rc != -ENOENT) {
+        /* -ENOENT 表示普通从桌面启动；其他负值表示文件已失效、卡会话变更或路径超长 */
+        LOG_W("content receive failed: %s (%d)", app_content_error(rc), rc);
+    }
+    return gui_app_regist_msg_handler_ext("viewer", page_handler, NULL, sizeof(viewer_page_t));
+}
+```
 
-| 接口 | 行为 |
+### 全部平台内容交接接口（UI 线程）
+
+| 接口 | 说明 |
 | --- | --- |
-| `app_content_query(path, first, items, capacity, count)` | 检查文件并分页复制处理者 ID 和名称；`count` 返回全部匹配数量。 |
-| `app_content_open(id, path)` | 重新检查安装位置、处理者声明、文件和恢复模式，随后将 intent 交给 `app_fwk`。 |
-| `app_content_receive(intent, path, size)` | 将传入路径完整复制到应用提供的缓冲区，并验证文件和 TF 卡会话；普通启动返回 `-ENOENT`。 |
-| `app_content_error(error)` | 返回可供界面显示的错误文字。 |
+| `app_content_query(path, first, items, capacity, count)` | 分页枚举支持指定文件的已安装处理者列表（不加载 ELF）。 |
+| `app_content_open(id, path)` | 重新校验安装状态、处理者声明、文件存在性与恢复模式，返回 `RT_EOK` 表示启动消息已入队。 |
+| `app_content_receive(intent, path, size)` | 校验文件与 TF 卡会话并将完整路径复制到调用方缓冲；普通启动返回 `-ENOENT`。 |
+| `app_content_error(error)` | 返回可供界面展示的错误说明文本。 |
 
-处理者发现只读取 catalog 和安装 manifest，不加载应用 ELF。选择列表持有字符串副本，catalog 刷新不会使界面保存的对象失效。实际打开时会再次确认处理者可用性。`app_content_open()` 返回 `RT_EOK` 表示消息已入队；模块加载和应用入口在框架后续调度时执行。
+## 三、容量限制、重复打开与会话安全
 
-## Intent 和路径容量
+- **Intent 长度上限**：底层 SDK `INTENT_MAX_LEN = 128` 字节，总占用含应用 ID、`path=`、UTF-8 路径字节、请求序号 `r=` 与 TF 卡会话 `s=`；超长返回 `-ENAMETOOLONG`，绝不截断路径继续打开。
+- **重复打开同一文件**：平台每次调用均附带递增请求序号 `r=`，确保即使应用已在运行或重复点击同一文件，也能按标准 `ONPAUSE` → `ONSTOP` → 重启路径可靠触发。
+- **TF 卡会话与恢复模式**：打开 TF 卡文件时会记录发起时的卡会话，接收或延迟打开前若发生拔卡/换卡/USB 交接，请求将被拒绝；处于 [应用恢复模式](../troubleshooting/recovery.md) 时平台同样拒绝一切动态内容启动。
 
-平台仅将应用 ID 传给 `intent_init()`，完整文件路径由 `intent_set_string(intent, "path", path)` 写入。路径中的 UTF-8 中文、空格和等号会原样传递。平台不会将路径拼接为命令行，也不会截断后继续打开。
+## 相关文档
 
-本地 SDK 的 `intent_int.h` 定义 `INTENT_MAX_LEN = 128`。`intent.c` 的追加规则要求累计使用字节数严格小于 128。总用量包括应用 ID 及其结束符、`path=` 和完整路径及结束符、请求序号 `r=`，以及 TF 路径的卡会话 `s=`。中文按 UTF-8 字节计数，序号和会话按实际十六进制字符串计数，因此不能用单一字符数表示所有路径的可用长度。
-
-平台检查每次 `intent_set_string()` 的实际返回值。容量不足返回 `-ENAMETOOLONG`，分配失败返回 `-RT_ENOMEM`，均不会发送不完整请求。接收缓冲区不足同样拒绝复制。应用不得保存 `intent_get_string()` 返回的借用指针；`app_content_receive()` 返回的路径已经位于应用自有缓冲区。
-
-## 已运行应用与页面生命周期
-
-SDK 的 `app_fwk` 根据 intent 决定恢复应用或重新启动应用。平台为每次内容打开附带不同的请求序号，因此重复打开同一文件也会重新进入应用；已有页面先按框架生命周期完成 ONPAUSE、ONSTOP 和销毁。应用在入口中复制请求，在新页面就绪后处理文件。
-
-书架在 `app_main()` 中复制请求并记录本次启动。服务的 UI 回调确认此次启动对应的书架页处于前台、且旧阅读页面已退出后，关闭旧阅读会话并打开指定文件。书架根目录之外的文件通过独立活动条目接入阅读、缓存和历史保存。实现见 源码：`modules/books/app_main.c` 的 `content_process()`。
-
-图库在入口复制请求，待图库服务启动后通过框架创建图片页。图片页再次复制模块持有的路径，跨页面消息不携带浏览页或 intent 的借用指针。页面暂停时暂停轮询并取消请求；图片页停止时删除定时器、取消请求、等待绘制结束并释放图片；浏览页停止时停止图库服务。
-
-## 存储和恢复模式
-
-平台在存储锁内检查文件与安装位置。文件必须是 `/flash/` 或 `/sdcard/` 下的普通文件，路径不能包含空分量、`.` 或 `..`。TF 请求包含发起时的卡会话，接收时卡已移除或被替换会拒绝请求；应用在延后打开前也再次检查会话。图库在恢复和读取结果时检查存储会话，失效结果不会继续显示。
-
-恢复模式下平台拒绝内容启动，catalog 的动态加载入口也在加载 ELF 前执行恢复策略。平台不会绕过该加载入口。
+- [应用清单（app.json）](../reference/app-manifest.md)
+- [应用存储与持久化](application-storage.md)
+- [应用生命周期与后台服务](application-lifecycle.md)

@@ -2,7 +2,7 @@
 #include "platform/epd_app.h"
 #include "platform/epd_i18n.h"
 #include "platform/app_image.h"
-#include "storage_file.h"
+#include "services/storage_file.h"
 #include "managed_job.h"
 #include "demo_state.h"
 #include "app_id.h"

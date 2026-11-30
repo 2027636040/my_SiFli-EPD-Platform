@@ -1,48 +1,100 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 670" role="img" aria-labelledby="title desc">
-  <title id="title">SiFli EPD 平台分层与双核协作</title>
-  <desc id="desc">HCPU 上的动态应用和界面通过常驻平台服务访问文件和硬件，并通过共享缓冲与统一计算调度调用 ACPU 算法。SDK 管理驱动、蓝牙协议栈与低功耗。</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 760" role="img" aria-labelledby="title desc">
+  <title id="title">SiFli EPD Platform 系统分层与异构协作</title>
+  <desc id="desc">HCPU 运行动态应用、LVGL 9、常驻平台服务、本地阅读页光栅合成与 L8 旁路刷新驱动；ACPU 执行文档解析、字体字形、分页排版、图像解码及已启用的音频算法；LCPU 托管蓝牙协议栈；底层由板级适配与 SiFli SDK 支撑。</desc>
+  <style>
+    .canvas { fill: #f4f7f9; stroke: #cbd8e1; stroke-width: 1.5; }
+    .panel { fill: #ffffff; stroke: #8aa5b5; stroke-width: 1.5; }
+    .box { fill: #ebf3f8; stroke: #b8cedb; stroke-width: 1; }
+    .box-accent { fill: #e0f3ed; stroke: #2b6e62; stroke-width: 1.5; }
+    .box-base { fill: #dee9f0; stroke: #8aa5b5; stroke-width: 1.5; }
+    .divider { stroke: #c6d4dc; stroke-width: 1; }
+    .ink { fill: #153040; font-family: 'Inter', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif; }
+    .muted { fill: #3a5666; font-family: 'Inter', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif; }
+    .badge { fill: #1f6458; font-family: 'Inter', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif; }
+    .edge { fill: none; stroke: #3b6379; stroke-width: 2; }
+    .edge-fast { fill: none; stroke: #1f6458; stroke-width: 2.2; stroke-dasharray: 6 4; }
+    .arrow-fill { fill: #3b6379; }
+    .arrow-fast-fill { fill: #1f6458; }
+  </style>
   <defs>
-    <marker id="arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto-start-reverse"><path d="M0 0L8 4L0 8Z" fill="#42667d"/></marker>
+    <marker id="arrow" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto-start-reverse">
+      <path d="M0 0L8 4L0 8Z" class="arrow-fill"/>
+    </marker>
+    <marker id="arrow-fast" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto-start-reverse">
+      <path d="M0 0L8 4L0 8Z" class="arrow-fast-fill"/>
+    </marker>
   </defs>
-  <rect width="1080" height="670" rx="18" fill="#f4f7f9"/>
-  <g font-family="Microsoft YaHei, PingFang SC, sans-serif" fill="#173345">
-    <text x="35" y="45" font-size="25" font-weight="700">SiFli-EPD-Platform</text>
-    <rect x="30" y="70" width="620" height="460" rx="14" fill="#fff" stroke="#90aab9"/>
-    <text x="55" y="106" font-size="23" font-weight="700">HCPU · 界面与平台服务</text>
-    <rect x="55" y="130" width="570" height="84" rx="8" fill="#e9f1f6"/>
-    <text x="75" y="163" font-size="21" font-weight="700">动态应用与应用公共组件</text>
-    <text x="75" y="193" font-size="18">阅读、笔记、音乐、天气、AI、日历等页面与业务</text>
-    <rect x="55" y="244" width="570" height="84" rx="8" fill="#e9f1f6"/>
-    <text x="75" y="277" font-size="21" font-weight="700">系统界面与应用框架</text>
-    <text x="75" y="307" font-size="18">LVGL、输入、导航、安装、模块引用与生命周期</text>
-    <rect x="55" y="358" width="570" height="142" rx="8" fill="#e9f1f6"/>
-    <text x="75" y="392" font-size="21" font-weight="700">常驻平台服务与后台工作线程</text>
-    <text x="75" y="426" font-size="18">文件读写、联网、音频、内存、保存与电源协调</text>
-    <text x="75" y="460" font-size="18">计算调度、资源供数、缓存管理与完成帧提交</text>
-    <rect x="730" y="70" width="320" height="460" rx="14" fill="#fff" stroke="#90aab9"/>
-    <text x="755" y="106" font-size="23" font-weight="700">ACPU · 计算组件</text>
-    <text x="755" y="160" font-size="20">文档解压与解析</text>
-    <text x="755" y="205" font-size="20">字体测量与字形生成</text>
-    <text x="755" y="250" font-size="20">分页排版、图像处理</text>
-    <text x="755" y="295" font-size="20">阅读页像素合成</text>
-    <text x="755" y="340" font-size="20">已接入的音频算法</text>
-    <line x1="755" y1="365" x2="1025" y2="365" stroke="#c6d4dc"/>
-    <text x="755" y="401" font-size="18">OPEN / STEP / CLOSE</text>
-    <text x="755" y="435" font-size="18">资源回调、分步执行与取消</text>
-    <text x="755" y="469" font-size="18">私有预算与共享缓冲边界</text>
-    <rect x="30" y="570" width="1020" height="76" rx="12" fill="#dce8ef"/>
-    <text x="55" y="601" font-size="21" font-weight="700">项目板级适配与 SiFli SDK</text>
-    <text x="55" y="629" font-size="18">RT-Thread、显示与外设驱动、文件系统、网络栈；SDK 管理蓝牙协议栈与低功耗</text>
-    <text x="690" y="380" text-anchor="middle" font-size="16">请求</text>
-    <text x="690" y="403" text-anchor="middle" font-size="16">供数</text>
-    <text x="690" y="468" text-anchor="middle" font-size="16">结果</text>
+
+  <rect x="1" y="1" width="1158" height="758" rx="18" class="canvas"/>
+  <text x="34" y="42" font-size="23" font-weight="700" class="ink">SiFli-EPD-Platform 分层与异构协作</text>
+  <text x="34" y="66" font-size="13.5" class="muted">SF32LB57 · HCPU 445.75 KiB SRAM + 13.5 MiB PSRAM · ACPU 64 KiB SRAM + 2.5 MiB PSRAM · 16 MiB Flash (4.375 MiB LittleFS)</text>
+
+  <!-- HCPU Panel (width 676, inner boxes width 588 leaving right channel x=664..692 for L8 bypass) -->
+  <rect x="28" y="88" width="676" height="528" rx="14" class="panel"/>
+  <text x="50" y="120" font-size="20" font-weight="700" class="ink">HCPU · 应用运行时、界面与平台服务</text>
+
+  <rect x="50" y="138" width="588" height="82" rx="8" class="box"/>
+  <text x="68" y="168" font-size="17" font-weight="700" class="ink">动态应用（.sap / ABI v2）与公共源码组件</text>
+  <text x="68" y="196" font-size="14" class="muted">书架、笔记、看板、日历、天气、AI、音乐等；经 epd-app-sdk 独立构建</text>
+
+  <rect x="50" y="238" width="588" height="98" rx="8" class="box"/>
+  <text x="68" y="268" font-size="17" font-weight="700" class="ink">系统界面、应用框架与 Stage B 安装器</text>
+  <text x="68" y="294" font-size="14" class="muted">LVGL 9 原生 L8、触摸/按键输入、1,570 固件导出符号、ELF32 预检与原子提交</text>
+  <text x="68" y="318" font-size="13.5" class="badge">阅读页 HCPU 本地光栅合成（epd/reader-render RR v5 / 注册 v4 · 热点行 -O2）</text>
+
+  <rect x="50" y="354" width="588" height="122" rx="8" class="box"/>
+  <text x="68" y="384" font-size="17" font-weight="700" class="ink">常驻平台服务与治理内核</text>
+  <text x="68" y="410" font-size="13.5" class="muted">记账内存（作用域 / 准入 / 16×4 KiB 冷状态）、Flash &amp; TF 双卷、Portal HTTP</text>
+  <text x="68" y="434" font-size="13.5" class="muted">WLAN/PAN 网络、AI / 语音 / 软件混音、桌面小工具与休眠封面存储</text>
+  <text x="68" y="458" font-size="13.5" class="muted">电源策略：运行空闲（LIGHT/IDLE）· 前台待机（关触摸 DEEP）· 休眠（DEEP）</text>
+
+  <rect x="50" y="496" width="588" height="100" rx="8" class="box-accent"/>
+  <text x="68" y="526" font-size="17" font-weight="700" class="ink">墨水屏刷新调度与 E0470A03 驱动快路径</text>
+  <text x="68" y="552" font-size="13.5" class="muted">L8 旁路直写 mixed[] · DU_FAST 连翻与 16 灰阶锐化 · HV/VCOM 保活 · 首尾 HOLD 跳过</text>
+  <text x="68" y="576" font-size="13.5" class="badge">常规 UI 走原生 L8 LVGL/EPIC 条带；无遮挡阅读帧（≥200k px）直通 L8 旁路</text>
+
+  <!-- ACPU Panel (gap x=704..784 = 80px, wider box 348px so protocol names have clean right padding) -->
+  <rect x="784" y="88" width="348" height="404" rx="14" class="panel"/>
+  <text x="804" y="120" font-size="20" font-weight="700" class="ink">ACPU · 异步计算组件</text>
+  <text x="804" y="160" font-size="14.5" class="ink">文档解压与解析（epd/reader-document v6）</text>
+  <text x="804" y="194" font-size="14.5" class="ink">阅读字体与字形（epd/reader-font v3）</text>
+  <text x="804" y="228" font-size="14.5" class="ink">章节分页与排版（epd/reader-layout v6）</text>
+  <text x="804" y="262" font-size="14.5" class="ink">图像与 SVG 解码（epd/reader-image-svg v1）</text>
+  <text x="804" y="296" font-size="14.5" class="ink">阅读索引校验（epd/reading-data v1）</text>
+  <line x1="804" y1="322" x2="1112" y2="322" class="divider"/>
+  <text x="804" y="354" font-size="14.5" font-weight="600" class="badge">OPEN / STEP / CLOSE 协议</text>
+  <text x="804" y="384" font-size="14" class="muted">分步执行、可取消、HCPU 回调供数</text>
+  <text x="804" y="412" font-size="14" class="muted">独立 2.5 MiB PSRAM 与硬配额边界</text>
+  <text x="804" y="440" font-size="13.5" class="muted">（页面合成 RR v5 已在 HCPU 本地执行）</text>
+
+  <!-- LCPU Panel -->
+  <rect x="784" y="510" width="348" height="106" rx="14" class="panel"/>
+  <text x="804" y="544" font-size="18" font-weight="700" class="ink">LCPU · 蓝牙协议栈</text>
+  <text x="804" y="572" font-size="14" class="muted">由 SiFli SDK 托管 BLE / 经典蓝牙</text>
+  <text x="804" y="596" font-size="14" class="muted">支持蓝牙音频输出与 PAN 网络共享</text>
+
+  <!-- Base Layer -->
+  <rect x="28" y="640" width="1104" height="90" rx="12" class="box-base"/>
+  <text x="50" y="674" font-size="18" font-weight="700" class="ink">项目板级适配（boards/）与 SiFli SDK（v2.5）</text>
+  <text x="50" y="704" font-size="14" class="muted">RT-Thread 内核、E0470A03 屏驱、FT5446 触摸、AIC8800D40-N Wi-Fi、LittleFS / FAT32、CherryUSB、PM 与分区表</text>
+
+  <!-- Vertical & Horizontal Edges -->
+  <g class="edge" marker-end="url(#arrow)">
+    <path d="M344 220V236"/>
+    <path d="M344 336V352"/>
+    <path d="M344 476V494"/>
+    <path d="M344 616V638"/>
+    <path d="M958 616V638"/>
+    <path d="M704 396H782"/>
+    <path d="M784 426H706"/>
   </g>
-  <g fill="none" stroke="#42667d" stroke-width="2" marker-end="url(#arrow)">
-    <path d="M340 214V240"/>
-    <path d="M340 328V354"/>
-    <path d="M650 419H725"/>
-    <path d="M730 440H655"/>
-    <path d="M340 530V565"/>
-    <path d="M890 530V565"/>
+
+  <!-- Dedicated right-side channel for L8 bypass (no box overlap) -->
+  <g class="edge-fast" marker-end="url(#arrow-fast)">
+    <path d="M638 312H674V546H640"/>
   </g>
+
+  <text x="744" y="386" text-anchor="middle" font-size="12.5" class="muted">请求 / 供数</text>
+  <text x="744" y="446" text-anchor="middle" font-size="12.5" class="muted">计算结果</text>
+  <text x="684" y="426" text-anchor="middle" font-size="12" class="badge" transform="rotate(-90 684 426)">L8 直通旁路</text>
 </svg>

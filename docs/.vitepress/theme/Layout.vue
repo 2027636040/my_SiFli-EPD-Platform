@@ -1,45 +1,280 @@
 <script setup>
-import { computed, ref, onMounted, onUnmounted } from 'vue';
-import { useData, withBase } from 'vitepress';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { useData, useRoute, withBase } from 'vitepress';
 import DefaultTheme from 'vitepress/theme';
 
 const { Layout } = DefaultTheme;
 const { frontmatter, theme } = useData();
-const section = computed(() => theme.value.sidebar.find((entry) => entry.link === `/${frontmatter.value.section}/`));
+const route = useRoute();
+
 const repository = 'https://github.com/OpenSiFli/SiFli-EPD-Platform';
-const sourceUrl = computed(() => frontmatter.value.sourcePath ? `${repository}/blob/main/${frontmatter.value.sourcePath}` : null);
+const STORAGE_KEY = 'epd-docs-sidebar-collapsed';
+
+const navSection = computed(() =>
+  theme.value.nav.find((entry) => entry.link === `/${frontmatter.value.section}/`)
+);
+
 const showTop = ref(false);
-const onScroll = () => { showTop.value = window.scrollY > 500; };
-onMounted(() => { onScroll(); window.addEventListener('scroll', onScroll, { passive: true }); });
-onUnmounted(() => window.removeEventListener('scroll', onScroll));
-const scrollTop = () => { window.scrollTo({ top: 0, behavior: 'auto' }); };
+const sidebarCollapsed = ref(false);
+const filterQuery = ref('');
+const hasSidebarLayout = ref(false);
+
+const syncSidebarFlag = () => {
+  if (typeof document === 'undefined') return;
+  hasSidebarLayout.value = Boolean(document.querySelector('.VPSidebar'));
+};
+
+let animateTimer = null;
+
+const applySidebarState = (collapsed, animate = false) => {
+  sidebarCollapsed.value = collapsed;
+  if (typeof document !== 'undefined') {
+    const root = document.documentElement;
+    if (animate) {
+      root.classList.add('epd-sidebar-animating');
+      if (animateTimer !== null) clearTimeout(animateTimer);
+      animateTimer = setTimeout(() => {
+        root.classList.remove('epd-sidebar-animating');
+        animateTimer = null;
+      }, 250);
+    }
+    root.classList.toggle('epd-sidebar-collapsed', collapsed);
+  }
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(STORAGE_KEY, collapsed ? '1' : '0');
+    } catch {
+      // ignore storage quota / privacy mode errors
+    }
+  }
+};
+
+const toggleSidebar = () => {
+  applySidebarState(!sidebarCollapsed.value, true);
+};
+
+const applySidebarFilter = () => {
+  if (typeof document === 'undefined') return;
+  const nav = document.getElementById('VPSidebarNav');
+  if (!nav) return;
+  const q = filterQuery.value.trim().toLowerCase();
+  const groups = nav.querySelectorAll('.group');
+  for (const group of groups) {
+    const items = group.querySelectorAll('.VPSidebarItem:not(.level-0)');
+    if (!q) {
+      group.classList.remove('epd-filter-hidden');
+      for (const item of items) item.classList.remove('epd-filter-hidden');
+      continue;
+    }
+    let matchedInGroup = 0;
+    for (const item of items) {
+      const text = (item.textContent || '').toLowerCase();
+      const matched = text.includes(q);
+      item.classList.toggle('epd-filter-hidden', !matched);
+      if (matched) matchedInGroup++;
+    }
+    const groupTitle = (group.querySelector('.level-0 > .item')?.textContent || '').toLowerCase();
+    if (matchedInGroup === 0 && groupTitle.includes(q)) {
+      for (const item of items) item.classList.remove('epd-filter-hidden');
+      matchedInGroup = items.length || 1;
+    }
+    group.classList.toggle('epd-filter-hidden', matchedInGroup === 0);
+  }
+};
+
+const clearFilter = () => {
+  filterQuery.value = '';
+};
+
+const onScroll = () => {
+  showTop.value = window.scrollY > 420;
+};
+
+watch(filterQuery, () => {
+  nextTick(applySidebarFilter);
+});
+
+watch(
+  () => route.path,
+  () => {
+    filterQuery.value = '';
+    nextTick(() => {
+      syncSidebarFlag();
+      applySidebarFilter();
+    });
+  }
+);
+
+const onResize = () => {
+  syncSidebarFlag();
+  if (typeof document === 'undefined') return;
+  if (animateTimer === null) {
+    document.documentElement.classList.remove('epd-sidebar-animating');
+  }
+  let closedOverlay = false;
+  if (window.innerWidth >= 960 && document.querySelector('.VPSidebar.open')) {
+    const backdrop = document.querySelector('.Layout > .VPBackdrop');
+    if (backdrop instanceof HTMLElement) backdrop.click();
+    else window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Escape' }));
+    closedOverlay = true;
+  }
+  if (window.innerWidth >= 768 && document.querySelector('.VPNavBar.screen-open')) {
+    const burger = document.querySelector('.VPNavBarHamburger.active');
+    if (burger instanceof HTMLElement) burger.click();
+    closedOverlay = true;
+  }
+  if (closedOverlay) {
+    nextTick(() => {
+      if (!document.querySelector('.VPSidebar.open, .VPNavBar.screen-open, .VPLocalSearchBox')) {
+        document.body.style.removeProperty('overflow');
+      }
+    });
+  }
+};
+
+onMounted(() => {
+  onScroll();
+  window.addEventListener('scroll', onScroll, { passive: true });
+  window.addEventListener('resize', onResize, { passive: true });
+  syncSidebarFlag();
+  try {
+    if (localStorage.getItem(STORAGE_KEY) === '1') {
+      applySidebarState(true);
+    }
+  } catch {
+    // ignore storage errors
+  }
+});
+
+onUnmounted(() => {
+  window.removeEventListener('scroll', onScroll);
+  window.removeEventListener('resize', onResize);
+  if (animateTimer !== null) {
+    clearTimeout(animateTimer);
+    animateTimer = null;
+  }
+});
+
+const scrollTop = () => {
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+};
 </script>
 
 <template>
   <Layout>
-    <template #nav-bar-title-after><span class="documentation-version">v0.5 仅供内部参考</span></template>
-    <template #sidebar-nav-before>
-      <a class="sidebar-home" :href="withBase('/')" :aria-current="frontmatter.pageClass === 'documentation-home' ? 'page' : undefined">文档首页</a>
+    <template #nav-bar-title-after>
+      <span class="documentation-badge">ABI v2</span>
     </template>
+
+    <template #sidebar-nav-before>
+      <div class="sidebar-toolbar">
+        <div class="sidebar-toolbar-row">
+          <a class="sidebar-home" :href="withBase('/')">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M19 12H5M12 19l-7-7 7-7" />
+            </svg>
+            <span>文档首页</span>
+          </a>
+          <button
+            type="button"
+            class="sidebar-collapse-btn"
+            title="收起侧边导航栏"
+            aria-label="收起侧边导航栏"
+            @click="toggleSidebar"
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M15 18l-6-6 6-6" />
+            </svg>
+          </button>
+        </div>
+        <div class="sidebar-filter">
+          <svg class="sidebar-filter-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 6h18M7 12h10M10 18h4" />
+          </svg>
+          <input
+            v-model="filterQuery"
+            type="text"
+            inputmode="search"
+            class="sidebar-filter-input"
+            placeholder="过滤目录…"
+            aria-label="过滤侧边栏目录"
+          />
+          <button
+            v-if="filterQuery"
+            type="button"
+            class="sidebar-filter-clear"
+            aria-label="清除过滤条件"
+            @click="clearFilter"
+          >
+            ×
+          </button>
+        </div>
+      </div>
+    </template>
+
     <template #doc-before>
-      <nav v-if="section" class="document-breadcrumb" aria-label="当前位置">
-        <a :href="withBase('/')">文档首页</a><span>/</span>
-        <a :href="withBase(section.link)">{{ section.text }}</a>
-        <template v-if="frontmatter.sourcePath"><span>/</span><span>{{ frontmatter.title }}</span></template>
+      <nav v-if="navSection" class="document-breadcrumb" aria-label="当前位置">
+        <a :href="withBase('/')">文档首页</a>
+        <span class="crumb-sep" aria-hidden="true">›</span>
+        <a :href="withBase(navSection.link)">{{ navSection.text }}</a>
+        <template v-if="frontmatter.groupTitle && frontmatter.sourcePath">
+          <span class="crumb-sep" aria-hidden="true">›</span>
+          <span>{{ frontmatter.groupTitle }}</span>
+        </template>
+        <template v-if="frontmatter.sourcePath">
+          <span class="crumb-sep" aria-hidden="true">›</span>
+          <span class="current">{{ frontmatter.title }}</span>
+        </template>
+        <template v-else-if="frontmatter.title && frontmatter.title !== navSection.text">
+          <span class="crumb-sep" aria-hidden="true">›</span>
+          <span class="current">{{ frontmatter.title }}</span>
+        </template>
       </nav>
     </template>
+
     <template #aside-top>
       <div class="documentation-repository">
         <a :href="repository" target="_blank" rel="noreferrer">
-          <svg class="repository-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 3h14v18H6a3 3 0 0 1 0-6h13M5 3v12M8 7h7M8 10h5" /></svg>
-          <span><small>OpenSiFli</small><strong>SiFli-EPD-Platform</strong></span>
-          <span aria-hidden="true">↗</span>
+          <svg class="repository-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <path d="M5 3h14v18H6a3 3 0 0 1 0-6h13M5 3v12M8 7h7M8 10h5" />
+          </svg>
+          <span class="repo-meta"><small>OpenSiFli</small><strong>SiFli-EPD-Platform</strong></span>
+          <span class="repo-ext" aria-hidden="true">↗</span>
         </a>
       </div>
-      <a v-if="sourceUrl" class="documentation-source" :href="sourceUrl" target="_blank" rel="noreferrer">查看本页源码 <span aria-hidden="true">↗</span></a>
+      <div class="documentation-machine-links" aria-label="机器可读索引">
+        <a :href="withBase('/llms.txt')">llms.txt</a>
+        <a :href="withBase('/llms-full.txt')">llms-full.txt</a>
+        <a :href="withBase('/api-index.json')">api-index.json</a>
+        <a :href="withBase('/schema/app.schema.json')">schema</a>
+      </div>
     </template>
+
     <template #layout-bottom>
-      <button v-show="showTop" class="back-to-top" aria-label="返回顶部" @click="scrollTop">↑</button>
+      <button
+        v-show="sidebarCollapsed && hasSidebarLayout"
+        type="button"
+        class="sidebar-expand-fab"
+        title="展开侧边导航栏"
+        aria-label="展开侧边导航栏"
+        @click="toggleSidebar"
+      >
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M9 18l6-6-6-6" />
+        </svg>
+      </button>
+      <button
+        v-show="showTop"
+        type="button"
+        class="back-to-top"
+        title="返回顶部"
+        aria-label="返回顶部"
+        @click="scrollTop"
+      >
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M18 15l-6-6-6 6" />
+        </svg>
+      </button>
     </template>
   </Layout>
 </template>
