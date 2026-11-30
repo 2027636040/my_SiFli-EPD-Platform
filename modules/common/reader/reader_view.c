@@ -16,7 +16,6 @@
 #include "reader_frame_store.h"
 #include "epd_compute.h"
 #include "../../../components/compute_reader_render/include/epd_reader_render.h"
-#include "../../../components/compute_reader_render/include/epd_reader_render_image.h"
 #include "../../../components/compute_reading_data/include/epd_reading_data.h"
 #include "ui_settings.h"
 #include <string.h>
@@ -1212,7 +1211,14 @@ static bool fonts_ready(void)
         int normal = epd_app_font_metrics(view.fonts[i], &view.metrics[i]);
         int oblique = epd_app_font_metrics(view.oblique[i], &view.italic_metrics[i]);
         if ((normal < 0 && normal != EPD_APP_FONT_NO_MEMORY) ||
-            (oblique < 0 && oblique != EPD_APP_FONT_NO_MEMORY)) { fail(READER_ERROR_FONT_MEMORY); return false; }
+            (oblique < 0 && oblique != EPD_APP_FONT_NO_MEMORY)) {
+#ifdef BOOKS_READER_UI
+            fail(READER_ERROR_UNAVAILABLE);
+#else
+            fail(READER_ERROR_FONT_MEMORY);
+#endif
+            return false;
+        }
         if (normal == EPD_APP_FONT_NO_MEMORY || oblique == EPD_APP_FONT_NO_MEMORY) {
             view.font_memory_blocked = true; view.font_blocked_intent = view.intent;
             if (view.selected) {
@@ -1786,7 +1792,14 @@ static bool page_fonts_ready(view_page_t *page)
         if ((uint32_t)run->text + run->bytes > page->bytes) { fail(READER_ERROR_LAYOUT); return false; }
         int ready = epd_app_font_prepare_text(font_for(run->style), page->text + run->text, run->bytes, true);
         if (ready == EPD_APP_FONT_NO_MEMORY) { page_memory_block(page, "page_fonts", READER_ERROR_FONT_MEMORY); return false; }
-        if (ready < 0) { fail(READER_ERROR_FONT_MEMORY); return false; }
+        if (ready < 0) {
+#ifdef BOOKS_READER_UI
+            fail(READER_ERROR_UNAVAILABLE);
+#else
+            fail(READER_ERROR_FONT_MEMORY);
+#endif
+            return false;
+        }
         if (!ready && pending == page->count) pending = i;
         if (!ready && view.trace_images_ready && !view.trace_font_wait && elapsed_ms(view.images_ready_at) >= 1000) {
             view.trace_font_wait = true;
@@ -3797,7 +3810,7 @@ static rr_command render_command(uint32_t operation, const view_frame_t *frame)
     if (frame->appearance & UI_READER_NEGATIVE) {
         if (operation == RR_INIT) command.flags = RR_INIT_BLACK;
         if (operation == RR_BLIT_A8) command.flags = RR_A8_WHITE_INK;
-        if (operation == RR_FILLRECT) command.fill_rgb565 = UINT16_MAX;
+        if (operation == RR_FILLRECT) command.fill_l8 = 255u;
     }
     command.clip_w = frame->image.header.w; command.clip_h = frame->image.header.h;
     return command;
@@ -4551,7 +4564,7 @@ static int frame_render(view_frame_t *frame, bool required)
                     ++image->references;
                     frame->render_image = image;
                 }
-                command = render_command(RR_SCALE_GRAY4_TO_RGB565, frame);
+                command = render_command(RR_SCALE_GRAY4, frame);
                 command.x = run->x; command.y = run->y;
                 command.width = run->width; command.height = run->height;
                 if (frame->full_picture) {
@@ -4633,7 +4646,7 @@ static int frame_render(view_frame_t *frame, bool required)
                         frame->render_guided = true;
                         command = render_command(RR_FILLRECT, frame);
                         if (guide == UI_READER_GUIDE_DOTTED) command.flags = RR_FILL_DOTTED;
-                        if (!(frame->appearance & UI_READER_NEGATIVE)) command.fill_rgb565 = 0xad55u;
+                        if (!(frame->appearance & UI_READER_NEGATIVE)) command.fill_l8 = 170u;
                         command.y = run->y + run->height;
                         command.width = frame->image.header.w; command.height = 1;
                     } else {
@@ -5622,7 +5635,16 @@ static void target_resolve(void)
         else ready = complete != 0 || ready < 0 ? -1 : 0;
     }
     if (!ready) return;
-    if (ready < 0) { fail(view.link_target[0] ? READER_ERROR_LINK_MISSING : READER_ERROR_PAGE_READ); return; }
+    if (ready < 0) {
+        reader_error_t err = view.link_target[0] ? READER_ERROR_LINK_MISSING : READER_ERROR_PAGE_READ;
+        if (!view.link_target[0]) {
+            document_status_t doc_status;
+            document_status(view.document, &doc_status);
+            if (doc_status.error_code) err = doc_status.error_code;
+        }
+        fail(err);
+        return;
+    }
     link_clear();
     view.target_pending = false;
     view.initial_target_ready = true; view.initial_anchor = (document_cursor_t){record, byte};
@@ -7091,9 +7113,6 @@ bool epd_reader_attach(document_t *document, const char *title,
     (void)reopen;
     epd_reader_close();
     if (!document) return false;
-    if (!epd_reader_render_image_init()) {
-        document_close(document); epd_reader_set_error_code(READER_ERROR_WIDGET_MEMORY); return false;
-    }
     ui.requested_at = rt_tick_get();
     size_t prepared_size = sizeof(view_state_t);
 #if defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED
@@ -7113,14 +7132,14 @@ bool epd_reader_attach(document_t *document, const char *title,
     first_font_begin(ui.id);
     if (!worker_start()) {
         first_font_cancel(); epd_activity_work_close(activity);
-        state_dispose(prepared); epd_reader_set_error_code(READER_ERROR_FONT_MEMORY); return false;
+        state_dispose(prepared); epd_reader_set_error_code(READER_ERROR_LAYOUT_MEMORY); return false;
     }
     snprintf(prepared->title, sizeof(prepared->title), "%s", title ? title : "");
     snprintf(ui.title, sizeof(ui.title), "%s", prepared->title);
     font_configuration_snapshot(prepared);
     ui.info = prepared->status; ui.info.font = epd_app_font_role(EPD_FONT_BODY);
     ui.info.title = ui.title; ui.info.text = ""; ui.info.indexing = true;
-    ui.info.revision = 1; ui.pending = true; ui.paused = false; ui.configuration_failed = false;
+    ui.info.revision = 2; ui.pending = true; ui.paused = false; ui.configuration_failed = false;
     ui.save = save; ui.user = user; ui.session = prepared;
     prepared->session = ui.id;
     font_request.activity = activity;
@@ -7241,6 +7260,12 @@ static bool font_request_process(void)
 #endif
     if (!begun) return false;
     if (!ready_fonts) {
+        if (begun > 0 && !epd_app_reading_font_can_create(6)) {
+            /* Cooperative memory reclamation or slot retirement is in progress;
+             * yield to the UI loop and retry once memory pressure completes. */
+            epd_reader_ui_wake();
+            return false;
+        }
         font_request_cancel(); ui.pending = false;
         if (opening) first_font_cancel();
         ui_configuration_rejected();

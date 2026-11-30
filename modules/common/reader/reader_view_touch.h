@@ -11,7 +11,7 @@ typedef enum
 } reader_touch_phase_t;
 typedef enum
 {
-    READER_TOUCH_NONE, READER_TOUCH_SETTINGS, READER_TOUCH_PREVIOUS, READER_TOUCH_NEXT
+    READER_TOUCH_NONE, READER_TOUCH_SETTINGS, READER_TOUCH_PREVIOUS, READER_TOUCH_NEXT, READER_TOUCH_AI
 } reader_touch_action_t;
 typedef struct
 {

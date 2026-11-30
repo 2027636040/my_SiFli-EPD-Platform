@@ -96,23 +96,82 @@ static int hardware_decode(raster_decoder_t *decoder, const JDEC *jpeg)
     int result = 0;
     if (ok)
     {
-        result = raster_sink_init(decoder, w, h, true) ? 1 : 0;
+        const uint8_t *gray = output + layout.work_size;
+        unsigned tw = 0, th = 0;
+        raster_target_size(decoder, w, h, &tw, &th);
+        if (tw == w && th == h)
+        {
+            size_t pixels = (size_t)w * h;
+            if (raster_reserve(EPD_MEMORY_REGION_HCPU_PSRAM, &pixels, 1))
+                decoder->gray = epd_app_alloc(pixels, EPD_APP_PSRAM);
+            if (decoder->gray)
+            {
+                decoder->width = w;
+                decoder->height = h;
+                decoder->sample_width = w;
+                decoder->sample_height = h;
+                decoder->ordered_rows = true;
+                for (unsigned y = 0; y < h; ++y)
+                    memcpy(decoder->gray + (size_t)y * w, gray + (size_t)y * layout.stride, w);
+                result = 1;
+            }
+        }
+        else if (tw && th)
+        {
+            /* Reuse the now-unused U+V planes (or JPEGD work buffer) as a 64B-aligned
+             * EPIC destination so hardware downscaling needs zero extra peak PSRAM. */
+            size_t dst_bytes = (size_t)tw * th;
+            size_t dst_aligned = RT_ALIGN(dst_bytes, 32);
+            uint8_t *epic_dst = NULL;
+            size_t epic_cap = 0;
+            if (dst_aligned <= layout.u_size + layout.v_size)
+            {
+                epic_dst = output + layout.work_size + layout.y_size;
+                epic_cap = layout.u_size + layout.v_size;
+            }
+            else if (dst_aligned <= layout.work_size)
+            {
+                epic_dst = output;
+                epic_cap = layout.work_size;
+            }
+            if (epic_dst &&
+                epd_image_epic_gray_transform(gray, layout.stride, 0, 0, w, h,
+                                              epic_dst, tw, th, tw, epic_cap,
+                                              false, false, decoder->cancel, decoder->context))
+            {
+                if (raster_reserve(EPD_MEMORY_REGION_HCPU_PSRAM, &dst_bytes, 1))
+                    decoder->gray = epd_app_alloc(dst_bytes, EPD_APP_PSRAM);
+                if (decoder->gray)
+                {
+                    decoder->width = tw;
+                    decoder->height = th;
+                    decoder->sample_width = w;
+                    decoder->sample_height = h;
+                    decoder->ordered_rows = true;
+                    memcpy(decoder->gray, epic_dst, dst_bytes);
+                    result = 1;
+                }
+            }
+        }
         if (result == 0)
         {
-            /* Releasing the full hardware frame may let streaming decode fit. */
-            raster_fast_free(decoder, decoder->sum);
-            raster_fast_free(decoder, decoder->x_map);
-            epd_app_free(decoder->gray);
-            decoder->sum = NULL;
-            decoder->x_map = NULL;
-            decoder->gray = NULL;
-            decoder->error[0] = '\0';
-        }
-        const uint8_t *gray = output + layout.work_size;
-        for (unsigned y = 0; result == 1 && y < h; ++y)
-        {
-            if (raster_cancelled(decoder)) { result = -1; break; }
-            raster_sink_row(decoder, 0, y, 1, gray + y * layout.stride, w, RASTER_GRAY8);
+            result = raster_sink_init(decoder, w, h, true) ? 1 : 0;
+            if (result == 0)
+            {
+                /* Releasing the full hardware frame may let streaming decode fit. */
+                raster_fast_free(decoder, decoder->sum);
+                raster_fast_free(decoder, decoder->x_map);
+                epd_app_free(decoder->gray);
+                decoder->sum = NULL;
+                decoder->x_map = NULL;
+                decoder->gray = NULL;
+                decoder->error[0] = '\0';
+            }
+            for (unsigned y = 0; result == 1 && y < h; ++y)
+            {
+                if (raster_cancelled(decoder)) { result = -1; break; }
+                raster_sink_row(decoder, 0, y, 1, gray + y * layout.stride, w, RASTER_GRAY8);
+            }
         }
     }
     epd_app_free(output_memory);
@@ -152,8 +211,8 @@ bool raster_decode_jpeg(raster_decoder_t *decoder)
         raster_target_size(decoder, jpeg->width, jpeg->height, &w, &h);
         while (scale < 3 && (jpeg->width >> (scale + 1)) >= w && (jpeg->height >> (scale + 1)) >= h)
             ++scale;
-        /* A reduced IDCT avoids allocating and reading a full hardware frame. */
-        int hardware = scale ? 0 : hardware_decode(decoder, jpeg);
+        /* Hardware JPEGD + EPIC downscaling outperforms software TJpgDec even when scale > 0. */
+        int hardware = hardware_decode(decoder, jpeg);
         ok = hardware >= 0;
         if (hardware == 0)
         {

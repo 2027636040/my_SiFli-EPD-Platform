@@ -279,7 +279,7 @@ static JRESULT create_huffman_tbl (	/* 0:OK, !0:Failed */
 /* Extract a huffman decoded data from input stream                      */
 /*-----------------------------------------------------------------------*/
 
-static int huffext (	/* >=0: decoded data, <0: error code */
+static inline int huffext (	/* >=0: decoded data, <0: error code */
 	JDEC* jd,			/* Pointer to the decompressor object */
 	unsigned int id,	/* Table ID (0:Y, 1:C) */
 	unsigned int cls	/* Table class (0:DC, 1:AC) */
@@ -420,7 +420,7 @@ static int huffext (	/* >=0: decoded data, <0: error code */
 /* Extract N bits from input stream                                      */
 /*-----------------------------------------------------------------------*/
 
-static int bitext (	/* >=0: extracted data, <0: error code */
+static inline int bitext (	/* >=0: extracted data, <0: error code */
 	JDEC* jd,			/* Pointer to the decompressor object */
 	unsigned int nbit	/* Number of bits to extract (1 to 16) */
 )
@@ -735,31 +735,68 @@ static JRESULT mcu_load (
 				d += e;								/* Get current value */
 				jd->dcv[cmp] = (int16_t)d;			/* Save current DC value for next block */
 			}
-			dqf = jd->qttbl[jd->qtid[cmp]];			/* De-quantizer table ID for this component */
-			tmp[0] = d * dqf[0] >> 8;				/* De-quantize, apply scale factor of Arai algorithm and descale 8 bits */
+			int skip_ac = (JD_FORMAT == 2 && cmp) || (JD_USE_SCALE && jd->scale == 3);
+			if (JD_FORMAT != 2 || !cmp) {
+				dqf = jd->qttbl[jd->qtid[cmp]];		/* De-quantizer table ID for this component */
+				tmp[0] = d * dqf[0] >> 8;			/* De-quantize, apply scale factor of Arai algorithm and descale 8 bits */
+			}
 
 			/* Extract following 63 AC elements from input stream */
-			memset(&tmp[1], 0, 63 * sizeof (int32_t));	/* Initialize all AC elements */
-			z = 1;		/* Top of the AC elements (in zigzag-order) */
-			do {
-				d = huffext(jd, id, 1);				/* Extract a huffman coded value (zero runs and bit length) */
-				if (d == 0) break;					/* EOB? */
-				if (d < 0) return (JRESULT)(0 - d);	/* Err: invalid code or input error */
-				bc = (unsigned int)d;
-				z += bc >> 4;						/* Skip leading zero run */
-				if (z >= 64) return JDR_FMT1;		/* Too long zero run */
-				if (bc &= 0x0F) {					/* Bit length? */
-					d = bitext(jd, bc);				/* Extract data bits */
-					if (d < 0) return (JRESULT)(0 - d);	/* Err: input device */
-					bc = 1 << (bc - 1);				/* MSB position */
-					if (!(d & bc)) d -= (bc << 1) - 1;	/* Restore negative value if needed */
-					i = Zig[z];						/* Get raster-order index */
-					tmp[i] = d * dqf[i] >> 8;		/* De-quantize, apply scale factor of Arai algorithm and descale 8 bits */
-				}
-			} while (++z < 64);		/* Next AC element */
+			if (skip_ac) {
+				z = 1;
+				do {
+					d = huffext(jd, id, 1);
+					if (d == 0) break;
+					if (d < 0) return (JRESULT)(0 - d);
+					bc = (unsigned int)d;
+					z += bc >> 4;
+					if (z >= 64) return JDR_FMT1;
+					if (bc &= 0x0F) {
+#if JD_FASTDECODE >= 1
+						if (jd->dbit >= bc) {
+							jd->dbit = (uint8_t)(jd->dbit - bc);
+						} else {
+							d = bitext(jd, bc);
+							if (d < 0) return (JRESULT)(0 - d);
+						}
+#else
+						d = bitext(jd, bc);
+						if (d < 0) return (JRESULT)(0 - d);
+#endif
+					}
+				} while (++z < 64);
 
-			if (JD_FORMAT != 2 || !cmp) {	/* C components may not be processed if in grayscale output */
-				if (z == 1 || (JD_USE_SCALE && jd->scale == 3)) {	/* If no AC element or scale ratio is 1/8, IDCT can be ommited and the block is filled with DC value */
+				if (JD_FORMAT != 2 || !cmp) {
+					d = (jd_yuv_t)((*tmp / 256) + 128);
+					if (JD_FORMAT == 2 && JD_USE_SCALE && jd->scale == 3) {
+						bp[0] = (jd_yuv_t)d;
+					} else if (JD_FASTDECODE >= 1) {
+						for (i = 0; i < 64; bp[i++] = d) ;
+					} else {
+						memset(bp, d, 64);
+					}
+				}
+			} else {
+				memset(&tmp[1], 0, 63 * sizeof (int32_t));	/* Initialize all AC elements */
+				z = 1;		/* Top of the AC elements (in zigzag-order) */
+				do {
+					d = huffext(jd, id, 1);				/* Extract a huffman coded value (zero runs and bit length) */
+					if (d == 0) break;					/* EOB? */
+					if (d < 0) return (JRESULT)(0 - d);	/* Err: invalid code or input error */
+					bc = (unsigned int)d;
+					z += bc >> 4;						/* Skip leading zero run */
+					if (z >= 64) return JDR_FMT1;		/* Too long zero run */
+					if (bc &= 0x0F) {					/* Bit length? */
+						d = bitext(jd, bc);				/* Extract data bits */
+						if (d < 0) return (JRESULT)(0 - d);	/* Err: input device */
+						bc = 1 << (bc - 1);				/* MSB position */
+						if (!(d & bc)) d -= (bc << 1) - 1;	/* Restore negative value if needed */
+						i = Zig[z];						/* Get raster-order index */
+						tmp[i] = d * dqf[i] >> 8;		/* De-quantize, apply scale factor of Arai algorithm and descale 8 bits */
+					}
+				} while (++z < 64);		/* Next AC element */
+
+				if (z == 1) {	/* If no AC element, IDCT can be omitted and the block is filled with DC value */
 					d = (jd_yuv_t)((*tmp / 256) + 128);
 					if (JD_FASTDECODE >= 1) {
 						for (i = 0; i < 64; bp[i++] = d) ;

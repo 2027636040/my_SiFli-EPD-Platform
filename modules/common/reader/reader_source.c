@@ -52,6 +52,22 @@ bool epd_reader_open(const reader_options_t *options)
     return epd_reader_attach(document, options->title, &options->restore, options->save, NULL, options->user);
 }
 
+void epd_reader_worker_bind(epd_service_t *service)
+{
+    rt_enter_critical();
+    bool changed = reader_worker_service != service;
+    reader_worker_service = service;
+    rt_exit_critical();
+    if (changed && service)
+        (void)epd_service_on_stop(service, worker_cancel, NULL);
+    document_worker_bind(service);
+}
+
+rt_int32_t epd_reader_worker_delay(void)
+{
+    return document_worker_delay();
+}
+
 bool epd_reader_worker_step(epd_service_t *service)
 {
     rt_enter_critical();

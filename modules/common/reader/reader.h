@@ -127,6 +127,8 @@ void epd_reader_note_close(void);
 /* Worker notification after supplying document/layout/image data. Nonblocking;
  * wakes the independent view thread and never enters document conversion. */
 void epd_reader_view_advance(void);
+void epd_reader_worker_bind(epd_service_t *service);
+rt_int32_t epd_reader_worker_delay(void);
 bool epd_reader_worker_step(epd_service_t *service);
 void epd_reader_worker_shutdown(void);
 void epd_reader_worker(epd_service_t *service);

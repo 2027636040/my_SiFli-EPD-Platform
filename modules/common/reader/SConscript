@@ -6,7 +6,9 @@ books = os.path.abspath(os.path.join(cwd, '..', '..', 'books'))
 formats = os.path.join(books, 'formats')
 env = GetCurrentEnv().Clone()
 env.Append(CPPPATH=[cwd, os.path.join(cwd, 'compute/include'),
+                   os.path.abspath(os.path.join(cwd, '../image/third_party/tjpgd')),
                    os.path.abspath(os.path.join(cwd, '../../../src/platform')),
+                   os.path.abspath(os.path.join(cwd, '../../../src/thirdparty/miniz')),
                    os.path.abspath(os.path.join(cwd, '../../../components/compute/include')),
                    os.path.abspath(os.path.join(cwd, '../../../components/compute_reader_render/include')),
                    os.path.abspath(os.path.join(cwd, '../../../components/compute_reading_data/include'))],
@@ -22,4 +24,8 @@ objects = []
 for source in sources:
     target = os.path.basename(source).replace('.c', '.o')
     objects += env.Object(target, source)
+tjpgd_env = env.Clone()
+tjpgd_env.Append(CCFLAGS=' -O3 -fvisibility=hidden -Wno-error')
+objects += tjpgd_env.Object('reader_tjpgd.o',
+                            os.path.abspath(os.path.join(cwd, '../image/third_party/tjpgd/tjpgd.c')))
 Return('objects')
