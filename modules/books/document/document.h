@@ -151,6 +151,8 @@ struct document_source {
 /* UI queueing only; copies source strings and callbacks. Ownership of user
  * transfers only on success. Final disposal calls release_user on the UI. */
 document_t *document_open_source(const document_source_t *source, char *error, size_t size);
+void document_worker_bind(epd_service_t *service);
+rt_int32_t document_worker_delay(void);
 bool document_worker_step(epd_service_t *service);
 /* Observable publication/completion changes, independent of work performed.
  * Read before/after a worker step to coalesce its view notifications. */

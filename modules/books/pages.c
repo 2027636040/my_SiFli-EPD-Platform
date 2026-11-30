@@ -1,6 +1,7 @@
 #include "platform/epd_locale.h"
 #include "platform/epd_app_font.h"
 #include "books_ui.h"
+#include "books_prefs.h"
 #include "reader_controls.h"
 #include "src/widgets/image/lv_image_private.h"
 #include "reader_ai.h"
@@ -58,6 +59,7 @@ static bool reader_bind_body(void)
         bool full = epd_reader_full_picture();
         bool negative = ui_settings_index(UI_SETTING_READER_APPEARANCE) & UI_READER_NEGATIVE;
         lv_color_t ink = negative ? lv_color_white() : lv_color_black();
+        lv_color_t muted = negative ? lv_color_hex(0xCCCCCC) : lv_color_hex(0x555555);
         lv_color_t paper = negative ? lv_color_black() : lv_color_white();
         if (!lv_color_eq(lv_obj_get_style_bg_color(current->screen, 0), paper)) {
             lv_obj_set_style_bg_color(current->screen, paper, 0);
@@ -67,14 +69,13 @@ static bool reader_bind_body(void)
         lv_obj_t *labels[] = {current->reader_title, current->reader_chapter,
             current->reader_footer, current->reader_battery, current->reader_clock};
         for (unsigned i = 0; i < sizeof(labels) / sizeof(labels[0]); ++i) {
-            if (!lv_color_eq(lv_obj_get_style_text_color(labels[i], 0), ink))
-                lv_obj_set_style_text_color(labels[i], ink, 0);
-            if (full) lv_obj_add_flag(labels[i], LV_OBJ_FLAG_HIDDEN);
-            else lv_obj_remove_flag(labels[i], LV_OBJ_FLAG_HIDDEN);
+            if (!lv_color_eq(lv_obj_get_style_text_color(labels[i], 0), muted))
+                lv_obj_set_style_text_color(labels[i], muted, 0);
         }
-        if (full) lv_obj_add_flag(track, LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_remove_flag(track, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_bg_color(track, negative ? lv_color_hex(0x444444) : lv_color_hex(0xCCCCCC), 0);
         lv_obj_set_style_bg_color(current->reader_progress, ink, 0);
+        (void)full;
+        reader_apply_chrome_mode();
         lv_obj_add_event_cb(root, diagnostic_bound_deleted, LV_EVENT_DELETE, NULL);
         diagnostic_bound.revision = ui_reader_view()->revision;
         diagnostic_bound.line_space = ui_reader_view()->line_space;
@@ -149,9 +150,10 @@ void books_page_diagnostic(void)
         current->foreground, current->bookshelf_first, lv_refreshing_done());
     books_cover_cache_diagnostic();
     if (!current->foreground) return;
-    for (unsigned slot = 0; slot < BOOKSHELF_PAGE_SIZE; ++slot) {
+    unsigned psize = bookshelf_page_size();
+    for (unsigned slot = 0; slot < psize; ++slot) {
         if (!current->books[slot].card || lv_obj_has_flag(current->books[slot].card, LV_OBJ_FLAG_HIDDEN)) continue;
-        unsigned index = current->bookshelf_first + slot;
+        unsigned index = ui_bookshelf_visual_index(current->bookshelf_first + slot);
         const ui_bookshelf_book_t *book = ui_bookshelf_book(index);
         const char *title = current->books[slot].title ? lv_label_get_text(current->books[slot].title) : "";
         /* This field is a known lv_image widget. Avoid a new platform export.
@@ -173,8 +175,142 @@ void books_page_diagnostic(void)
 
 static lv_obj_t *book_progress_create(lv_obj_t *parent, int x, int y, int width);
 static void bookshelf_page_button_update(lv_obj_t *button, bool visible, bool enabled);
+static void bookshelf_layout(void);
+static void bookshelf_sheet_close(void);
+static void bookshelf_sheet_open(unsigned book_index);
 static bool bookshelf_update(bool reset_focus);
 static void bookshelf_create(lv_obj_t *screen);
+
+unsigned bookshelf_page_size(void)
+{
+    return books_prefs_get()->shelf_view == BOOKS_VIEW_GRID ? 9u : 4u;
+}
+
+static const char *books_sort_label(uint8_t sort)
+{
+    if (sort == BOOKS_SORT_NAME) return epd_get_str(books_sort_name);
+    if (sort == BOOKS_SORT_SIZE) return epd_get_str(books_sort_size);
+    if (sort == BOOKS_SORT_UNREAD) return epd_get_str(books_sort_unread);
+    return epd_get_str(books_sort_recent);
+}
+
+/* Crisp geometric vector icons (ZERO EMOJI) */
+static void books_draw_view_toggle(lv_event_t *event)
+{
+    lv_area_t a;
+    lv_obj_get_coords(lv_event_get_current_target_obj(event), &a);
+    lv_layer_t *layer = lv_event_get_layer(event);
+    int32_t cx = (a.x1 + a.x2) / 2;
+    int32_t cy = (a.y1 + a.y2) / 2;
+    bool is_grid = books_prefs_get()->shelf_view == BOOKS_VIEW_GRID;
+    if (is_grid)
+    {
+        /* Show 3-line list icon (click to switch to List) */
+        lv_draw_line_dsc_t l;
+        lv_draw_line_dsc_init(&l);
+        l.color = lv_color_black();
+        l.width = 2;
+        l.round_start = 1;
+        l.round_end = 1;
+        int32_t hw = epd_ui_px(11), dy = epd_ui_px(7);
+        for (int r = -1; r <= 1; ++r)
+        {
+            l.p1 = (lv_point_precise_t){cx - hw, cy + r * dy};
+            l.p2 = (lv_point_precise_t){cx + hw, cy + r * dy};
+            lv_draw_line(layer, &l);
+        }
+    }
+    else
+    {
+        /* Show 2x2 / 3x3 grid icon (click to switch to Cover Wall) */
+        lv_draw_rect_dsc_t r;
+        lv_draw_rect_dsc_init(&r);
+        r.bg_color = lv_color_black();
+        r.bg_opa = LV_OPA_COVER;
+        r.radius = 2;
+        int32_t s = epd_ui_px(6), step = epd_ui_px(9);
+        for (int gy = -1; gy <= 1; ++gy)
+            for (int gx = -1; gx <= 1; ++gx)
+            {
+                int32_t x = cx + gx * step - s / 2;
+                int32_t y = cy + gy * step - s / 2;
+                lv_area_t box = {x, y, x + s - 1, y + s - 1};
+                lv_draw_rect(layer, &r, &box);
+            }
+    }
+}
+
+static void books_draw_editorial_cover(lv_event_t *event)
+{
+    lv_obj_t *cover = lv_event_get_current_target_obj(event);
+    lv_obj_t *img = lv_event_get_user_data(event);
+    if (img && !lv_obj_has_flag(img, LV_OBJ_FLAG_HIDDEN)) return;
+    lv_area_t a;
+    lv_obj_get_coords(cover, &a);
+    lv_layer_t *layer = lv_event_get_layer(event);
+    /* Subtle paper-white editorial spine line + thin inner top/bottom accent */
+    int32_t sx = a.x1 + epd_ui_px(14);
+    lv_draw_line_dsc_t l;
+    lv_draw_line_dsc_init(&l);
+    l.color = lv_color_hex(0x444444);
+    l.width = 1;
+    l.p1 = (lv_point_precise_t){sx, a.y1 + epd_ui_px(8)};
+    l.p2 = (lv_point_precise_t){sx, a.y2 - epd_ui_px(8)};
+    lv_draw_line(layer, &l);
+
+    l.color = lv_color_hex(0x999999);
+    l.p1 = (lv_point_precise_t){sx + epd_ui_px(8), a.y2 - epd_ui_px(22)};
+    l.p2 = (lv_point_precise_t){a.x2 - epd_ui_px(10), a.y2 - epd_ui_px(22)};
+    lv_draw_line(layer, &l);
+}
+
+static void books_draw_padlock(lv_event_t *event)
+{
+    lv_area_t a;
+    lv_obj_get_coords(lv_event_get_current_target_obj(event), &a);
+    lv_layer_t *layer = lv_event_get_layer(event);
+    bool negative = ui_settings_index(UI_SETTING_READER_APPEARANCE) & UI_READER_NEGATIVE;
+    lv_color_t ink = negative ? lv_color_hex(0xCCCCCC) : lv_color_hex(0x444444);
+    int32_t cx = (a.x1 + a.x2) / 2;
+    int32_t cy = (a.y1 + a.y2) / 2;
+    lv_draw_arc_dsc_t arc;
+    lv_draw_arc_dsc_init(&arc);
+    arc.color = ink;
+    arc.width = 2;
+    arc.center.x = cx;
+    arc.center.y = cy - epd_ui_px(2);
+    arc.radius = (uint16_t)epd_ui_px(5);
+    arc.start_angle = 180;
+    arc.end_angle = 360;
+    lv_draw_arc(layer, &arc);
+
+    lv_draw_rect_dsc_t body;
+    lv_draw_rect_dsc_init(&body);
+    body.bg_color = ink;
+    body.bg_opa = LV_OPA_COVER;
+    body.radius = 2;
+    lv_area_t r = {cx - epd_ui_px(6), cy - epd_ui_px(1), cx + epd_ui_px(6), cy + epd_ui_px(8)};
+    lv_draw_rect(layer, &body, &r);
+}
+
+void reader_apply_chrome_mode(void)
+{
+    if (!current || current->id != UI_PAGE_READER) return;
+    bool full_pic = epd_reader_full_picture();
+    uint8_t chrome = books_prefs_get()->chrome_mode;
+    bool show_header = !full_pic && chrome == BOOKS_CHROME_FULL;
+    bool show_footer = !full_pic && chrome != BOOKS_CHROME_PURE;
+    bool touch_locked = !books_reader_touch_enabled();
+    object_visible(current->reader_title, show_header);
+    object_visible(current->reader_chapter, show_header);
+    object_visible(current->reader_battery, show_footer);
+    object_visible(current->reader_footer, show_footer);
+    object_visible(current->reader_clock, show_footer);
+    if (current->reader_progress)
+        object_visible(lv_obj_get_parent(current->reader_progress), show_footer);
+    if (current->reader_lock_badge)
+        object_visible(current->reader_lock_badge, !full_pic && touch_locked);
+}
 static bool reader_status_render(void);
 static bool reader_footer_render(void);
 static void reader_render(void);
@@ -236,7 +372,7 @@ static void reader_submit_poll(bool idle)
 void bookshelf_start(lv_obj_t *screen)
 {
     current->bookshelf_first = saved_bookshelf_first;
-    if (!reader_session)
+    if (!reader_session && (!ui_bookshelf_storage_ready() || books_storage_revision != storage_revision()))
     {
         ui_bookshelf_refresh();
         books_storage_revision = storage_revision();
@@ -251,10 +387,17 @@ void bookshelf_resume(void)
         ui_bookshelf_refresh();
         books_storage_revision = storage_revision();
     }
+    unsigned psize = bookshelf_page_size();
+    if (!reader_session && current && current->screen &&
+        (!ui_bookshelf_storage_ready() ||
+         !ui_bookshelf_covers_ready(current->bookshelf_first, psize)))
+        epd_app_defer_first_frame(current->screen, true);
     bookshelf_update(false);
 }
 void bookshelf_pause(void)
 {
+    bookshelf_sheet_close();
+    epd_app_defer_first_frame(current->screen, false);
     saved_bookshelf_first = current->bookshelf_first;
     ui_bookshelf_metadata_cancel();
 }
@@ -362,27 +505,212 @@ bool reader_action(int *request, bool *opened)
     return false;
 }
 
+static void bookshelf_sheet_outside(lv_event_t *event)
+{
+    if (current && current->bookshelf_sheet &&
+        lv_event_get_target_obj(event) == current->bookshelf_sheet &&
+        pending_page == NAV_IDLE)
+        pending_page = BOOKSHELF_SHEET_CLOSE;
+}
+
+static void bookshelf_sheet_btn_cb(lv_event_t *event)
+{
+    if (!current || !current->foreground || storage_changing() || pending_page != NAV_IDLE) return;
+    pending_page = (int)(intptr_t)lv_event_get_user_data(event);
+}
+
+static void bookshelf_sheet_close(void)
+{
+    if (!current || !current->bookshelf_sheet) return;
+    lv_obj_delete(current->bookshelf_sheet);
+    current->bookshelf_sheet = NULL;
+    current->bookshelf_delete_armed = false;
+}
+
+static void bookshelf_sheet_open(unsigned book_index)
+{
+    if (!current || !current->screen) return;
+    const ui_bookshelf_book_t *book = ui_bookshelf_book(book_index);
+    if (!book) return;
+    bookshelf_sheet_close();
+    current->bookshelf_menu_book = book_index;
+    current->bookshelf_delete_armed = false;
+
+    lv_obj_t *mask = panel_create(current->screen, 0, 0, WIDTH, HEIGHT);
+    lv_obj_set_style_bg_opa(mask, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(mask, 0, 0);
+    lv_obj_set_style_radius(mask, 0, 0);
+    lv_obj_add_flag(mask, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
+    lv_obj_add_event_cb(mask, bookshelf_sheet_outside, LV_EVENT_CLICKED, NULL);
+    current->bookshelf_sheet = mask;
+
+    int sw = WIDTH - epd_ui_px(48);
+    int pad = epd_ui_px(24), row_h = epd_ui_touch(66), gap = epd_ui_px(10);
+    int sh = epd_ui_px(110) + 4 * row_h + 3 * gap + pad;
+    lv_obj_t *sheet = panel_create(mask, (WIDTH - sw) / 2, HEIGHT - sh - epd_ui_px(36), sw, sh);
+    lv_obj_set_style_bg_color(sheet, lv_color_white(), 0);
+    lv_obj_set_style_bg_opa(sheet, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(sheet, 2, 0);
+    lv_obj_set_style_border_color(sheet, lv_color_black(), 0);
+    lv_obj_set_style_radius(sheet, epd_ui_px(28), 0);
+    lv_obj_add_flag(sheet, LV_OBJ_FLAG_CLICKABLE);
+
+    /* Top grabber pill */
+    lv_obj_t *grab = panel_create(sheet, (sw - epd_ui_px(56)) / 2, epd_ui_px(12), epd_ui_px(56), epd_ui_px(5));
+    lv_obj_set_style_bg_color(grab, lv_color_hex(0x999999), 0);
+    lv_obj_set_style_border_width(grab, 0, 0);
+    lv_obj_set_style_radius(grab, LV_RADIUS_CIRCLE, 0);
+    lv_obj_remove_flag(grab, LV_OBJ_FLAG_CLICKABLE);
+
+    lv_obj_t *hdr = label_create(sheet, book->file.name, pad, epd_ui_px(34), sw - 2 * pad, ui_font_title());
+    lv_obj_set_style_text_color(hdr, lv_color_black(), 0);
+
+    bool pinned = books_prefs_is_pinned(book->file.path);
+    const char *labels[4] = {
+        pinned ? epd_get_str(books_action_unpin) : epd_get_str(books_action_pin),
+        epd_get_str(books_action_cover),
+        epd_get_str(books_action_reset),
+        epd_get_str(books_action_delete)
+    };
+    const int actions[4] = {BOOKSHELF_MENU_PIN, BOOKSHELF_MENU_COVER, BOOKSHELF_MENU_RESET, BOOKSHELF_MENU_DELETE};
+    int ry = epd_ui_px(100);
+    for (unsigned i = 0; i < 4; ++i)
+    {
+        lv_obj_t *b = epd_app_button(sheet, pad, ry, sw - 2 * pad, row_h, labels[i],
+                                     bookshelf_sheet_btn_cb, (void *)(intptr_t)actions[i]);
+        lv_obj_set_style_radius(b, epd_ui_px(16), 0);
+        if (i == 0)
+        {
+            lv_obj_set_style_bg_color(b, lv_color_black(), 0);
+            lv_obj_set_style_border_width(b, 0, 0);
+            lv_obj_set_style_text_color(lv_obj_get_child(b, 0), lv_color_white(), 0);
+        }
+        else
+        {
+            lv_obj_set_style_bg_color(b, lv_color_hex(0xEEEEEE), 0);
+            lv_obj_set_style_border_width(b, 1, 0);
+            lv_obj_set_style_border_color(b, lv_color_hex(0x555555), 0);
+            lv_obj_set_style_text_color(lv_obj_get_child(b, 0), lv_color_black(), 0);
+        }
+        ry += row_h + gap;
+    }
+}
+
 bool bookshelf_action(int *request, bool *opened)
 {
     int target = *request;
     if (launcher_current_page() == UI_PAGE_BOOKSHELF)
     {
+        if (target == NAV_BACK && current->bookshelf_sheet)
+        {
+            bookshelf_sheet_close();
+            return true;
+        }
+        if (target == BOOKSHELF_SHEET_CLOSE)
+        {
+            bookshelf_sheet_close();
+            return true;
+        }
+        if (target == BOOKSHELF_VIEW_TOGGLE)
+        {
+            bookshelf_sheet_close();
+            uint8_t next_view = books_prefs_get()->shelf_view == BOOKS_VIEW_GRID ? BOOKS_VIEW_LIST : BOOKS_VIEW_GRID;
+            books_prefs_set_view(next_view);
+            unsigned psize = bookshelf_page_size();
+            current->bookshelf_first = (current->bookshelf_first / psize) * psize;
+            bookshelf_layout();
+            if (current->bookshelf_view_btn) lv_obj_invalidate(current->bookshelf_view_btn);
+            return true;
+        }
+        if (target == BOOKSHELF_SORT_CYCLE)
+        {
+            bookshelf_sheet_close();
+            uint8_t next_sort = (uint8_t)((books_prefs_get()->shelf_sort + 1u) % BOOKS_SORT_COUNT);
+            books_prefs_set_sort(next_sort);
+            ui_bookshelf_sort_rebuild(next_sort);
+            current->bookshelf_first = 0;
+            if (current->bookshelf_sort_btn)
+                text_update(lv_obj_get_child(current->bookshelf_sort_btn, 0), books_sort_label(next_sort));
+            bookshelf_update(true);
+            return true;
+        }
+        if (target <= BOOK_MENU_BASE && target > BOOK_MENU_BASE - (int)BOOKSHELF_PAGE_SIZE)
+        {
+            unsigned slot = (unsigned)(BOOK_MENU_BASE - target);
+            unsigned visual = current->bookshelf_first + slot;
+            if (visual < ui_bookshelf_count())
+                bookshelf_sheet_open(ui_bookshelf_visual_index(visual));
+            return true;
+        }
+        if (target == BOOKSHELF_MENU_PIN)
+        {
+            unsigned idx = current->bookshelf_menu_book;
+            const ui_bookshelf_book_t *book = ui_bookshelf_book(idx);
+            bookshelf_sheet_close();
+            if (book)
+            {
+                bool pinned = books_prefs_toggle_pin(book->file.path);
+                ui_bookshelf_sort_rebuild(books_prefs_get()->shelf_sort);
+                current->bookshelf_first = 0;
+                bookshelf_update(true);
+                epd_app_toast(pinned ? epd_get_str(books_pinned) : epd_get_str(books_unpinned), 1800);
+            }
+            return true;
+        }
+        if (target == BOOKSHELF_MENU_COVER)
+        {
+            unsigned idx = current->bookshelf_menu_book;
+            bookshelf_sheet_close();
+            if (ui_bookshelf_publish_book(idx, true))
+                epd_app_toast(epd_get_str(books_cover_published), 1800);
+            return true;
+        }
+        if (target == BOOKSHELF_MENU_RESET)
+        {
+            unsigned idx = current->bookshelf_menu_book;
+            bookshelf_sheet_close();
+            if (ui_bookshelf_reset_progress(idx))
+            {
+                bookshelf_update(false);
+                epd_app_toast(epd_get_str(books_progress_reset), 1800);
+            }
+            return true;
+        }
+        if (target == BOOKSHELF_MENU_DELETE)
+        {
+            if (!current->bookshelf_delete_armed)
+            {
+                current->bookshelf_delete_armed = true;
+                epd_app_toast(epd_get_str(books_action_delete_confirm), 1800);
+                return true;
+            }
+            unsigned idx = current->bookshelf_menu_book;
+            bookshelf_sheet_close();
+            if (ui_bookshelf_delete_book(idx))
+                epd_app_toast(epd_get_str(books_deleted), 1800);
+            return true;
+        }
+        unsigned psize = bookshelf_page_size();
         if (target == BOOKSHELF_PREVIOUS || target == BOOKSHELF_NEXT)
         {
             if (target == BOOKSHELF_PREVIOUS && current->bookshelf_first > 0)
-                current->bookshelf_first -= BOOKSHELF_PAGE_SIZE;
-            else if (target == BOOKSHELF_NEXT && current->bookshelf_first + BOOKSHELF_PAGE_SIZE < ui_bookshelf_count())
-                current->bookshelf_first += BOOKSHELF_PAGE_SIZE;
+                current->bookshelf_first = current->bookshelf_first >= psize ? current->bookshelf_first - psize : 0;
+            else if (target == BOOKSHELF_NEXT && current->bookshelf_first + psize < ui_bookshelf_count())
+                current->bookshelf_first += psize;
             else
                 return true;
             bookshelf_update(true);
             return true;
         }
-        if (target >= BOOK_OPEN_BASE && target < BOOK_OPEN_BASE + BOOKSHELF_PAGE_SIZE)
+        if (target >= BOOK_OPEN_BASE && target < BOOK_OPEN_BASE + (int)BOOKSHELF_PAGE_SIZE)
         {
-            unsigned index = current->bookshelf_first + (unsigned)(target - BOOK_OPEN_BASE);
+            unsigned visual = current->bookshelf_first + (unsigned)(target - BOOK_OPEN_BASE);
+            if (visual >= ui_bookshelf_count()) return true;
+            unsigned index = ui_bookshelf_visual_index(visual);
             if (!ui_bookshelf_book(index)) return true;
+            bookshelf_sheet_close();
             ui_bookshelf_metadata_cancel();
+            ui_bookshelf_publish_book(index, true);
             /* ui_reader_open replaces the previous session even when opening fails. */
             reader_session = false;
             if (!ui_reader_open(index))
@@ -618,44 +946,113 @@ static void bookshelf_page_button_update(lv_obj_t *button, bool visible, bool en
                                lv_color_hex(enabled ? 0x222222 : 0x666666), 0);
 }
 
+static void bookshelf_card_long_cb(lv_event_t *event)
+{
+    if (!current || !current->foreground || current->id != UI_PAGE_BOOKSHELF ||
+        current->popup || current->bookshelf_sheet || pending_page != NAV_IDLE) return;
+    unsigned slot = (unsigned)(uintptr_t)lv_event_get_user_data(event);
+    lv_indev_t *indev = lv_event_get_indev(event);
+    if (indev) lv_indev_wait_release(indev);
+    pending_page = BOOK_MENU_BASE - (int)slot;
+}
+
+static void bookshelf_swipe_cb(lv_event_t *event)
+{
+    if (!current || !current->foreground || current->id != UI_PAGE_BOOKSHELF ||
+        current->popup || current->bookshelf_sheet || pending_page != NAV_IDLE) return;
+    lv_event_code_t code = lv_event_get_code(event);
+    lv_indev_t *indev = lv_event_get_indev(event);
+    if (!indev || lv_indev_get_type(indev) != LV_INDEV_TYPE_POINTER) return;
+    lv_point_t pt = {0};
+    lv_indev_get_point(indev, &pt);
+    if (code == LV_EVENT_PRESSED)
+    {
+        current->shelf_touch_tracking = true;
+        current->shelf_touch_x = pt.x;
+        current->shelf_touch_y = pt.y;
+    }
+    else if (code == LV_EVENT_RELEASED && current->shelf_touch_tracking)
+    {
+        current->shelf_touch_tracking = false;
+        int32_t dx = pt.x - current->shelf_touch_x;
+        int32_t dy = pt.y - current->shelf_touch_y;
+        int32_t adx = dx < 0 ? -dx : dx;
+        int32_t ady = dy < 0 ? -dy : dy;
+        if (adx >= epd_ui_px(64) && adx > ady * 3 / 2)
+            pending_page = dx < 0 ? BOOKSHELF_NEXT : BOOKSHELF_PREVIOUS;
+        else if (ady >= epd_ui_px(80) && ady > adx * 3 / 2 && current->shelf_touch_y >= epd_ui_px(140))
+            pending_page = dy < 0 ? BOOKSHELF_NEXT : BOOKSHELF_PREVIOUS;
+    }
+}
+
 static bool bookshelf_update(bool reset_focus)
 {
     bool updated = true;
     unsigned count = ui_bookshelf_count();
+    unsigned psize = bookshelf_page_size();
+    bool is_grid = books_prefs_get()->shelf_view == BOOKS_VIEW_GRID;
     char text[128];
     if (current->bookshelf_first >= count)
-        current->bookshelf_first = count ? ((count - 1) / BOOKSHELF_PAGE_SIZE) * BOOKSHELF_PAGE_SIZE : 0;
+        current->bookshelf_first = count ? ((count - 1) / psize) * psize : 0;
+    else
+        current->bookshelf_first = (current->bookshelf_first / psize) * psize;
+    bool covers_ready = ui_bookshelf_covers_ready(current->bookshelf_first, psize);
     if (!reader_session) {
-        ui_bookshelf_metadata_request(current->bookshelf_first, BOOKSHELF_PAGE_SIZE);
-        ui_reader_cache_preload(current->bookshelf_first, BOOKSHELF_PAGE_SIZE);
+        ui_bookshelf_metadata_request(current->bookshelf_first, psize);
+        if (covers_ready)
+            ui_reader_cache_preload(current->bookshelf_first, psize);
     }
+    if (ui_bookshelf_storage_ready() && (count == 0 || covers_ready))
+        epd_app_defer_first_frame(current->screen, false);
     bool empty = ui_bookshelf_storage_ready() && count == 0;
     object_visible(current->bookshelf_empty, empty);
     if (empty) updated &= text_update(current->bookshelf_empty, epd_get_str(books_empty));
     for (unsigned slot = 0; slot < BOOKSHELF_PAGE_SIZE; ++slot)
     {
-        unsigned index = current->bookshelf_first + slot;
-        object_visible(current->books[slot].card, index < count);
-        const ui_bookshelf_book_t *book = index < count ? ui_bookshelf_book(index) : NULL;
-        bool has_cover = book && ui_bookshelf_covers_ready(current->bookshelf_first, BOOKSHELF_PAGE_SIZE) &&
-                         book->cover.image.data;
+        unsigned visual = current->bookshelf_first + slot;
+        bool visible = slot < psize && visual < count;
+        object_visible(current->books[slot].card, visible);
+        unsigned index = visible ? ui_bookshelf_visual_index(visual) : 0;
+        const ui_bookshelf_book_t *book = visible ? ui_bookshelf_book(index) : NULL;
+        bool has_cover = book && covers_ready && book->cover.image.data;
         lv_image_set_src(current->books[slot].cover_image, has_cover ? &book->cover.image : NULL);
         object_visible(current->books[slot].cover_image, has_cover);
-        object_visible(current->books[slot].cover_icon, !has_cover);
+        object_visible(current->books[slot].cover_icon, false);
+        object_visible(current->books[slot].cover_tag, !has_cover && book != NULL);
+        object_visible(current->books[slot].cover_title, !has_cover && book != NULL);
         if (!book) continue;
         updated &= text_update(current->books[slot].title, book->file.name);
+        if (!has_cover)
+        {
+            updated &= text_update(current->books[slot].cover_tag, document_format_name(book->file.format));
+            updated &= text_update(current->books[slot].cover_title, book->file.name);
+        }
         const char *last_read = book->last_read_kind == BOOK_LAST_READ_TODAY ? epd_get_str(books_today) :
             book->last_read_kind == BOOK_LAST_READ_READ ? epd_get_str(books_read) :
             book->last_read_kind == BOOK_LAST_READ_DATE ? book->last_read : "--";
         EPD_FMT_books_metadata(text, sizeof(text), document_format_name(book->file.format),
                  (unsigned long)((book->file.size + 1023u) / 1024u), last_read);
         updated &= text_update(current->books[slot].metadata, text);
+        object_visible(current->books[slot].metadata, !is_grid);
         unsigned percent = book->position.progress > 100 ? 100 : book->position.progress;
         int width = (lv_obj_get_width(lv_obj_get_parent(current->books[slot].fill)) * percent + 50) / 100;
         object_visible(current->books[slot].fill, width > 0);
         if (lv_obj_get_width(current->books[slot].fill) != width)
             lv_obj_set_width(current->books[slot].fill, width);
-        if (book->position.current_page && book->position.total_pages)
+        bool pinned = books_prefs_is_pinned(book->file.path);
+        if (is_grid)
+        {
+            char prog[48];
+            if (book->last_read_kind != BOOK_LAST_READ_NONE || percent > 0)
+                snprintf(prog, sizeof(prog), "%u%%", percent);
+            else
+                snprintf(prog, sizeof(prog), "%s", epd_get_str(books_unread));
+            if (pinned)
+                snprintf(text, sizeof(text), "%s · %s", epd_get_str(books_badge_pin), prog);
+            else
+                snprintf(text, sizeof(text), "%s", prog);
+        }
+        else if (book->position.current_page && book->position.total_pages)
             EPD_FMT_books_progress_pages(text, sizeof(text),
                      (unsigned)book->position.progress, (unsigned)book->position.current_page,
                      (unsigned)book->position.total_pages);
@@ -664,56 +1061,195 @@ static bool bookshelf_update(bool reset_focus)
                      (unsigned)book->position.progress, (unsigned)book->position.current_page);
         else if (book->last_read_kind != BOOK_LAST_READ_NONE) snprintf(text, sizeof(text), "%u%%", percent);
         else snprintf(text, sizeof(text), "%s", epd_get_str(books_unread));
-        updated &= text_update(current->books[slot].progress, text);
+        if (!is_grid && pinned)
+        {
+            char combined[160];
+            snprintf(combined, sizeof(combined), "%s · %s", epd_get_str(books_badge_pin), text);
+            updated &= text_update(current->books[slot].progress, combined);
+        }
+        else
+        {
+            updated &= text_update(current->books[slot].progress, text);
+        }
     }
-    bookshelf_page_button_update(current->bookshelf_previous, count > 0, current->bookshelf_first > 0);
-    bookshelf_page_button_update(current->bookshelf_next, count > 0,
-                                 current->bookshelf_first + BOOKSHELF_PAGE_SIZE < count);
+    unsigned total_pages = count ? (count + psize - 1u) / psize : 1u;
+    unsigned cur_page = current->bookshelf_first / psize + 1u;
+    bool show_pager = count > 0;
+    bookshelf_page_button_update(current->bookshelf_previous, show_pager, current->bookshelf_first > 0);
+    bookshelf_page_button_update(current->bookshelf_next, show_pager, current->bookshelf_first + psize < count);
+    if (current->bookshelf_pager_label)
+    {
+        object_visible(current->bookshelf_pager_label, show_pager);
+        snprintf(text, sizeof(text), "%u / %u", cur_page, total_pages);
+        updated &= text_update(current->bookshelf_pager_label, text);
+    }
     if (reset_focus || !focus_eligible(lv_group_get_focused(current->group))) focus_restore(0);
     return updated;
 }
 
+/* Clip only the two left cover corners directly in the L8 framebuffer before
+ * the card's post-border draws, avoiding 4x 471 KB ARGB8888 offscreen layers.
+ * Use a const style so no PAGE-scoped lv_psram property block outlives the page
+ * and pins the books APP owner across module reclamation. */
+static const lv_style_const_prop_t bookshelf_card_post_props[] = {
+    LV_STYLE_CONST_BORDER_POST(true),
+    LV_STYLE_CONST_PROPS_END
+};
+static LV_STYLE_CONST_INIT(bookshelf_card_post_style, bookshelf_card_post_props);
+
+static int32_t bookshelf_isqrt(int32_t value)
+{
+    if (value <= 0) return 0;
+    uint32_t op = (uint32_t)value, res = 0, one = 1u << 30;
+    while (one > op) one >>= 2;
+    while (one) {
+        if (op >= res + one) { op -= res + one; res = (res >> 1) + one; }
+        else res >>= 1;
+        one >>= 2;
+    }
+    return (int32_t)res;
+}
+
+static void bookshelf_card_corner_mask_cb(lv_event_t *event)
+{
+    if (books_prefs_get()->shelf_view == BOOKS_VIEW_GRID) return;
+    lv_obj_t *cover_image = lv_event_get_user_data(event);
+    if (!cover_image || lv_obj_has_flag(cover_image, LV_OBJ_FLAG_HIDDEN)) return;
+    lv_obj_t *card = lv_event_get_current_target_obj(event);
+    lv_layer_t *layer = lv_event_get_layer(event);
+    if (!card || !layer) return;
+    lv_area_t coords;
+    lv_obj_get_coords(card, &coords);
+    int32_t radius = epd_ui_px(16);
+    int32_t max_r = (coords.y2 - coords.y1 + 1) / 2;
+    if (radius > max_r) radius = max_r;
+    if (radius <= 2) return;
+    lv_draw_rect_dsc_t dsc;
+    lv_draw_rect_dsc_init(&dsc);
+    dsc.bg_color = lv_color_white();
+    dsc.bg_opa = LV_OPA_COVER;
+    dsc.border_width = 0;
+    dsc.radius = 0;
+    int32_t r_mid = radius - 1;
+    int32_t r_mid_sq = r_mid * r_mid;
+    for (int32_t dy = 0; dy < r_mid; ++dy) {
+        int32_t dist_y = r_mid - dy;
+        int32_t inside_x = bookshelf_isqrt(r_mid_sq - dist_y * dist_y);
+        int32_t width = radius - inside_x;
+        if (width <= 0) continue;
+        lv_area_t top = { coords.x1, coords.y1 + dy, coords.x1 + width - 1, coords.y1 + dy };
+        lv_draw_rect(layer, &dsc, &top);
+        lv_area_t bottom = { coords.x1, coords.y2 - dy, coords.x1 + width - 1, coords.y2 - dy };
+        lv_draw_rect(layer, &dsc, &bottom);
+    }
+}
+
 static void bookshelf_create(lv_obj_t *screen)
 {
+    lv_obj_add_flag(screen, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(screen, bookshelf_swipe_cb, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(screen, bookshelf_swipe_cb, LV_EVENT_RELEASED, NULL);
+
     current->bookshelf_title = page_title_create(screen, epd_get_str(books_title), ui_font_title());
     lv_obj_set_style_text_color(current->bookshelf_title, lv_color_black(), 0);
+
+    /* Top-right Sort pill + View Toggle (3x3 Cover Wall <-> Detail List) */
+    current->bookshelf_sort_btn = button_create(screen, WIDTH - MARGIN - 168, BACK_BUTTON_Y, 96, 52,
+                                                books_sort_label(books_prefs_get()->shelf_sort), BOOKSHELF_SORT_CYCLE);
+    lv_obj_set_style_radius(current->bookshelf_sort_btn, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(current->bookshelf_sort_btn, lv_color_hex(0xEEEEEE), 0);
+    lv_obj_set_style_border_width(current->bookshelf_sort_btn, 1, 0);
+    lv_obj_set_style_border_color(current->bookshelf_sort_btn, lv_color_hex(0x555555), 0);
+    {
+        lv_obj_t *sort_lbl = lv_obj_get_child(current->bookshelf_sort_btn, 0);
+        if (sort_lbl)
+        {
+            lv_obj_set_style_text_font(sort_lbl, ui_font_caption(), 0);
+            lv_obj_set_style_text_color(sort_lbl, lv_color_black(), 0);
+            lv_obj_set_height(sort_lbl, LV_SIZE_CONTENT);
+            lv_obj_center(sort_lbl);
+        }
+    }
+
+    current->bookshelf_view_btn = button_create(screen, WIDTH - MARGIN - 60, BACK_BUTTON_Y, 60, 52,
+                                                NULL, BOOKSHELF_VIEW_TOGGLE);
+    lv_obj_set_style_radius(current->bookshelf_view_btn, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(current->bookshelf_view_btn, lv_color_hex(0xEEEEEE), 0);
+    lv_obj_set_style_border_width(current->bookshelf_view_btn, 1, 0);
+    lv_obj_set_style_border_color(current->bookshelf_view_btn, lv_color_hex(0x555555), 0);
+    lv_obj_add_event_cb(current->bookshelf_view_btn, books_draw_view_toggle, LV_EVENT_DRAW_MAIN_END, NULL);
+
     for (unsigned slot = 0; slot < BOOKSHELF_PAGE_SIZE; ++slot)
     {
-        lv_obj_t *card = button_create(screen, MARGIN, 178 + slot * 210,
-                                       CONTENT_WIDTH, 190, NULL, BOOK_OPEN_BASE + (int)slot);
+        lv_obj_t *card = button_create(screen, MARGIN, 178, 190, 260, NULL, BOOK_OPEN_BASE + (int)slot);
         current->books[slot].card = card;
-        lv_obj_set_style_border_width(card, 2, 0);
+        lv_obj_add_flag(card, LV_OBJ_FLAG_GESTURE_BUBBLE);
+        lv_obj_add_event_cb(card, bookshelf_card_long_cb, LV_EVENT_LONG_PRESSED, (void *)(uintptr_t)slot);
+        lv_obj_set_style_border_width(card, 1, 0);
+        lv_obj_set_style_border_color(card, lv_color_hex(0x555555), 0);
+        lv_obj_set_style_bg_color(card, lv_color_white(), 0);
         lv_obj_set_style_radius(card, epd_ui_px(16), 0);
-        lv_obj_set_style_clip_corner(card, true, 0);
+        lv_obj_add_style(card, &bookshelf_card_post_style, 0);
+
         lv_obj_t *cover = panel_create(card, 0, 0, 146, 186);
         current->books[slot].cover = cover;
         lv_obj_remove_flag(cover, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_style_border_width(cover, 0, 0);
-        lv_obj_set_style_radius(cover, 0, 0);
+        lv_obj_set_style_bg_color(cover, lv_color_hex(0xEEEEEE), 0);
+        lv_obj_set_style_border_width(cover, 1, 0);
+        lv_obj_set_style_border_color(cover, lv_color_hex(0xCCCCCC), 0);
+        lv_obj_set_style_radius(cover, epd_ui_px(10), 0);
+        lv_obj_set_style_clip_corner(cover, true, 0);
+
         current->books[slot].cover_icon = icon_create(cover, &ui_icon_bookshelf, 15, 32);
+        object_visible(current->books[slot].cover_icon, false);
+
         current->books[slot].cover_image = lv_image_create(cover);
         lv_obj_remove_flag(current->books[slot].cover_image, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_size(current->books[slot].cover_image, lv_pct(100), lv_pct(100));
         lv_image_set_inner_align(current->books[slot].cover_image, LV_IMAGE_ALIGN_COVER);
         lv_obj_center(current->books[slot].cover_image);
         object_visible(current->books[slot].cover_image, false);
-        current->books[slot].title = label_create(card, "", 152, 22, 442, ui_font_title());
+        lv_obj_add_event_cb(cover, books_draw_editorial_cover, LV_EVENT_DRAW_MAIN_END, current->books[slot].cover_image);
+        lv_obj_add_event_cb(card, bookshelf_card_corner_mask_cb, LV_EVENT_DRAW_POST_BEGIN,
+                            current->books[slot].cover_image);
+
+        current->books[slot].cover_tag = label_create(cover, "", 20, 12, 100, ui_font_caption());
+        lv_obj_set_style_text_color(current->books[slot].cover_tag, lv_color_hex(0x555555), 0);
+        lv_obj_remove_flag(current->books[slot].cover_tag, LV_OBJ_FLAG_CLICKABLE);
+
+        current->books[slot].cover_title = label_create(cover, "", 20, 44, 110, ui_font_small());
+        lv_obj_set_style_text_color(current->books[slot].cover_title, lv_color_black(), 0);
+        lv_label_set_long_mode(current->books[slot].cover_title, LV_LABEL_LONG_WRAP);
+        lv_obj_remove_flag(current->books[slot].cover_title, LV_OBJ_FLAG_CLICKABLE);
+
+        current->books[slot].title = label_create(card, "", 152, 22, 442, ui_font_small());
         lv_obj_set_style_text_color(current->books[slot].title, lv_color_black(), 0);
+        lv_obj_remove_flag(current->books[slot].title, LV_OBJ_FLAG_CLICKABLE);
         current->books[slot].metadata = label_create(card, "", 152, 68, 442, ui_font_small());
+        lv_obj_set_style_text_color(current->books[slot].metadata, lv_color_hex(0x444444), 0);
+        lv_obj_remove_flag(current->books[slot].metadata, LV_OBJ_FLAG_CLICKABLE);
         current->books[slot].fill = book_progress_create(card, 152, 115, 442);
         current->books[slot].progress = label_create(card, "", 152, 141, 442, ui_font_caption());
+        lv_obj_set_style_text_color(current->books[slot].progress, lv_color_hex(0x444444), 0);
+        lv_obj_remove_flag(current->books[slot].progress, LV_OBJ_FLAG_CLICKABLE);
     }
     current->bookshelf_empty = centered_label(screen, "", MARGIN,
         (PAGE_CONTENT_Y + HEIGHT - MARGIN - ui_font_body()->line_height) / 2,
         CONTENT_WIDTH, ui_font_body());
-    current->bookshelf_previous = button_create(screen, MARGIN, HEIGHT - MARGIN - 70,
-                                                298, 70, epd_get_str(books_previous), BOOKSHELF_PREVIOUS);
-    current->bookshelf_next = button_create(screen, 354, HEIGHT - MARGIN - 70,
-                                            298, 70, epd_get_str(books_next), BOOKSHELF_NEXT);
+
+    /* Bloom Capsule Pager (< 1 / N >) */
+    current->bookshelf_previous = button_create(screen, 176, HEIGHT - MARGIN - 58, 96, 56, "<", BOOKSHELF_PREVIOUS);
+    current->bookshelf_next = button_create(screen, 412, HEIGHT - MARGIN - 58, 96, 56, ">", BOOKSHELF_NEXT);
+    current->bookshelf_pager_label = centered_label(screen, "1 / 1", 280, HEIGHT - MARGIN - 44, 124, ui_font_small());
+    lv_obj_set_style_text_color(current->bookshelf_pager_label, lv_color_black(), 0);
     lv_obj_t *buttons[] = {current->bookshelf_previous, current->bookshelf_next};
     for (unsigned i = 0; i < 2; ++i)
     {
-        lv_obj_set_style_border_color(buttons[i], lv_color_hex(0x666666), LV_STATE_DISABLED);
+        lv_obj_set_style_radius(buttons[i], LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(buttons[i], lv_color_hex(0xEEEEEE), 0);
+        lv_obj_set_style_border_width(buttons[i], 1, 0);
+        lv_obj_set_style_border_color(buttons[i], lv_color_hex(0x555555), 0);
+        lv_obj_set_style_border_color(buttons[i], lv_color_hex(0xCCCCCC), LV_STATE_DISABLED);
     }
     bookshelf_update(false);
 }
@@ -900,8 +1436,15 @@ static void reader_touch_event(lv_event_t *event)
     if (input) lv_indev_get_point(input, &point);
     reader_touch_phase_t phase = code == LV_EVENT_PRESSED ? READER_TOUCH_DOWN :
         code == LV_EVENT_RELEASED ? READER_TOUCH_UP : code == LV_EVENT_PRESSING ? READER_TOUCH_MOVE : READER_TOUCH_CANCEL;
-    reader_touch_action_t action = books_gesture_update(&reader_gesture, phase, point.x, point.y);
+    reader_touch_action_t action = books_gesture_update_ex(&reader_gesture, phase, point.x, point.y,
+        lv_obj_get_width(current->screen), lv_obj_get_height(current->screen),
+        books_prefs_get()->tap_zone, books_reader_touch_enabled());
     if (action == READER_TOUCH_SETTINGS) reader_panel_open();
+    else if (action == READER_TOUCH_AI)
+    {
+        pending_page = BOOKS_MENU_AI;
+        epd_service_ui_request(books_service, 0);
+    }
     else if (books_reader_touch_enabled() && (action == READER_TOUCH_PREVIOUS || action == READER_TOUCH_NEXT))
     {
         /* A page turn can replace the link widgets while the finger is still down. */
@@ -914,10 +1457,12 @@ static void reader_touch_event(lv_event_t *event)
 static void reader_create(lv_obj_t *screen)
 {
     const ui_reader_view_t *reading = ui_reader_view();
-    const lv_font_t *title_font = ui_font_small();
-    current->reader_title = label_create(screen, reading->title, PAGE_TITLE_X, (UI_READER_TOP - title_font->line_height) / 2,
-                                         WIDTH - MARGIN - PAGE_TITLE_X, title_font);
-    current->reader_chapter = label_create(screen, "", 364, (54 - title_font->line_height) / 2, 296, title_font);
+    const lv_font_t *chrome_font = ui_font_caption();
+    current->reader_title = label_create(screen, reading->title, PAGE_TITLE_X, (UI_READER_TOP - chrome_font->line_height) / 2,
+                                         WIDTH - MARGIN - PAGE_TITLE_X, chrome_font);
+    lv_obj_set_style_text_color(current->reader_title, lv_color_hex(0x555555), 0);
+    current->reader_chapter = label_create(screen, "", 364, (54 - chrome_font->line_height) / 2, 296, chrome_font);
+    lv_obj_set_style_text_color(current->reader_chapter, lv_color_hex(0x555555), 0);
     lv_label_set_long_mode(current->reader_chapter, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(current->reader_chapter, LV_TEXT_ALIGN_RIGHT, 0);
     current->reader_body = label_create(screen, "", reading->margin, UI_READER_TOP,
@@ -929,23 +1474,32 @@ static void reader_create(lv_obj_t *screen)
     lv_obj_set_style_text_color(current->reader_body, lv_color_black(), 0);
     lv_obj_add_flag(current->reader_body, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
     lv_obj_add_event_cb(current->reader_body, reader_touch_event, LV_EVENT_ALL, NULL);
-    lv_obj_t *track = panel_create(screen, MARGIN, UI_READER_BOTTOM + 6, CONTENT_WIDTH, 4);
+    /* Hairline 2px reading progress bar */
+    lv_obj_t *track = panel_create(screen, MARGIN, UI_READER_BOTTOM + 8, CONTENT_WIDTH, 2);
     lv_obj_remove_flag(track, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_style_radius(track, 0, 0);
-    current->reader_progress = panel_create(track, 0, 0, 0, 4);
+    lv_obj_set_style_border_width(track, 0, 0);
+    lv_obj_set_style_bg_color(track, lv_color_hex(0xCCCCCC), 0);
+    current->reader_progress = panel_create(track, 0, 0, 0, 2);
     lv_obj_remove_flag(current->reader_progress, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_style_radius(current->reader_progress, 0, 0);
     lv_obj_set_style_border_width(current->reader_progress, 0, 0);
     lv_obj_set_style_bg_color(current->reader_progress, lv_color_black(), 0);
-    const lv_font_t *status_font = ui_font_body();
-    const lv_font_t *page_font = ui_font_caption();
-    int footer_y = HEIGHT - 2 - status_font->line_height;
-    current->reader_battery = label_create(screen, "", 8, footer_y, 180, status_font);
-    current->reader_footer = centered_label(screen, "", 200,
-                                   footer_y + (status_font->line_height - page_font->line_height) / 2,
-                                   WIDTH - 400, page_font);
-    current->reader_clock = label_create(screen, "", WIDTH - 188, footer_y, 180, status_font);
+    int footer_y = HEIGHT - epd_ui_px(8) - chrome_font->line_height;
+    current->reader_battery = label_create(screen, "", 16, footer_y, 160, chrome_font);
+    lv_obj_set_style_text_color(current->reader_battery, lv_color_hex(0x555555), 0);
+    current->reader_footer = centered_label(screen, "", 190, footer_y, WIDTH - 380, chrome_font);
+    lv_obj_set_style_text_color(current->reader_footer, lv_color_hex(0x555555), 0);
+    current->reader_clock = label_create(screen, "", WIDTH - 176, footer_y, 160, chrome_font);
+    lv_obj_set_style_text_color(current->reader_clock, lv_color_hex(0x555555), 0);
     lv_obj_set_style_text_align(current->reader_clock, LV_TEXT_ALIGN_RIGHT, 0);
+    /* Geometric vector padlock badge shown when touch-lock is enabled */
+    current->reader_lock_badge = panel_create(screen, WIDTH - 208, footer_y, epd_ui_px(24), chrome_font->line_height);
+    lv_obj_remove_flag(current->reader_lock_badge, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_bg_opa(current->reader_lock_badge, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(current->reader_lock_badge, 0, 0);
+    lv_obj_add_event_cb(current->reader_lock_badge, books_draw_padlock, LV_EVENT_DRAW_MAIN_END, NULL);
+    reader_apply_chrome_mode();
     reader_render();
 }
 
@@ -1012,35 +1566,136 @@ static void bookshelf_layout(void)
 {
     lv_area_t area;
     epd_ui_content_area(current->screen, &area);
-    int width = area.x2 - area.x1 + 1, gap = epd_ui_px(16);
-    int button_height = epd_ui_touch(70), bottom = area.y2 + 1 - button_height;
-    int row_height = (bottom - gap - area.y1) / BOOKSHELF_PAGE_SIZE - gap;
-    int inset = epd_ui_px(18), border = 2;
-    int cover_height = row_height - 2 * border;
-    int cover_width = cover_height * 168 / 220;
-    int text_x = cover_width + gap, text_width = width - 2 * border - text_x - inset;
-    reader_ui_label(current->bookshelf_title, area.x1 + epd_ui_touch(56) + gap,
-                    epd_ui_px(PAGE_TITLE_Y), width - epd_ui_touch(56) - gap, EPD_FONT_TITLE);
-    for (unsigned i = 0; i < BOOKSHELF_PAGE_SIZE; ++i)
+    int width = area.x2 - area.x1 + 1;
+    bool is_grid = books_prefs_get()->shelf_view == BOOKS_VIEW_GRID;
+
+    /* Header row: Back + Title on left, Sort pill + View Toggle pill on right */
+    int hdr_y = epd_ui_px(PAGE_TITLE_Y);
+    int pill_h = epd_ui_touch(48);
+    int view_w = epd_ui_touch(56);
+    int sort_w = epd_ui_px(96);
+    int ctrl_y = hdr_y + (ui_font_title()->line_height - pill_h) / 2;
+    int view_x = area.x2 + 1 - view_w;
+    int sort_x = view_x - epd_ui_px(10) - sort_w;
+    int title_x = area.x1 + epd_ui_touch(56) + epd_ui_px(14);
+    reader_ui_label(current->bookshelf_title, title_x, hdr_y, LV_MAX(epd_ui_px(100), sort_x - title_x - epd_ui_px(12)), EPD_FONT_TITLE);
+    if (current->bookshelf_sort_btn)
     {
-        reader_ui_rect(current->books[i].card, area.x1, area.y1 + i * (row_height + gap), width, row_height);
-        lv_obj_set_style_radius(current->books[i].card, epd_ui_px(16), 0);
-        reader_ui_rect(current->books[i].cover, 0, 0, cover_width, cover_height);
-        lv_obj_center(current->books[i].cover_icon);
-        reader_ui_label(current->books[i].title, text_x, inset, text_width, EPD_FONT_TITLE);
-        reader_ui_label(current->books[i].metadata, text_x, inset + ui_font_title()->line_height + epd_ui_px(8), text_width, EPD_FONT_SMALL);
-        int progress_y = row_height - inset - ui_font_caption()->line_height;
-        reader_ui_label(current->books[i].progress, text_x, progress_y, text_width, EPD_FONT_CAPTION);
-        lv_obj_t *track = lv_obj_get_parent(current->books[i].fill);
-        reader_ui_rect(track, text_x, progress_y - epd_ui_px(18), text_width, epd_ui_px(8));
-        lv_obj_set_height(current->books[i].fill, epd_ui_px(8));
-        lv_label_set_long_mode(current->books[i].title, LV_LABEL_LONG_DOT);
-        lv_label_set_long_mode(current->books[i].metadata, LV_LABEL_LONG_DOT);
-        lv_label_set_long_mode(current->books[i].progress, LV_LABEL_LONG_DOT);
+        reader_ui_button(current->bookshelf_sort_btn, sort_x, ctrl_y, sort_w, pill_h);
+        lv_obj_set_style_radius(current->bookshelf_sort_btn, LV_RADIUS_CIRCLE, 0);
+        lv_obj_t *sort_lbl = lv_obj_get_child(current->bookshelf_sort_btn, 0);
+        if (sort_lbl)
+        {
+            lv_obj_set_style_text_font(sort_lbl, ui_font_caption(), 0);
+            lv_obj_set_size(sort_lbl, sort_w - epd_ui_px(12), LV_SIZE_CONTENT);
+            lv_obj_set_style_text_align(sort_lbl, LV_TEXT_ALIGN_CENTER, 0);
+            lv_obj_center(sort_lbl);
+            text_update(sort_lbl, books_sort_label(books_prefs_get()->shelf_sort));
+        }
     }
-    int half = (width - gap) / 2;
-    reader_ui_button(current->bookshelf_previous, area.x1, bottom, half, button_height);
-    reader_ui_button(current->bookshelf_next, area.x1 + half + gap, bottom, width - half - gap, button_height);
+    if (current->bookshelf_view_btn)
+    {
+        reader_ui_rect(current->bookshelf_view_btn, view_x, ctrl_y, view_w, pill_h);
+        lv_obj_set_style_radius(current->bookshelf_view_btn, LV_RADIUS_CIRCLE, 0);
+    }
+
+    int pager_h = epd_ui_touch(54);
+    int bottom = area.y2 + 1 - pager_h;
+    int body_h = bottom - epd_ui_px(14) - area.y1;
+
+    if (is_grid)
+    {
+        /* 3x3 Bloom Cover Wall (9 books/page) — bottom-up geometry guarantees zero title/bar overlap */
+        int gx = epd_ui_px(14), gy = epd_ui_px(14);
+        int cell_w = (width - 2 * gx) / 3;
+        int cell_h = (body_h - 2 * gy) / 3;
+        int pad = epd_ui_px(8);
+        int cap_h = ui_font_caption()->line_height;
+        int title_h = ui_font_small()->line_height;
+        int bar_h = epd_ui_px(4);
+        int prog_y = cell_h - pad - cap_h;
+        int bar_y = prog_y - epd_ui_px(7) - bar_h;
+        int ty = bar_y - epd_ui_px(8) - title_h;
+        int cover_h = LV_MAX(epd_ui_px(100), ty - pad - epd_ui_px(8));
+        int cover_w = cell_w - 2 * pad;
+        for (unsigned i = 0; i < 9u; ++i)
+        {
+            int col = (int)(i % 3u), row = (int)(i / 3u);
+            int cx = area.x1 + col * (cell_w + gx);
+            int cy = area.y1 + row * (cell_h + gy);
+            reader_ui_rect(current->books[i].card, cx, cy, cell_w, cell_h);
+            lv_obj_set_style_radius(current->books[i].card, epd_ui_px(16), 0);
+            lv_obj_set_style_border_width(current->books[i].card, 1, 0);
+
+            reader_ui_rect(current->books[i].cover, pad, pad, cover_w, cover_h);
+            lv_obj_set_style_radius(current->books[i].cover, epd_ui_px(10), 0);
+            lv_obj_set_style_border_width(current->books[i].cover, 1, 0);
+
+            reader_ui_label(current->books[i].cover_tag, epd_ui_px(22), epd_ui_px(12), cover_w - epd_ui_px(30), EPD_FONT_CAPTION);
+            lv_obj_set_pos(current->books[i].cover_title, epd_ui_px(22), epd_ui_px(16) + cap_h + epd_ui_px(8));
+            lv_obj_set_size(current->books[i].cover_title, cover_w - epd_ui_px(32),
+                            LV_MAX(title_h, cover_h - cap_h - epd_ui_px(48)));
+            lv_obj_set_style_text_font(current->books[i].cover_title, ui_font_small(), 0);
+            lv_label_set_long_mode(current->books[i].cover_title, LV_LABEL_LONG_WRAP);
+
+            lv_label_set_long_mode(current->books[i].title, LV_LABEL_LONG_DOT);
+            reader_ui_label(current->books[i].title, pad, ty, cover_w, EPD_FONT_SMALL);
+
+            lv_obj_t *track = lv_obj_get_parent(current->books[i].fill);
+            reader_ui_rect(track, pad, bar_y, cover_w, bar_h);
+            lv_obj_set_height(current->books[i].fill, bar_h);
+            lv_label_set_long_mode(current->books[i].progress, LV_LABEL_LONG_DOT);
+            reader_ui_label(current->books[i].progress, pad, prog_y, cover_w, EPD_FONT_CAPTION);
+        }
+    }
+    else
+    {
+        /* 4-row Detailed List */
+        int gap = epd_ui_px(14);
+        int row_height = (body_h - 3 * gap) / 4;
+        int inset = epd_ui_px(16), border = 1;
+        int cover_height = row_height - 2 * border;
+        int cover_width = cover_height * 168 / 220;
+        int text_x = cover_width + epd_ui_px(16), text_width = width - 2 * border - text_x - inset;
+        for (unsigned i = 0; i < 4u; ++i)
+        {
+            reader_ui_rect(current->books[i].card, area.x1, area.y1 + (int)i * (row_height + gap), width, row_height);
+            lv_obj_set_style_radius(current->books[i].card, epd_ui_px(18), 0);
+            lv_obj_set_style_border_width(current->books[i].card, 1, 0);
+            reader_ui_rect(current->books[i].cover, 0, 0, cover_width, cover_height);
+            lv_obj_set_style_radius(current->books[i].cover, 0, 0);
+            lv_obj_set_style_border_width(current->books[i].cover, 0, 0);
+            reader_ui_label(current->books[i].cover_tag, epd_ui_px(20), epd_ui_px(14), cover_width - epd_ui_px(28), EPD_FONT_CAPTION);
+            lv_obj_set_pos(current->books[i].cover_title, epd_ui_px(20), epd_ui_px(46));
+            lv_obj_set_size(current->books[i].cover_title, cover_width - epd_ui_px(28), cover_height - epd_ui_px(72));
+            lv_obj_set_style_text_font(current->books[i].cover_title, ui_font_caption(), 0);
+            lv_label_set_long_mode(current->books[i].cover_title, LV_LABEL_LONG_WRAP);
+
+            reader_ui_label(current->books[i].title, text_x, inset, text_width, EPD_FONT_TITLE);
+            reader_ui_label(current->books[i].metadata, text_x, inset + ui_font_title()->line_height + epd_ui_px(8), text_width, EPD_FONT_SMALL);
+            int progress_y = row_height - inset - ui_font_caption()->line_height;
+            reader_ui_label(current->books[i].progress, text_x, progress_y, text_width, EPD_FONT_CAPTION);
+            lv_obj_t *track = lv_obj_get_parent(current->books[i].fill);
+            reader_ui_rect(track, text_x, progress_y - epd_ui_px(16), text_width, epd_ui_px(6));
+            lv_obj_set_height(current->books[i].fill, epd_ui_px(6));
+            lv_label_set_long_mode(current->books[i].title, LV_LABEL_LONG_DOT);
+            lv_label_set_long_mode(current->books[i].metadata, LV_LABEL_LONG_DOT);
+            lv_label_set_long_mode(current->books[i].progress, LV_LABEL_LONG_DOT);
+        }
+    }
+
+    /* Centered Bloom Capsule Pager (< 1 / N >) */
+    int pbtn_w = epd_ui_touch(88), plbl_w = epd_ui_px(124), pgap = epd_ui_px(12);
+    int ptot = 2 * pbtn_w + plbl_w + 2 * pgap;
+    int px0 = area.x1 + (width - ptot) / 2;
+    reader_ui_button(current->bookshelf_previous, px0, bottom, pbtn_w, pager_h);
+    lv_obj_set_style_radius(current->bookshelf_previous, LV_RADIUS_CIRCLE, 0);
+    if (current->bookshelf_pager_label)
+        reader_ui_label(current->bookshelf_pager_label, px0 + pbtn_w + pgap,
+                        bottom + (pager_h - ui_font_small()->line_height) / 2, plbl_w, EPD_FONT_SMALL);
+    reader_ui_button(current->bookshelf_next, px0 + pbtn_w + pgap + plbl_w + pgap, bottom, pbtn_w, pager_h);
+    lv_obj_set_style_radius(current->bookshelf_next, LV_RADIUS_CIRCLE, 0);
+
     reader_ui_label(current->bookshelf_empty, area.x1, (area.y1 + bottom - ui_font_body()->line_height) / 2, width, EPD_FONT_BODY);
     bookshelf_update(false);
 }
@@ -1071,25 +1726,28 @@ void books_scale_refresh(void)
         epd_app_back_button_layout(current->back, epd_ui_px(24), area.top / 2);
         reader_view_touch_controls(current->back);
         int title_x = 24;
-        int header_y = (area.top - ui_font_small()->line_height) / 2;
-        reader_ui_label(current->reader_title, title_x, header_y, width - margin - title_x, EPD_FONT_SMALL);
+        int header_y = (area.top - ui_font_caption()->line_height) / 2;
+        reader_ui_label(current->reader_title, title_x, header_y, width - margin - title_x, EPD_FONT_CAPTION);
         lv_label_set_long_mode(current->reader_title, LV_LABEL_LONG_DOT);
         int chapter_x = width / 2 + 22;
-        reader_ui_label(current->reader_chapter, chapter_x, header_y, width - chapter_x - 24, EPD_FONT_SMALL);
+        reader_ui_label(current->reader_chapter, chapter_x, header_y, width - chapter_x - 24, EPD_FONT_CAPTION);
         lv_label_set_long_mode(current->reader_chapter, LV_LABEL_LONG_DOT);
         if (!epd_reader_full_picture() || current->reader_rotating)
             reader_ui_rect(current->reader_body, reading->margin, area.top,
                            width - 2 * reading->margin, area.bottom - area.top);
         lv_obj_t *track = lv_obj_get_parent(current->reader_progress);
-        reader_ui_rect(track, margin, area.bottom + epd_ui_px(6), width - 2 * margin, epd_ui_px(4));
-        lv_obj_set_height(current->reader_progress, epd_ui_px(4));
-        int edge = epd_ui_px(8), side = epd_ui_px(180), footer_y = area.height - 2 - ui_font_body()->line_height;
-        reader_ui_label(current->reader_battery, edge, footer_y, side, EPD_FONT_BODY);
-        reader_ui_label(current->reader_clock, width - edge - side, footer_y, side, EPD_FONT_BODY);
-        reader_ui_label(current->reader_footer, 2 * edge + side,
-                        footer_y + (ui_font_body()->line_height - ui_font_caption()->line_height) / 2,
+        reader_ui_rect(track, margin, area.bottom + epd_ui_px(8), width - 2 * margin, 2);
+        lv_obj_set_height(current->reader_progress, 2);
+        int edge = epd_ui_px(16), side = epd_ui_px(160), footer_y = area.height - epd_ui_px(8) - ui_font_caption()->line_height;
+        reader_ui_label(current->reader_battery, edge, footer_y, side, EPD_FONT_CAPTION);
+        reader_ui_label(current->reader_clock, width - edge - side, footer_y, side, EPD_FONT_CAPTION);
+        reader_ui_label(current->reader_footer, 2 * edge + side, footer_y,
                         width - 4 * edge - 2 * side, EPD_FONT_CAPTION);
         lv_label_set_long_mode(current->reader_footer, LV_LABEL_LONG_DOT);
+        if (current->reader_lock_badge)
+            reader_ui_rect(current->reader_lock_badge, width - edge - side - epd_ui_px(28),
+                           footer_y, epd_ui_px(24), ui_font_caption()->line_height);
+        reader_apply_chrome_mode();
         reader_controls_layout();
         reader_render();
     }
@@ -1105,8 +1763,7 @@ static void books_locale_refresh(void)
     {
         updated &= text_update(current->bookshelf_title, epd_get_str(books_title));
         updated &= text_update(current->bookshelf_empty, epd_get_str(books_empty));
-        updated &= button_text(current->bookshelf_previous, epd_get_str(books_previous));
-        updated &= button_text(current->bookshelf_next, epd_get_str(books_next));
+        updated &= button_text(current->bookshelf_sort_btn, books_sort_label(books_prefs_get()->shelf_sort));
         updated &= bookshelf_update(false);
     }
     else

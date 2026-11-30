@@ -15,8 +15,19 @@ static struct {
     unsigned count;
     uint32_t revision,generation,last_update;
     int message_width;
-    bool landscape,keyboard_visible,expanded;
+    bool landscape,keyboard_visible,expanded,scroll_anim_active;
 } ui;
+static void body_scroll_event(lv_event_t *event)
+{
+    lv_event_code_t code = lv_event_get_code(event);
+    if (code == LV_EVENT_SCROLL_BEGIN && !ui.scroll_anim_active && current && current->screen)
+        ui.scroll_anim_active = epd_app_animation_begin(current->screen);
+    else if (code == LV_EVENT_SCROLL_END && ui.scroll_anim_active)
+    {
+        ui.scroll_anim_active = false;
+        epd_app_animation_end(current ? current->screen : NULL);
+    }
+}
 static void keyboard_layout(bool visible)
 {
     visible=visible && ui.keyboard;
@@ -68,11 +79,12 @@ static lv_obj_t *message_label(const char *text,bool question)
 {
     lv_obj_t *obj=label_create(ui.body,text,0,0,ui.message_width,ui_font_small());
     lv_label_set_long_mode(obj,LV_LABEL_LONG_WRAP);lv_obj_set_height(obj,LV_SIZE_CONTENT);
-    lv_obj_set_style_pad_all(obj,12,0);
-    lv_obj_set_style_bg_color(obj,lv_color_white(),0);
-    lv_obj_set_style_border_width(obj,question?2:0,0);
+    lv_obj_set_style_pad_all(obj,14,0);
+    lv_obj_set_style_bg_color(obj,question?lv_color_black():lv_color_hex(0xEEEEEE),0);
+    lv_obj_set_style_text_color(obj,question?lv_color_white():lv_color_black(),0);
+    lv_obj_set_style_border_width(obj,question?0:1,0);
     lv_obj_set_style_border_color(obj,lv_color_hex(0x666666),0);
-    lv_obj_set_style_bg_opa(obj,LV_OPA_COVER,0);lv_obj_set_style_radius(obj,16,0);
+    lv_obj_set_style_bg_opa(obj,LV_OPA_COVER,0);lv_obj_set_style_radius(obj,18,0);
     return obj;
 }
 static void empty_error(lv_obj_t *root,const char *error)
@@ -101,8 +113,16 @@ void books_ai_ui_open(lv_obj_t *parent)
     ui.message_width=landscape?chat_width-2*body_pad:596;
 
     parent=panel_create(overlay,0,top,landscape?width:684,panel_height);ui.root=parent;
-    lv_obj_set_style_radius(parent,28,0);lv_obj_set_style_border_width(parent,1,0);
+    lv_obj_set_style_radius(parent,28,0);lv_obj_set_style_border_width(parent,2,0);
+    lv_obj_set_style_border_color(parent,lv_color_black(),0);
     lv_obj_set_style_bg_color(parent,lv_color_white(),0);lv_obj_set_style_bg_opa(parent,LV_OPA_COVER,0);
+    if(!landscape){
+        lv_obj_t *grab=panel_create(parent,(684-56)/2,10,56,5);
+        lv_obj_set_style_bg_color(grab,lv_color_hex(0x999999),0);
+        lv_obj_set_style_border_width(grab,0,0);
+        lv_obj_set_style_radius(grab,LV_RADIUS_CIRCLE,0);
+        lv_obj_remove_flag(grab,LV_OBJ_FLAG_CLICKABLE);
+    }
     const lv_font_t *title=ui_font_body();
     label_create(parent,BR(ai),landscape?margin:32,landscape?header_y+(icon-title->line_height)/2:36,
                  landscape?chat_width-icon-gap:170,title);
@@ -147,6 +167,8 @@ void books_ai_ui_open(lv_obj_t *parent)
     int chat_height=landscape?LV_MAX(1,retry_y-gap-chat_y):836;
     ui.body=panel_create(parent,margin,chat_y,chat_width,chat_height);lv_obj_set_style_border_width(ui.body,0,0);
     lv_obj_add_flag(ui.body,LV_OBJ_FLAG_SCROLLABLE);lv_obj_set_scroll_dir(ui.body,LV_DIR_VER);
+    lv_obj_add_event_cb(ui.body,body_scroll_event,LV_EVENT_SCROLL_BEGIN,NULL);
+    lv_obj_add_event_cb(ui.body,body_scroll_event,LV_EVENT_SCROLL_END,NULL);
     lv_obj_set_flex_flow(ui.body,LV_FLEX_FLOW_COLUMN);lv_obj_set_style_pad_all(ui.body,body_pad,0);lv_obj_set_style_pad_row(ui.body,18,0);
     ui.quote=message_label(ui.page_text,true);lv_obj_add_flag(ui.quote,LV_OBJ_FLAG_HIDDEN);
     ui.welcome=panel_create(ui.body,0,0,ui.message_width,landscape?308:348);lv_obj_set_style_border_width(ui.welcome,0,0);
@@ -216,7 +238,7 @@ void books_ai_ui_process(void)
 {
     if(!ui.root || !ui.body || !ui.scratch)return;
     book_ai_view_t view;books_ai_view(&view);
-    if(view.revision==ui.revision || (view.busy && lv_tick_elaps(ui.last_update)<300))return;
+    if(view.revision==ui.revision || (view.busy && lv_tick_elaps(ui.last_update)<550))return;
     bool following=lv_obj_get_scroll_bottom(ui.body)<64;
     if(view.generation!=ui.generation){
         for(unsigned i=0;i<ui.count;++i){lv_obj_delete(ui.questions[i]);lv_obj_delete(ui.answers[i]);}
@@ -234,8 +256,16 @@ void books_ai_ui_process(void)
         }
     }
     text_update(lv_obj_get_child(ui.model,0),view.authorized?view.model:BR(ai_configure));
+    /* High-contrast E-Ink state for auto-read toggle (solid black pill vs tonal outline) */
+    lv_obj_set_style_radius(ui.speaker,LV_RADIUS_CIRCLE,0);
+    lv_obj_set_style_bg_opa(ui.speaker,LV_OPA_COVER,0);
+    lv_obj_set_style_bg_color(ui.speaker,view.auto_read?lv_color_black():lv_color_hex(0xEEEEEE),0);
+    lv_obj_set_style_border_width(ui.speaker,view.auto_read?0:1,0);
+    lv_obj_set_style_border_color(ui.speaker,lv_color_hex(0x555555),0);
     lv_obj_t *speaker=lv_obj_get_child(ui.speaker,0);
-    lv_obj_set_style_opa(speaker,view.auto_read?LV_OPA_COVER:LV_OPA_80,0);
+    lv_obj_set_style_opa(speaker,LV_OPA_COVER,0);
+    lv_obj_set_style_image_recolor(speaker,view.auto_read?lv_color_white():lv_color_black(),0);
+    lv_obj_set_style_image_recolor_opa(speaker,view.auto_read?LV_OPA_COVER:LV_OPA_TRANSP,0);
     lv_image_set_src(lv_obj_get_child(ui.send,0),book_icon_source(view.busy?BOOK_ICON_STOP:BOOK_ICON_SEND));
     if(view.count && (view.status==BOOK_AI_FAILED || view.status==BOOK_AI_STOPPED))lv_obj_remove_flag(ui.retry,LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(ui.retry,LV_OBJ_FLAG_HIDDEN);
@@ -251,6 +281,10 @@ void books_ai_ui_process(void)
 void books_ai_ui_close(void)
 {
     if(!ui.root)return;
+    if(ui.scroll_anim_active){
+        ui.scroll_anim_active=false;
+        epd_app_animation_end(current ? current->screen : NULL);
+    }
     if(ui.input)books_ai_draft(lv_textarea_get_text(ui.input));
     books_ai_cancel();epd_app_free(ui.scratch);epd_app_free(ui.page_text);memset(&ui,0,sizeof(ui));
 }

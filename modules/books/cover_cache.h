@@ -7,6 +7,8 @@
 /* UI: memory-only requests and ownership transfers. A miss uses the extractor. */
 bool books_cover_cache_request(const bookshelf_item_t *file, const book_file_version_t *version);
 int books_cover_cache_take(char *title, size_t capacity, document_bitmap_t *cover);
+bool books_cover_cache_load_sync(const bookshelf_item_t *file, char *title, size_t capacity,
+                                 document_bitmap_t *cover);
 void books_cover_cache_save(const bookshelf_item_t *file, const book_file_version_t *version,
                            const char *title, const document_bitmap_t *cover);
 void books_cover_cache_cancel(void);

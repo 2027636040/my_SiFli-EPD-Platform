@@ -25,7 +25,7 @@ extern "C" {
 
 #define BOOKSHELF_PATH_MAX  EPD_READER_PATH_MAX
 #define BOOKSHELF_NAME_MAX  EPD_READER_TITLE_MAX
-#define BOOKSHELF_MAX_ITEMS 32 /**< 单次最多枚举的书籍数量 */
+#define BOOKSHELF_MAX_ITEMS 128 /**< 单次最多枚举的书籍数量 */
 
 /** 书籍条目 */
 typedef epd_reader_file_t bookshelf_item_t;

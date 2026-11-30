@@ -1,8 +1,11 @@
-# ACPU 文档转换
+# 阅读文档转换组件（`epd/reader-document`）
 
-公共接口是 `book_compute.h` 和 `document_wire.h`。`book_compute_convert()` 保留整书同步转换入口；`book_compute_convert_at()` 支持独立 EPUB 章节、TXT 源字节切片和独立 HTML/XHTML。原 miniz、libxml2、EPUB、Markdown、MOBI 算法通过资源回调在 ACPU 执行。
+`epd/reader-document`（组件与线协议版本均为 `6`）在 ACPU 上流式解压并解析 **EPUB、MOBI/AZW/AZW3、Markdown、TXT 与独立 HTML/XHTML** 文档，按需通过管道向 HCPU 拉取源文件分块并输出结构化正文、目录、源位置锚点、内联注释及打包后的 GRAY4 插图。
 
-## 同步 API
+- **核心头文件**：`book_compute.h`（同步转换 API）、`document_wire.h`（跨核 Wire v6 协议）、`book_entry.h`（EPUB 包入口元数据复用）、`book_timing.h`（互斥阶段计时）。
+- **HCPU 封面提取快路径**：正文解析始终在 ACPU 执行；针对书架批量扫描 EPUB 书名与封面，`modules/books/document/document_cover_fast.inc` 提供 HCPU 硬件加速快路径（miniz + SF32LB57X 硬件 JPEGD / TJpgDec + 硬件 EPIC L8 缩放），遇到非基线格式或超限时自动无损回退至 ACPU `BOOK_DOCUMENT_METADATA_ONLY` 会话。
+
+## 一、同步转换接口契约
 
 ```c
 int book_compute_convert_at(const char *path, const book_sink_t *sink,
@@ -13,197 +16,127 @@ int book_compute_convert_at(const char *path, const book_sink_t *sink,
     char *error, size_t error_capacity);
 ```
 
-`selection` 包含 `spine/anchor_byte/flags/slice_bytes/context_bytes/skip_utf8/format_hint`。`SELECT_CHAPTER` 选择 EPUB spine 或 TXT 切片，`CONTEXT` 请求前文；`format_hint=6` 明确指定独立 markup。`.xhtml/.html/.htm/.xht` 自动识别，使用同目录资源，章节索引为 0。`observer` 输出章节映射、目录和源位置。回调字符串仅在同步调用期间有效。
+- **选区控制（`book_compute_selection_t`）**：包含 `spine`、`anchor_byte`、`flags`、`slice_bytes`、`context_bytes`、`skip_utf8`、`format_hint`、`note_target` 与可选 `entry`（`book_entry_t *`）。其中 `SELECT_CHAPTER` 选择指定 EPUB `spine` 或 TXT 字节切片，`CONTEXT` 请求目标点前文，`NOTE` 按 `note_target`（`resource#fragment`）提取内联注释，`format_hint = 6` 显式指定独立 HTML/XHTML（`.xhtml`/`.html`/`.htm`/`.xht` 亦可自动识别，章节索引为 `0`）。`book_compute_convert()` 保留整书转换入口。
+- **观察器回调（`book_compute_observer_t`）**：输出章节映射（`chapter`）、目录项（`toc`）、源位置锚点（`location`）及可选的 EPUB 入口缓存回写（`entry_buffer` / `entry_ready`）；回调传入的字符串指针仅在当次同步调用栈内有效。
+- **资源 I/O 与取消语义（`book_compute_resource_ops_t`）**：提供 `stat / open / read_at / close / dir_open / dir_next / dir_close`。`read_at` 允许短读，仅在到达文件末尾时返回 `0`；缺数据时回调可挂起当前协作 fiber，供数恢复后沿同一调用栈继续执行。取消由 `sink.cancelled` 或资源回调返回 `BOOK_CANCELLED` 触发；单实例禁止并发重入（I/O 前重入立即返回 `BOOK_COMPUTE_BUSY = -7`），所有退出路径均保证释放解析内存并关闭已打开资源。
 
-资源接口为 `stat/open/read_at/close/dir_open/dir_next/dir_close`。`read_at` 允许短读，0 只表示 EOF。等待缺块时在回调中挂起协作线程，恢复后继续同一调用栈。取消由 `sink.cancelled` 或资源 `BOOK_CANCELLED` 返回值触发。所有退出路径释放解析内存并关闭资源。单个解析实例只允许一个转换；重入在 I/O 前返回 `BOOK_COMPUTE_BUSY=-7`。入口由同一协作调度器串行调用，跨原生线程调用需要外部互斥。
+## 二、多格式章节选择与源位置恢复
 
-## 章节和源定位
+为保证调整字号、行距、字体或横竖屏旋转后阅读位置不漂移，转换器输出与排版无关的源锚点 `{spine, source_offset, unit, skip_utf8}`（转换器自身不执行分页）：
 
-EPUB 选章转换先解析包信息。`BODY_ONLY` 路径优先取得目标章所需的导航和入口，只发布目标章映射，再打开指定 spine 正文；完整目录由独立的 `NAV_ONLY` 路径补齐。普通完整选择仍可先发布全书章节与目录。其他章节正文不因选章而逐章解压。首次正文入口探测与已知源锚点恢复分别处理。章节稳定 ID 为规范 href，分包文件为 `zip!href`。章节可按任意顺序独立转换和缓存。BODY_UTF8 偏移是本章节规范化 TEXT 的 UTF-8 字节计数，段落和图片不增加计数。解析目标章开头以恢复样式和链接，再从目标或上下文输出到本章末尾。`anchor_byte=UINT32_MAX, CONTEXT` 请求章节末尾前文，此时在所选章内先统计正文长度，再重开该章输出末尾上下文。
+| 文档格式 | 定位单位（`unit`） | 选章与恢复策略 |
+| --- | --- | --- |
+| **EPUB / 独立 XHTML** | `BOOK_SOURCE_BODY_UTF8`（`2`，章节规范化 `TEXT` 的 UTF-8 字节偏移，段落与图片事件不累加） | `BODY_ONLY` 路径仅解析目标 `spine` 正文并发布目标章映射（不解压无关章节），支持 `ENTRY_CACHE` 复用包入口元数据；全书目录由独立 `NAV_ONLY` 会话后台补齐。章节稳定 ID 为规范化 `href`（分包文件为 `zip!href`）；当 `anchor_byte = UINT32_MAX` 且带 `CONTEXT` 时自动定位并输出章末前文 |
+| **TXT** | `BOOK_SOURCE_FILE_BYTE`（`1`，原文件字节偏移） | 读取前 4,096 字节启发式识别编码（UTF-8 / UTF-16LE / UTF-16BE / GBK，只读 GBK 码表占 47,880 B；非法码元与 NUL 替换为 `U+FFFD`），从目标偏移向前最多回扫 `64 KiB` 寻找段落边界并以默认/最大 `64 KiB` 前向切片流式输出（无段落边界时标记 `FRAGMENT`；恢复时前进 `skip_utf8` 个规范化文本字节） |
+| **Markdown / MOBI** | `DOCUMENT_SOURCE_SPOOL`（`3`，宿主侧转换记录游标） | MOBI/AZW/AZW3 通过资源回调端口执行整书解压解析（加密或不受支持特性返回 `UNSUPPORTED`）；宿主优先命中同源且同 `DOCUMENT_CONVERSION_VERSION` 的本地 spool 记录，未命中时由 ACPU 重新转换并在记录发布后恢复 |
 
-TXT 使用 FILE_BYTE，即原文件字节位置。编码检测读取前 4096 字节，之后在目标位置前最多扫描 64KiB 寻找段落边界。无边界时输出 FRAGMENT；UTF-8/UTF-16 对齐字符边界，GBK 需要窗口内有可确定字符相位的单字节字符，否则返回 UNSUPPORTED。无 BOM 编码检测是启发式判断。支持 UTF-8、UTF-16LE/BE、GBK；非法码元及 NUL 替换为 U+FFFD，CR/LF/CRLF 转成段落事件。GBK 表占 47,880 字节只读数据。
+每条选区 `TEXT` 事件（最长 `1,024` UTF-8 字节且保持字符完整）前均紧邻发送真实起点的 `SOURCE_ANCHOR`；`context_bytes` 默认 `12 KiB`、上限 `64 KiB`。
 
-持久化位置使用 `{spine, source_offset, unit, skip_utf8}`。每条选区 TEXT 前都发送真实文本起点的 SOURCE_ANCHOR，包括段落尾部和最后一块。恢复 TXT 时，从锚点解码并按规范 TEXT 的 UTF-8 字节数前进 `skip_utf8`，不计换行事件；EPUB 则将它加到章节正文偏移。落在 UTF-8 字符中间时向前对齐。TARGET 返回实际源位置，BEGIN/END 给出本次输出区间。TXT forward slice 默认及最大 64KiB 原文件字节；context 默认 12KiB、最大 64KiB，调用方可提供三页前文的源字节估计。转换器不执行分页。
+## 三、跨核 Wire v6 协议
 
-MOBI/AZW/AZW3 静态编译现有 libmobi 和 `codecs/mobi/mobi_converter.c`，通过兼容端口把 vendor 的随机读取映射到资源 API。保留原压缩、正文、目录和资源算法；支持整书转换，暂不提供 MOBI 目标章节选择。加密或现有 vendor 不支持的内容仍返回 UNSUPPORTED。兼容头只用于 MOBI 翻译单元，不引入 RT-Thread/DFS 实现。
+远端注册符号为 `epd_document_remote_ops`（`BOOK_DOCUMENT_VERSION = 6`、`BOOK_DOCUMENT_WIRE_VERSION = 6`）。
 
-## Wire v2
+### 1. `OPEN` 请求字段映射
 
-组件 `epd/reader-document`，组件和 wire 版本均为 2；注册符号 `epd_document_remote_ops`。
-
-| OPEN 字段 | 含义 |
+| 字段 | 含义与默认规则 |
 | --- | --- |
-| path | 源文件路径 |
-| values[0] | wire version=4 |
-| values[1] | 私有预算，0=1MiB，最大1MiB |
-| values[2..3] | 图片最大宽高，0=684/1216 |
-| values[4] | 目标 spine，0 起始 |
-| values[5] | source_offset / anchor_byte |
-| values[6] | SELECT_CHAPTER=1、CONTEXT=2 |
-| values[7] | TXT forward slice 原字节数，0=64KiB |
-| offset | context 字节预算，0=12KiB |
-| size | skip_utf8，最大UINT32_MAX |
-| flags | 0=检测；6=独立markup |
+| `path` | 以 `\0` 结尾的源文件路径 |
+| `values[0]` | `wire_version = 6` |
+| `values[1]` | 会话私有内存预算，`0` 表示默认 `1 MiB`，硬上限 `1 MiB`（`NOTE` 模式下封顶 `512 KiB`，即 `BOOK_DOCUMENT_NOTE_BUDGET`） |
+| `values[2..3]` | 插图最大目标宽高，`0` 默认 `684` / `1216` |
+| `values[4]` | 目标 `spine`（从 `0` 起始） |
+| `values[5]` | 请求的 `source_offset` / `anchor_byte` |
+| `values[6]` | 模式控制位掩码（见下表） |
+| `values[7]` | TXT 前向切片字节数，`0` 默认 `64 KiB` |
+| `offset` | 前文 `context` 字节预算，`0` 默认 `12 KiB`（上限 `64 KiB`） |
+| `size` | `skip_utf8`；在 `NAV_ONLY` 模式下表示宿主已接收的章节/目录事件条数 |
+| `flags` | `0` 自动识别扩展名；`6`（`BOOK_DOCUMENT_FORMAT_XHTML`）强制按独立标记文档解析 |
 
-OUTPUT 记录使用小端编码和 4 字节对齐。记录头的八个 uint32 字段为 `type,bytes,a,b,c,d,length1,length2`，共 32 字节。两个载荷长度分别为 length1 和 length2。字符串载荷采用 UTF-8。TEXT 最多 1024 字节且保持字符完整。首次约 2 KiB 发送，随后按 16 KiB 容量、时间预算或结束发送。
+### 2. `OPEN.values[6]` 模式掩码
 
-| 事件 | 标量与载荷 |
+| 标志宏 | 掩码值 | 语义说明 |
+| --- | --- | --- |
+| `BOOK_DOCUMENT_SELECT_CHAPTER` | `1` | 选择指定 EPUB `spine` 或 TXT 源字节切片 |
+| `BOOK_DOCUMENT_CONTEXT` | `2` | 额外输出目标锚点之前的上下文前文 |
+| `BOOK_DOCUMENT_FULL_SOURCE` | `4` | 保留 TXT 源锚点并持续输出至文件末尾，不受前向切片截断 |
+| `BOOK_DOCUMENT_NOTE` | `8` | 脚注/内联注释轻量查询模式（`OPEN.data` 传 `resource#fragment`，可在正文会话检查点插入执行，预算 ≤ `512 KiB`，不写缓存） |
+| `BOOK_DOCUMENT_METADATA_ONLY` | `16` | 仅提取包元数据与声明封面，跳过正文与目录 |
+| `BOOK_DOCUMENT_BODY_ONLY` | `32` | 仅解析目标章节正文（需配合 `SELECT_CHAPTER`，与 `NAV_ONLY` 互斥） |
+| `BOOK_DOCUMENT_NAV_ONLY` | `64` | 仅补齐目录与章节声明，跳过已接收前缀 |
+| `BOOK_DOCUMENT_FIRST_BODY` | `128` | 配合 `BODY_ONLY` 自动定位包声明的首个正文章节 |
+| `BOOK_DOCUMENT_ENTRY_CACHE` | `256` | EPUB `BODY_ONLY` 入口缓存复用：`OPEN.data` 传入 `book_entry_t`，新解析入口经 `OUTPUT.flags = BOOK_DOCUMENT_ENTRY_OUTPUT`（`0x31454e54`）回传 |
+
+### 3. `OUTPUT` 事件流与 `DONE` 结算
+
+`OUTPUT` 记录采用小端 4 字节对齐编码，32 字节固定头为 8 个 `uint32_t`（`type, bytes, a, b, c, d, length1, length2`），字符串载荷为不带 `\0` 的 UTF-8。首包约 `2 KiB` 即时发出，后续按 `16 KiB` 缓冲容量、时间片或流结束刷出：
+
+| 事件类型 | 标量字段与双载荷含义 |
 | --- | --- |
-| TEXT=1 | a=style，payload1=UTF-8 |
-| PARAGRAPH=2 | 无载荷 |
-| ANCHOR=3 | a=level，b=有标题；payload1=id，payload2=title |
-| LINK=4 | a=begin；payload1=target |
-| METADATA=5, a=0 | payload1=书名，payload2=作者 |
-| METADATA=5, a=1 | b=spine或UINT32_MAX，c=level，d=总章数；payload1=目标id，payload2=目录标题 |
-| IMAGE_BEGIN=6 | a=图片序号，b=位图宽度，c=位图高度，d=stride，payload1=资源 id，payload2=`book_picture_layout_t` |
-| IMAGE_DATA=7 | a=图片序号，b=起始行，c=行数，d=stride；payload1=gray4 |
-| IMAGE_END=8 | a=图片序号 |
-| CHAPTER=9 | a=spine，b=总数，c=selected，d=format；payload1=稳定id，payload2=标题或href |
-| SOURCE_ANCHOR=10 | a=spine或TXT的UINT32_MAX，b=实际offset，c=OPEN原anchor，d=unit及flags；payload1=chapterid或txt-byte-N |
+| `TEXT = 1` | `a = BOOK_STYLE_*`，`payload1` = UTF-8 文本（≤ 1024 B），`payload2` = `epd_paragraph_style_t` |
+| `PARAGRAPH = 2` | `payload2` = `epd_paragraph_style_t`（携带段落起止间距） |
+| `ANCHOR = 3` | `a = level`，`b` = 是否有标题；`payload1 = id`，`payload2 = title` |
+| `LINK = 4` | `a = begin`（`0`/`1`）；`payload1 = target` |
+| `METADATA = 5`（`a = 0`） | `payload1` = 书名，`payload2` = 作者 |
+| `METADATA = 5`（`a = 1`） | `b = spine`（无匹配时 `UINT32_MAX`），`c = level`，`d` = 总章数；`payload1` = 目标 ID，`payload2` = 目录标题 |
+| `IMAGE_BEGIN = 6` | `a` = 图片序号（≥ 1），`b` = 宽，`c` = 高，`d = stride`，`payload1` = 资源 ID，`payload2` = `book_picture_layout_t` |
+| `IMAGE_DATA = 7` | `a` = 图片序号，`b` = 起始行，`c` = 行数，`d = stride`（`(width + 1) / 2`）；`payload1` = 高半字节在左的 GRAY4 像素（`0` 黑、`15` 白，奇数宽行尾低半字节填白） |
+| `IMAGE_END = 8` | `a` = 图片序号 |
+| `CHAPTER = 9` | `a = spine`，`b` = 总数，`c` = 高 31 位章节字节数 + 位 0 `selected`，`d = book_format_t`；`payload1` = 稳定 ID，`payload2` = 标题或 `href` |
+| `SOURCE_ANCHOR = 10` | `a = spine`（TXT 为 `UINT32_MAX`），`b` = 实际偏移，`c` = 请求偏移，`d` = `unit` 与标志位（`BEGIN=0x100`、`TARGET=0x200`、`END=0x400`、`CLAMPED=0x800`、`FRAGMENT=0x1000`、`TARGET_BEGIN=0x2000`）；`payload1` = 稳定 ID |
+| `NOTE_END = 11` | `NOTE` 查询结束标记，`a` 指示内容是否发生截断 |
 
-SOURCE unit 低8位：FILE_BYTE=1、BODY_UTF8=2。标志 BEGIN=0x100、TARGET=0x200、END=0x400、CLAMPED=0x800、FRAGMENT=0x1000。无标志锚点在每条选区 TEXT 前定义准确源起点。DONE 的 values[4..7] 分别为 selected spine、actual target、unit、END next offset，values[1] 为预算峰值。data/length 携带可选错误文本，使用公共 `epd_compute_pipe_payload` 读取。DONE 的 values[2]=`BOOK_DOCUMENT_TIMING_MAGIC`、values[3]=48 时，path 的前48字节为 `book_document_timing_t`，HCPU 用 memcpy 读取。文档组件和协议版本均为 4。
+`DONE` 消息中：`values[1]` 为会话内存峰值，`values[4..7]` 依次返回选定 `spine`、实际 `target`、`unit` 与 `END` 下一偏移；若 `values[2] == BOOK_DOCUMENT_TIMING_MAGIC` 且 `values[3] == 48`，`path` 前 48 字节存放 `book_document_timing_t`。HCPU 会话负责在取消或关闭时统一回收仍打开的资源句柄。
 
-资源 pipe 操作 `OPEN/STAT/READ/CLOSE/DIR_OPEN/DIR_NEXT/DIR_CLOSE` 的 status 使用 BOOK_*；传输层使用 EPD_COMPUTE_*。STAT 用 size/flags，不传 struct stat。HCPU 会话负责在取消/关闭时回收剩余资源句柄，被取消的 fiber 无法再发 CLOSE。成功 DONE 才表示本次输出完整。
+## 四、内存硬配额、图像流与阶段剖析
 
-IMAGE 的位图按 `stride=(width+1)/2` 逐行打包。高半字节是左像素，0 表示黑，15 表示白，奇数宽图片每行末尾的低半字节填白。`book_picture_layout_t` 保存源宽高和声明的 width、height、max-width、max-height。阅读器用这些尺寸和当前阅读区计算布局。
+### 1. 1 MiB 硬配额与插图容错
 
-## 内存与图像
+- **全包统一记账**：每会话默认及上限 **1 MiB**（计入 48 KiB fiber 栈、4 KiB 控制块预留、16 KiB 输出缓冲、解析器状态、受限流缓冲、`gray8`/`gray4` 图像工作区及分配器块头；跨核共享 pipe 缓冲由 HCPU 持有）。
+- **流式图像与破损降级**：依赖 `epd/reader-image-svg` 按目标阅读区采样尺寸与剩余预算解码 PNG/JPEG/SVG；解码完毕后继续读完原始条目并核验容器完整性。若 ZIP/容器结构完好而单张图片编码不受支持或损坏，正文继续转换并替换为 `16 × 16` 缺图占位标记；若容器损坏、工作区 OOM 或被取消则终止转换并返回精确错误码。
 
-文档默认及最大总预算1MiB，计入48KiB fiber栈、4KiB控制预留、文档状态/16KiB输出缓冲和所有动态分配管理头。解析器、受限读取缓冲、解码工作区、gray8及gray4输出使用同一硬预算。共享pipe缓冲由host管理，不计入ACPU私有堆。字体及其他组件预算由产品集成分配。
+### 2. 互斥阶段计时（`book_timing.c`）
 
-默认依赖 `epd/reader-image-svg`，同时包含 PNG/JPEG 和 SDK SVG。PNG/JPEG 压缩输入通过 book_stream/ri_io 顺序回调读取，入口只重放8字节格式探测前缀，不按整个文件大小分配；大于1MiB的输入不会仅因文件大小被文档额度拒绝。扩展JPEG解码器使用现有解码功能和有界回调，头部重放最多64KiB；渐进JPEG仍受像素、系数工作区和文档总预算限制。
+转换器使用 ACPU `rt_tick_get()` 统计五类互斥耗时与进入次数，并在 `DONE` 消费处由 HCPU 输出单行 `[document] stages` 日志（格式 `ticks/calls`，附带 `acpu_hz`）：
 
-PNG 和 JPEG 读取原图尺寸后，先得到排版需要的采样尺寸，再根据 Gray8 输出、行映射和解码累加缓冲的开销调整分辨率。SVG 解析 DOM 和引用图片后，按剩余额度确定画布尺寸。HCPU 缓存打包后的 Gray4 图片，按 2 MiB 上限计入对齐开销，绘制时直接分段合成到 L8 页面。
-
-解码结束后，转换器读完原始流并检查容器完整性。容器完整且图片编码不支持或损坏时，正文可继续并显示 16 × 16 缺图标记。解码工作区分配失败、容器检查失败、取消或输出错误会终止转换并传递对应错误。
-
-SVG使用项目组件的C++异常分配域清理。经过SVG调用链的C源必须真正带 `-fexceptions`，C++使用 `-fexceptions -fno-rtti`；最终链接需要stdc++、libgcc、newlib与m。不能只把 `-fexceptions` 放入 CXXFLAGS 而让C回调保留 `-fno-exceptions`。
-
-## 内部阶段计时
-
-`book_timing.c` 对每次文档转换累计互斥的阶段 tick 和进入次数。默认阶段为 parse；进入解压或图像阶段时暂停上一阶段，返回时恢复。资源请求、OUTPUT 和时间片主动让出的整个 pipe exchange 单独记为 wait，包括 fiber 挂起、HCPU I/O/输出消费和等待下一次 STEP。等待没有计入前四项，嵌套解压也不会同时累加到图片/SVG。
-
-| 字段 | 范围与计数含义 |
+| 阶段字段 | 统计口径 |
 | --- | --- |
-| parse | 格式识别、编码转换、XML/正文解析、事件组织及未归入下面阶段的转换管理/清理；每次转换计1次，不是仅XML函数耗时 |
-| inflate | ZIP迭代器的既有解压、stored条目复制、CRC及释放，按读取块/结束调用计数；MOBI按压缩记录的LZ77/Huffman调用计数 |
-| image | 单次图片入口的解码、缩放、gray4打包及流收尾，扣除ZIP处理和等待；PNG内部压缩解码仍归此项 |
-| svg | 单次SVG入口的DOM/光栅、引用位图解码、打包及流收尾，扣除ZIP处理和等待；引用位图不再重复计入image，外围SVG文本收集归parse |
-| wait | 每次pipe交换/主动让出的暂停区间，不参与计算阶段合计 |
+| `parse` | 格式识别、编码转换、XML/HTML/Markdown 解析、事件拼装及外围管理 |
+| `inflate` | ZIP 条目解压/复制/CRC 校验，以及 MOBI 压缩记录的 LZ77/Huffman 解压 |
+| `image` | 位图入口解码、缩放与 GRAY4 打包（已扣除底层 ZIP 读取与跨核等待） |
+| `svg` | SVG DOM 解析、光栅化、内嵌位图解码与 GRAY4 打包（不与 `image` 重复累计） |
+| `wait` | 资源读取、`OUTPUT` 刷出及主动让出期间的跨核挂起等待（不计入 ACPU 活动耗时合计） |
 
-时钟来自ACPU `rt_tick_get()`，汇总携带本核 `RT_TICK_PER_SECOND`，不与HCPU时间戳相减。前四项是扣除显式等待后的ACPU活动区间，仍可能包含中断/抢占和tick量化误差，不是硬件指令计数；各阶段不足一个tick时可能显示0。使用32位无符号差值处理一次时钟回绕，单个测量区间须小于一次完整回绕；累计时间/次数饱和时置sat=1，不继续回绕。
+## 五、HCPU 宿主调度、缓存与清理契约
 
-取时只发生在转换起止、阶段进入/退出和实际pipe让出边界，不在每字节、字形或取消轮询处新增取时。HCPU在DONE消费处复制48字节并输出一条 `[document] stages`；`parse/inflate/image/svg/wait` 的数值格式都是 `ticks/calls`，`acpu_hz`给出频率。ACPU不打印阶段汇总。关闭时才取消的fiber会完成本地累计，但不新增RPC或强制日志，取消结果/耗时沿用公共日志。正常转换只输出一条阶段汇总，清理重试不重复输出。
+- **分片推进与挂起感知**：宿主工作线程每轮最多推进 8 次 pipe 交互（交互间检查 4 ms 时间片预算），前台新目标优先于邻章预取并可抢占取消未完成的旧会话。调用 `document_prefetch_enable(d, false)` 后仅按前台读取需求拉取；`epd_reader_suspended()` 为真时暂停转换、读取与预取，仅放行取消、关闭与已入队的持久化保存。
+- **图像加载职责分离**：`document_image_load()` 直接从转换落盘产物读取打包好的原始 GRAY4 数据至 `document_picture_t`，不在 `document.c` 内二次启动转换或合成；显示缩放统一由 `reader_view.c` 在 HCPU 本地调用 `epd/reader-render` 完成。
+- **双层索引与 `dc4` 元数据校验**：外层 index v3 采用 24 字节头，内层 index v2 与文档缓存帧 v3（`dc4` 前缀，上限 64 KiB、最多 512 项依赖）交由 ACPU `epd/reading-data` 校验结构与 FNV-1a；文件落盘每 4 KiB 释放一次存储锁，并在复核双卷代数与 TF 卡会话后调用 `storage_file_commit()` 原子替换。
+- **阶段日志与安全停机**：文档生命周期日志按 `id` 关联 `convert_open`、`first_readable`、`convert_done`、`restore_done`、`flow`、`cleanup_pending`（`kind = 1` 表示待重试关闭的 pipe）、`cleanup_done` 与 `terminal`。`document_worker_shutdown()` 必须在全部文档会话与缓存计算客户端成功 `CLOSE` 后才返回（失败时以 250 ms 周期持续重试并记录 `shutdown_wait` / `shutdown_done`），杜绝将仍有远端引用的共享缓冲交回内存池。
 
-ARM ABI下每个活动文档新增60字节计时状态，已计入文档预算；另有4字节全局绑定指针。DONE复用path的48字节，不增加共享缓冲。HCPU只有48字节局部副本，没有新增常驻统计对象。统计不分配内存、不重新解析、不新增全文读取或校验。
+## 六、编译清单与回归测试
 
-## 编译与文件
+### 1. 编译组成（`modules/books/compute.json`）
 
-完整远端清单是 `modules/books/compute.json`，根目录为 `modules/books`，共47个C翻译单元；图像库由 requires 引入。以下为完整文档源列表：
+ACPU 组件共包含 **48** 个 C 翻译单元（清单同源于 `modules/books/compute/sources.py`），编译宏定义 `BOOK_FORMAT_ACPU` 与 `LIBXML_STATIC`（经过 SVG 调用链的 C 翻译单元必须启用 `-fexceptions`）：
 
-```text
-compute/book_compute.c
-compute/book_timing.c
-compute/book_fs_callbacks.c
-compute/book_compute_txt.c
-compute/book_compute_slice.c
-compute/book_compute_markup.c
-compute/book_compute_mobi.c
-compute/mobi_port.c
-compute/mobi_buffer.c
-compute/mobi_compression.c
-compute/mobi_index.c
-compute/mobi_memory.c
-compute/mobi_meta.c
-compute/mobi_parse_rawml.c
-compute/mobi_read.c
-compute/mobi_structure.c
-compute/mobi_util.c
-formats/formats.c
-formats/book_stream.c
-formats/book_xml.c
-formats/book_markup.c
-compute/vendor_markup.c
-formats/book_markdown.c
-formats/book_epub.c
-third_party/libxml2/SAX.c
-third_party/libxml2/SAX2.c
-third_party/libxml2/entities.c
-third_party/libxml2/encoding.c
-third_party/libxml2/error.c
-third_party/libxml2/parserInternals.c
-third_party/libxml2/parser.c
-third_party/libxml2/tree.c
-third_party/libxml2/hash.c
-third_party/libxml2/list.c
-compute/vendor_xml_io.c
-third_party/libxml2/xmlmemory.c
-third_party/libxml2/uri.c
-third_party/libxml2/valid.c
-third_party/libxml2/globals.c
-third_party/libxml2/threads.c
-third_party/libxml2/xmlstring.c
-third_party/libxml2/dict.c
-third_party/libxml2/chvalid.c
-third_party/libxml2/HTMLparser.c
-third_party/libxml2/HTMLtree.c
-third_party/miniz/miniz.c
-compute/document_remote.c
-```
+- **核心与适配层**：`compute/book_compute.c`、`book_timing.c`、`book_fs_callbacks.c`、`book_compute_txt.c`、`book_compute_slice.c`、`book_compute_markup.c`、`book_compute_mobi.c`、`mobi_*.c`、`vendor_markup.c`、`vendor_xml_io.c`、`document_remote.c`；
+- **格式与第三方库**：`formats/{formats,book_stream,book_xml,book_markup,book_markdown,book_epub,book_note}.c`、`third_party/miniz/miniz.c` 及裁剪后的 `third_party/libxml2/*.c`。
+- **HCPU 轻量探测**：HCPU 仅编译 `formats/formats_info.c`（定义 `BOOK_FORMAT_TARGET`）提供无解析器依赖的格式识别接口。
 
-Include目录：
+### 2. 主机回归套件
 
-```text
-modules/books/compute
-modules/books/compute/mobi_include
-modules/books/codecs/mobi
-modules/books/third_party/libmobi/src
-modules/books/formats
-modules/books/third_party/libxml2
-modules/books/third_party/libxml2/include
-components/compute/include
-components/compute_reader_image/include
-```
-
-宏：`BOOK_FORMAT_ACPU`、`LIBXML_STATIC`，架构集成提供 `CORE_ACPU`。MOBI wrapper内部局部定义 BOOK_MOBI/RT_USING_DFS/HAVE_STRDUP，关闭vendor调试；这些宏不进入其他翻译单元。miniz自带只读ZIP/无原生文件和malloc配置。
-
-`vendor_xml_io.c` 替代原xmlIO.c，`vendor_markup.c` 包含原book_svg_markup.c并让旧libxml的HTML探测完成当前有界输入块再切换解析器，避免SAX回调中stop后访问失效输入。不要同时编译被替代源。`book_fs_callbacks.c` 替代原book_fs.c。纯转换清单 `sources.py:configuration()` 返回 sources/includes/defines/force_includes，不含remote和图像依赖；原libxml源的force_include必须应用。
-
-HCPU仅需 `formats/formats_info.c` 提供detect/name。定义 BOOK_FORMAT_TARGET 使用已有storage锁与短stat/readdir，不依赖parser、bf allocator或libxml。ACPU及旧对照路径通过formats.c内嵌复用该文件，因此编译formats.c时不再独立编译formats_info.c。`book_file_version/valid` 已位于轻量 `modules/books/file_version.h`，`storage_file_signature` 来自现有 `src/services/storage_file.c`。
-
-新增适配公共/私有头：book_compute.h、book_compute_internal.h、document_wire.h、book_timing.h、document_timing_port.h、book_compute_xml_port.h、mobi_compute_port.h、mobi_include/dfs_file.h、mobi_include/rtthread.h、gbk_table.h。配置与清单为 compute.json、compute/sources.py；转换源文件清单以 sources.py 为准。
-
-## 验证
-
-```text
+```bash
 python3 -B tests/reader_document_compute/run.py
-python3 -B tests/reader_document_compute/selection_run.py
-python3 -B tests/reader_document_compute/remote_run.py --real-image
-python -B tests/reader_document_compute/arm_compile.py
-python -B tests/reader_document_compute/hcpu_run.py
-python -B tests/reader_document_compute/cache_v3_run.py
+python3 -B tests/reader_document_compute/fixture_regression_run.py
+python3 -B tests/reader_document_compute/epub_body_nav_hcpu_run.py
+python3 -B tests/reader_document_compute/epub_body_nav_remote_run.py
+python3 -B tests/reader_document_compute/epub_large_run.py
+python3 -B tests/reader_document_compute/epub_toc_budget_run.py
+python3 -B tests/reader_document_compute/epub_toc_title_run.py
+python3 -B tests/reader_document_compute/near_flow_run.py
+python3 -B tests/reader_document_compute/nearby_requeue_run.py
+python3 -B tests/reader_document_compute/restore_gate_run.py
+python3 -B tests/reader_document_compute/worker_idle_run.py
 ```
 
-流式图片与内部阶段计时使用 `tests/reader_document_images/run.py` 的23个真实入口回归（ASan/UBSan）及独立计时单测。`tests/reader_document_images/timing_hcpu.py` 验证生产HCPU的DONE消费，`tests/reader_document_images/arm_compile.py` 按已保存的生产参数检查六个相关ARM单元、统计状态大小和对象增量。输入生成、运行命令及资源峰值口径见该测试目录README。
-
-前三项在Linux/WSL运行。run.py对比原文件后端与回调后端的完整EPUB/分包/Markdown事件；`--epub PATH`可加入已有样本。它还覆盖TXT转码、独立HTML/XHTML、MOBI、短读、取消、重入和逐分配失败。selection_run.py验证只读选章、全书目录、四种TXT编码的精确锚点/skip、末尾块、64KiB回扫范围及章节末尾前文。remote_run.py使用保持调用栈的host fiber、实际pipe及图像库，验证批处理、暂停、取消、预算、资源清理及v2选区协议。ARM检查按manifest编译全部文档源并审计不存在原生文件访问符号；它不代替完整固件链接和真机性能验证。
-
-`hcpu_run.py` 在Windows运行，通过WSL实际转换器生成EPUB、UTF-16、GBK的v2事件，再用MSVC编译当前生产document.c并回放事件。测试实际spool持久化、TOC/源锚点重建、pending异步读取、UI查询无文件I/O、缓存重开不重复转换、取消与内存清理；cache身份和平台服务使用host替身。自定义资源测试验证原始stream的STAT/OPEN/READ/CLOSE。测试只编译和调用生产文件，不修改document.c。
-
-宿主worker将host、pipe、资源句柄、输出文件和缓存观察状态保留到转换结束。每次转换推进最多8次pipe交互，在交互之间检查4ms预算；单次同步I/O、准入等待和其他worker工作不受这个时间预算硬性限制。最近打开并持有的目标优先于邻章预取；新的前台目标可取消尚未完成的旧目标。旧pipe关闭成功之前不启动第二个解析器，关闭失败时保留会话及资源供后续worker重试。
-
-调用 `document_prefetch_enable(d, false)` 后，转换先推进到请求位置可读，随后仅在前台读取需要更多记录时继续。无读取需求时保留当前pipe和fiber，worker返回空闲；恢复不重新解析章节。应用挂起由 `reader.h` 的纯内存接口 `epd_reader_suspended()` 提供，此时暂停转换、正常记录/图片读取、索引恢复和预取，取消、关闭及已排队保存仍可完成。恢复时调用现有prefetch接口即可唤醒worker，即使prefetch参数未变也会检测挂起状态变化。
-
-图像使用转换阶段已经生成的GRAY4数据，经reader-render缩放，不再打开document转换会话。render关闭失败时，document同时保留render句柄、packed输入及frame输出；后续worker独立重试关闭，成功后才释放缓冲。闲置的hash客户端同样由worker重试清理，不依赖下一次图片请求或关闭文档。
-
-`hcpu_run.py`还验证索引的队列快照、磁盘/异步恢复和损坏拒绝。外层index v3为24字节header，HCPU只验证该头及长度，不再对完整索引负载重复计算FNV；inner index v2保留一次ACPU负载验证。图像使用实际render kernel。等待对象与传输客户端使用可注入取消/关闭失败的替身，验证取消OPEN、取消单个图像请求、保留图像缓冲区、哈希任务清理、服务关闭重试和分步调度。重复打开与邻章发布测试在分配点插入另一调用，检查二次查重和双向链接。真实EPUB两章事件验证旧章尚未完成时切换到目标章。缓存身份服务使用替身，固件调度与真机延迟需单独验证。
-
-生命周期回归还覆盖输入错误、ACPU内存不足/不可用、资源移除、源主动取消、快速切书、恢复目录时内存不足、文档链发布和服务关闭期间保存任务的引用寿命。暂停回归验证无新准入/STEP/文件读取、同一解析上下文恢复、暂停时仍可取消和清理；图片回归验证章节转换尚未完成时可完成渲染且没有第二次document OPEN。文档缓存元数据使用独立frame v3（dc4前缀），由reading-data在ACPU校验结构并计算FNV，旧frame不复用。负载上限64KiB、依赖上限512项；超限仅禁用持久复用，当前正文及临时spool继续可读。文件读写每4KiB释放存储锁，依赖版本逐项短锁检查，最终以两卷代数和卡会话复核后调用storage_file_commit替换。
-
-阶段日志以 `id` 关联同一文档：`convert_open`记录chapter/anchor/skip/budget，`first_readable`记录首次可读位置，`convert_done`记录转换阶段结果及steps/slices/read_bytes/output_bytes，`terminal`记录文档终态result/error/end/cancelled。`flow`记录prefetch/suspended；`restore_done`记录恢复结果及scanned/end；`cleanup_pending`的kind为1（pipe）、2（render）、4（hash），`cleanup_done`表示该文档清理完成。除flow外，上述阶段均记录elapsed_ms。
-
-测试源码清单：`run.py`、`host_test.c`、`info_test.c`、`selection_run.py`、`selection_cases.h`、`remote_run.py`、`remote_host.c`、`hcpu_run.py`、`hcpu_test.c`、`hcpu_host.h`、`hcpu_compute_stubs.h`、`hcpu_lifecycle.h`、`hcpu_scheduler.h`、`hcpu_audit.h`、`hcpu_shutdown_source.h`、`cache_v3_run.py`、`cache_v3_tests.h`、`cache_v3_io.h`、`arm_compile.py`、`generate_gbk.py`。
-
-Markdown/MOBI的保存位置使用 `DOCUMENT_SOURCE_SPOOL=3`：chapter为0，offset为当前转换版本的spool记录边界，skip_utf8为该记录内UTF-8字节位置。缓存命中直接访问该记录；缓存缺失仍由ACPU转换，在记录发布后恢复，不进行HCPU正文解析或从头排版。此坐标要求相同源身份和DOCUMENT_CONVERSION_VERSION，序列化规则变化时须更新版本。TXT/EPUB继续使用原文件/正文UTF-8源锚点。
-
-`document_worker_shutdown`只有在所有document及缓存计算客户端清理完成后才返回。CLOSE失败时保留worker、会话和借用缓冲，先短暂重试再以250ms间隔继续；永久失败不会让worker退出或将仍有远端所有者的资源交给模块卸载。`shutdown_wait`标识等待，`shutdown_done`记录重试次数。
+其中 `run.py` 覆盖全格式转换、选章锚点、短读、取消、重入与逐分配点失败注入；其余脚本分别验证 HCPU `document.c` 的正文/目录分离调度、大书目录预算、邻页流式预排、队列重入、冷恢复门控与空闲 worker 回收。

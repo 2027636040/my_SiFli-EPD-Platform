@@ -13,6 +13,11 @@
 #include "epd_reading_data.h"
 #include "../compute/document_wire.h"
 #include "../formats/formats.h"
+#ifdef BUILD_DLMODULE
+#include "epd_image.h"
+#include "epd_tjpgd.h"
+#include "miniz.h"
+#endif
 #include <rthw.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -1292,13 +1297,13 @@ static void result_locked(document_t *d, int result)
 }
 static bool bitmap_allocate(document_bitmap_t *result, unsigned width, unsigned height)
 {
-    if (!width || !height || width > (UINT16_MAX - 3u) / 2u || height > UINT16_MAX) return false;
-    unsigned stride = RT_ALIGN(width * 2, 4);
+    if (!width || !height || width > UINT16_MAX - 3u || height > UINT16_MAX) return false;
+    unsigned stride = RT_ALIGN(width, 4);
     if (height > (SIZE_MAX - 31u) / stride) return false;
     result->memory = allocate(RT_ALIGN(stride * height, EPD_COMPUTE_CACHE_LINE) + EPD_COMPUTE_CACHE_LINE - 1);
     if (!result->memory) return false;
     result->image.header.magic = LV_IMAGE_HEADER_MAGIC;
-    result->image.header.cf = LV_COLOR_FORMAT_RGB565;
+    result->image.header.cf = LV_COLOR_FORMAT_L8;
     result->image.header.w = width;
     result->image.header.h = height;
     result->image.header.stride = stride;
@@ -1478,6 +1483,9 @@ static bool resource_valid(const document_resource_t *r)
 
 #include "document_entry.inc"
 #include "document_metadata.inc"
+#ifdef BUILD_DLMODULE
+#include "document_cover_fast.inc"
+#endif
 
 static int remote_output(document_remote_host_t *host, const uint8_t *data, size_t length)
 {
@@ -2032,6 +2040,15 @@ static void convert_begin(document_t *d)
     else conversion_document = d;
     d->converting = true;
     rt_hw_interrupt_enable(key);
+#ifdef BUILD_DLMODULE
+    if (d->metadata_only) {
+        int fast = document_cover_fast_extract(d);
+        if (fast != BOOK_UNSUPPORTED) {
+            convert_finish(d, fast);
+            return;
+        }
+    }
+#endif
     if (!d->note && !d->metadata_only && !cache_open(d)) { convert_finish(d, BOOK_IO_ERROR); return; }
     d->observing = d->cached && document_cache_observe_begin(d->cached);
     int result = convert_remote_open(d);
@@ -2418,11 +2435,33 @@ static void document_work_rejected(document_t *d, bool required, uint32_t revisi
     rt_hw_interrupt_enable(key);
 }
 
+void document_worker_bind(epd_service_t *service)
+{
+    if (!service || epd_service_cancelled(service)) return;
+    rt_base_t key = rt_hw_interrupt_disable();
+    if (worker_stopping && !documents && !worker_service && !worker_document)
+        worker_stopping = false;
+    if (!worker_stopping) worker_service = service;
+    rt_hw_interrupt_enable(key);
+}
+
+rt_int32_t document_worker_delay(void)
+{
+    if (worker_stopping) return RT_WAITING_FOREVER;
+    return conversion_wait();
+}
+
 bool document_worker_step(epd_service_t *service)
 {
     static unsigned background_rounds;
-    if (worker_stopping) return false;
-    worker_service = service;
+    rt_base_t bind_key = rt_hw_interrupt_disable();
+    if (worker_stopping && service && !epd_service_cancelled(service) &&
+        !documents && !worker_service && !worker_document)
+        worker_stopping = false;
+    bool stopping = worker_stopping;
+    if (!stopping && service) worker_service = service;
+    rt_hw_interrupt_enable(bind_key);
+    if (stopping) return false;
     /* Withdrawal may leave no runnable input. Retire its activity even when
      * conversion/content selection would otherwise sleep indefinitely. */
     rt_base_t retire_key = rt_hw_interrupt_disable();

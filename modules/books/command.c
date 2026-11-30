@@ -233,9 +233,14 @@ void books_command_ui_process(bool stopping)
         { command_finish("rejected: run svc bookshelf list for current indices"); return; }
         if (!ui_bookshelf_book(index))
         { command_finish("rejected: book index out of range"); return; }
-        current->bookshelf_first = index / BOOKSHELF_PAGE_SIZE * BOOKSHELF_PAGE_SIZE;
+        unsigned visual = index;
+        unsigned total = ui_bookshelf_count();
+        for (unsigned v = 0; v < total; ++v)
+            if (ui_bookshelf_visual_index(v) == index) { visual = v; break; }
+        unsigned psize = bookshelf_page_size();
+        current->bookshelf_first = (visual / psize) * psize;
         bookshelf_resume();
-        pending_page = BOOK_OPEN_BASE + (int)(index % BOOKSHELF_PAGE_SIZE);
+        pending_page = BOOK_OPEN_BASE + (int)(visual % psize);
     }
     else
     {

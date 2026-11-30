@@ -92,8 +92,15 @@ int bookshelf_scan(bookshelf_item_t *items, bool (*cancelled)(void *), void *use
     if (!g_inited || !items) return -RT_ERROR;
     bool available = false;
     int count = 0, error = 0;
-    book_file_version_t versions[BOOKSHELF_MAX_ITEMS];
-    uint32_t split_versions[BOOKSHELF_MAX_ITEMS] = {0};
+    book_file_version_t *versions = epd_app_alloc(sizeof(*versions) * BOOKSHELF_MAX_ITEMS, EPD_APP_PSRAM);
+    uint32_t *split_versions = epd_app_alloc(sizeof(*split_versions) * BOOKSHELF_MAX_ITEMS, EPD_APP_PSRAM);
+    if (!versions || !split_versions)
+    {
+        epd_app_free(versions);
+        epd_app_free(split_versions);
+        return -RT_ENOMEM;
+    }
+    memset(split_versions, 0, sizeof(*split_versions) * BOOKSHELF_MAX_ITEMS);
     uint32_t directories[STORAGE_COUNT] = {0};
     uint32_t session = storage_card_session(), revision = storage_revision();
     for (unsigned volume = 0; volume < STORAGE_COUNT; ++volume)
@@ -125,6 +132,19 @@ int bookshelf_scan(bookshelf_item_t *items, bool (*cancelled)(void *), void *use
             struct stat st;
             if (strlen(base) + 1 + strlen(entry->d_name) >= sizeof(full)) { storage_unlock(); continue; }
             rt_snprintf(full, sizeof(full), "%s/%s", base, entry->d_name);
+#ifdef DT_REG
+            if (entry->d_type == DT_REG && document_format(full, false) == DOCUMENT_UNKNOWN)
+            { storage_unlock(); continue; }
+#endif
+#ifdef DT_DIR
+            if (entry->d_type == DT_DIR &&
+                ((volume == STORAGE_SD && !strcmp(entry->d_name, "System Volume Information")) ||
+                 (volume == STORAGE_FLASH &&
+                  (!strcmp(entry->d_name, "apps") || !strcmp(entry->d_name, "cache") ||
+                   !strcmp(entry->d_name, "data") || !strcmp(entry->d_name, "fonts") ||
+                   !strcmp(entry->d_name, "system") || !strcmp(entry->d_name, "update")))))
+            { storage_unlock(); continue; }
+#endif
             uint32_t before_stat = storage_volume_revision(volume);
             if (stat(full, &st) != 0) { storage_unlock(); error = -RT_EIO; break; }
             storage_unlock();
@@ -166,14 +186,14 @@ int bookshelf_scan(bookshelf_item_t *items, bool (*cancelled)(void *), void *use
         storage_unlock();
         if (error) break;
     }
-    if (error || !available || (cancelled && cancelled(user))) return -RT_EIO;
+    if (error || !available || (cancelled && cancelled(user))) { count = -RT_EIO; goto done; }
     for (unsigned volume = 0; volume < STORAGE_COUNT; ++volume)
-        if (directories[volume] && directories[volume] != storage_directory_revision(storage_root(volume))) return -RT_EIO;
+        if (directories[volume] && directories[volume] != storage_directory_revision(storage_root(volume))) { count = -RT_EIO; goto done; }
     for (int i = 0; i < count; ++i)
     {
         storage_volume_t volume = !strcmp(storage_path_root(items[i].path), STORAGE_SD_ROOT) ? STORAGE_SD : STORAGE_FLASH;
         if (!book_file_version_valid(items[i].path, &versions[i]) ||
-            (split_versions[i] && split_versions[i] != storage_volume_revision(volume))) return -RT_EIO;
+            (split_versions[i] && split_versions[i] != storage_volume_revision(volume))) { count = -RT_EIO; goto done; }
     }
     for (int i = 1; i < count; ++i)
     {
@@ -186,6 +206,9 @@ int bookshelf_scan(bookshelf_item_t *items, bool (*cancelled)(void *), void *use
         }
         items[j + 1] = item;
     }
+done:
+    epd_app_free(versions);
+    epd_app_free(split_versions);
     return count;
 }
 

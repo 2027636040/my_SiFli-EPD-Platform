@@ -85,7 +85,7 @@ typedef char book_document_timing_layout[(sizeof(book_document_timing_t) == 48) 
  * events. It emits no body and does not repeat the selected declaration. */
 /* NOTE: OPEN data is the NUL-terminated normalized resource#fragment.
  * One note may interrupt a retained body session at a fiber checkpoint. The
- * body is preserved, not stepped concurrently. NOTE budget is capped at 256KiB.
+ * body is preserved, not stepped concurrently. NOTE budget is capped at 512KiB.
  * Output is bounded TEXT, then NOTE_END.a reports truncation; no cache/position. */
 #define BOOK_DOCUMENT_FORMAT_XHTML 6u
 #define BOOK_DOCUMENT_SELECT_CHAPTER 1u

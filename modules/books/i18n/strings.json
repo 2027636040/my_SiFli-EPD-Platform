@@ -443,6 +443,138 @@
     "books_reader_note_item": {
       "zh_cn": "脚注",
       "en_us": "Footnote"
+    },
+    "books_sort_recent": {
+      "zh_cn": "最近",
+      "en_us": "Recent"
+    },
+    "books_sort_name": {
+      "zh_cn": "书名",
+      "en_us": "Title"
+    },
+    "books_sort_size": {
+      "zh_cn": "大小",
+      "en_us": "Size"
+    },
+    "books_action_cover": {
+      "zh_cn": "设为休眠封面",
+      "en_us": "Set sleep cover"
+    },
+    "books_action_reset": {
+      "zh_cn": "重置阅读进度",
+      "en_us": "Reset progress"
+    },
+    "books_action_delete": {
+      "zh_cn": "删除书籍",
+      "en_us": "Delete book"
+    },
+    "books_action_delete_confirm": {
+      "zh_cn": "确认删除",
+      "en_us": "Confirm delete"
+    },
+    "books_action_cancel": {
+      "zh_cn": "取消",
+      "en_us": "Cancel"
+    },
+    "books_cover_published": {
+      "zh_cn": "已设为休眠封面",
+      "en_us": "Set as sleep cover"
+    },
+    "books_progress_reset": {
+      "zh_cn": "已重置阅读进度",
+      "en_us": "Reading progress reset"
+    },
+    "books_deleted": {
+      "zh_cn": "已删除书籍",
+      "en_us": "Book deleted"
+    },
+    "books_eyebrow_reading": {
+      "zh_cn": "正在阅读",
+      "en_us": "NOW READING"
+    },
+    "books_reader_tone": {
+      "zh_cn": "前光色温",
+      "en_us": "Tone"
+    },
+    "books_reader_tone_cool": {
+      "zh_cn": "冷光",
+      "en_us": "Cool"
+    },
+    "books_reader_tone_mixed": {
+      "zh_cn": "混合",
+      "en_us": "Mixed"
+    },
+    "books_reader_tone_warm": {
+      "zh_cn": "暖光",
+      "en_us": "Warm"
+    },
+    "books_reader_tap_zone": {
+      "zh_cn": "点按翻页",
+      "en_us": "Tap zones"
+    },
+    "books_reader_tap_right": {
+      "zh_cn": "右手单手",
+      "en_us": "Right-hand"
+    },
+    "books_reader_tap_left": {
+      "zh_cn": "左手镜像",
+      "en_us": "Left-hand"
+    },
+    "books_reader_tap_swipe": {
+      "zh_cn": "仅滑动",
+      "en_us": "Swipe only"
+    },
+    "books_reader_key_swap": {
+      "zh_cn": "实体键反转",
+      "en_us": "Swap keys"
+    },
+    "books_reader_chrome": {
+      "zh_cn": "页眉页脚",
+      "en_us": "Chrome"
+    },
+    "books_reader_chrome_full": {
+      "zh_cn": "完整",
+      "en_us": "Full"
+    },
+    "books_reader_chrome_footer": {
+      "zh_cn": "仅页脚",
+      "en_us": "Footer"
+    },
+    "books_reader_chrome_pure": {
+      "zh_cn": "纯净",
+      "en_us": "Pure"
+    },
+    "books_reader_bookmarked": {
+      "zh_cn": "已添加书签",
+      "en_us": "Bookmark added"
+    },
+    "books_reader_more": {
+      "zh_cn": "更多与休眠",
+      "en_us": "Sleep & more"
+    },
+    "books_sort_unread": {
+      "zh_cn": "未读",
+      "en_us": "Unread"
+    },
+    "books_action_pin": {
+      "zh_cn": "置顶书籍",
+      "en_us": "Pin to top"
+    },
+    "books_action_unpin": {
+      "zh_cn": "取消置顶",
+      "en_us": "Unpin"
+    },
+    "books_pinned": {
+      "zh_cn": "已置顶",
+      "en_us": "Pinned"
+    },
+    "books_unpinned": {
+      "zh_cn": "已取消置顶",
+      "en_us": "Unpinned"
+    },
+    "books_badge_pin": {
+      "zh_cn": "置顶",
+      "en_us": "PIN"
     }
   }
 }

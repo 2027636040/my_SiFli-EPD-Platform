@@ -7,7 +7,6 @@
 #include "file_version.h"
 #include "document/document_cache.h"
 #include "platform/epd_reader_font.h"
-#include "../../components/compute_reader_render/include/epd_reader_render_image.h"
 #include <rthw.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -341,7 +340,6 @@ bool ui_reader_bind(lv_obj_t *body)
     }
     if (!preview) return false;
     if (!preview_object) {
-        if (!epd_reader_render_image_init()) return false;
         preview_object = lv_image_create(body);
         if (!preview_object) return false;
         lv_image_set_src(preview_object, &preview->bitmap.image);

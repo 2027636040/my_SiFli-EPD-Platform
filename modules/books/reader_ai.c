@@ -29,6 +29,26 @@ static struct {
 static void lock(void) { rt_mutex_take(chat->mutex, RT_WAITING_FOREVER); }
 static void unlock(void) { rt_mutex_release(chat->mutex); }
 static void changed(void) { ++chat->view.revision; epd_service_ui_request(chat->parent, 300); }
+static bool text_ends_sentence(const char *s, size_t n)
+{
+    if (!s || !n) return false;
+    unsigned char last = (unsigned char)s[n - 1];
+    if (last == '\n' || last == '.' || last == '!' || last == '?') return true;
+    if (n >= 3)
+    {
+        const unsigned char *p = (const unsigned char *)(s + n - 3);
+        /* UTF-8: 。(E3 80 82), ！(EF BC 81), ？(EF BC 9F) */
+        if ((p[0] == 0xE3 && p[1] == 0x80 && p[2] == 0x82) ||
+            (p[0] == 0xEF && p[1] == 0xBC && (p[2] == 0x81 || p[2] == 0x9F)))
+            return true;
+    }
+    return false;
+}
+static void changed_stream(const char *chunk, size_t size)
+{
+    ++chat->view.revision;
+    epd_service_ui_request(chat->parent, text_ends_sentence(chunk, size) ? 250 : 550);
+}
 static void network_settle_locked(epd_service_t *owner)
 {
     if (!chat->queued && !chat->refresh && !chat->network_busy) {
@@ -103,7 +123,7 @@ static bool on_event(const epd_ai_event_t *event, void *user)
         else {
             memcpy(t->answer+t->bytes,event->text,event->text_size);
             t->bytes+=event->text_size; t->answer[t->bytes]=0;
-            chat->view.status=BOOK_AI_STREAMING; changed();
+            chat->view.status=BOOK_AI_STREAMING; changed_stream(event->text, event->text_size);
         }
     }
     bool keep=!chat->overflow && !chat->cancel.cancelled;

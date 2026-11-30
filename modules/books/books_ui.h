@@ -28,8 +28,17 @@
 #define POPUP_CLOSE (-5)
 #define BOOKSHELF_PREVIOUS (-6)
 #define BOOKSHELF_NEXT (-7)
+#define BOOKSHELF_VIEW_TOGGLE (-8)
+#define BOOKSHELF_SORT_CYCLE (-9)
+#define BOOKSHELF_MENU_COVER (-10)
+#define BOOKSHELF_MENU_RESET (-11)
+#define BOOKSHELF_MENU_DELETE (-12)
+#define BOOKSHELF_MENU_DELETE_OK (-13)
+#define BOOKSHELF_SHEET_CLOSE (-14)
+#define BOOKSHELF_MENU_PIN (-15)
 #define BOOK_OPEN_BASE (-128)
-#define BOOKSHELF_PAGE_SIZE 4
+#define BOOK_MENU_BASE (-160)
+#define BOOKSHELF_PAGE_SIZE 9
 
 #define READER_PREVIOUS (-210)
 #define READER_NEXT (-211)
@@ -72,7 +81,7 @@ typedef struct
     lv_obj_t *popup, *popup_text, *popup_detail, *popup_button, *popup_previous_focus;
     unsigned popup_focus_start;
     lv_obj_t *reader_body, *reader_title, *reader_chapter, *reader_footer, *reader_progress, *reader_panel;
-    lv_obj_t *reader_battery, *reader_clock, *reader_option_label, *reader_jump_label;
+    lv_obj_t *reader_battery, *reader_clock, *reader_lock_badge, *reader_option_label, *reader_jump_label;
     lv_obj_t *reader_panel_title, *reader_confirm, *reader_contents, *reader_text_settings;
     lv_obj_t *reader_toc_previous, *reader_toc_close, *reader_toc_next;
     uint32_t reader_revision;
@@ -85,8 +94,17 @@ typedef struct
     bool reader_toc_panel;
     unsigned reader_toc_first;
     unsigned reader_reflow_page;
-    struct { lv_obj_t *card, *cover, *cover_icon, *cover_image, *title, *metadata, *fill, *progress; } books[BOOKSHELF_PAGE_SIZE];
+    struct {
+        lv_obj_t *card, *cover, *cover_icon, *cover_image, *cover_tag, *cover_title;
+        lv_obj_t *title, *metadata, *fill, *progress;
+    } books[BOOKSHELF_PAGE_SIZE];
     lv_obj_t *bookshelf_title, *bookshelf_empty, *bookshelf_previous, *bookshelf_next;
+    lv_obj_t *bookshelf_sort_btn, *bookshelf_view_btn, *bookshelf_pager_label;
+    lv_obj_t *bookshelf_sheet;
+    unsigned bookshelf_menu_book;
+    bool bookshelf_delete_armed;
+    bool shelf_touch_tracking;
+    int32_t shelf_touch_x, shelf_touch_y;
 } books_page_t;
 extern books_page_t *current;
 extern int pending_page;
@@ -123,6 +141,8 @@ void books_process(void);
 void bookshelf_start(lv_obj_t *screen);
 void bookshelf_resume(void);
 void bookshelf_pause(void);
+unsigned bookshelf_page_size(void);
+void reader_apply_chrome_mode(void);
 void reader_start(lv_obj_t *screen);
 void reader_foreground(void);
 void reader_pause(void);

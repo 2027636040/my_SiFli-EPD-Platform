@@ -1,7 +1,7 @@
 {
   "abi": 2,
   "id": "books",
-  "version": 113,
+  "version": 116,
   "data_version": 1,
   "name": "书架",
   "default_locale": "zh_cn",
@@ -10,6 +10,15 @@
     "en_us": "Books"
   },
   "background": false,
+  "sleep_cover": true,
+  "widgets": [
+    {
+      "id": "now_reading",
+      "title": "继续阅读",
+      "template": "progress",
+      "sizes": ["4x1", "4x2"]
+    }
+  ],
   "file_extensions": [
     "txt",
     "md",

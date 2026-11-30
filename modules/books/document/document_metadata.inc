@@ -27,11 +27,9 @@ static int metadata_output(document_remote_host_t *host, const book_document_eve
             e->c > host->image_height - host->image_row || e->d != host->image_stride ||
             e->length1 != e->c * e->d || e->length2) return BOOK_ERROR;
         for (unsigned y = 0; y < e->c; ++y) {
-            uint16_t *out = (uint16_t *)(d->cover.image.data + (e->b + y) * d->cover.image.header.stride);
-            for (unsigned x = 0; x < host->image_width; ++x) {
-                unsigned gray = ((payload[y * e->d + x / 2] >> (x & 1 ? 0 : 4)) & 15) * 17;
-                out[x] = (uint16_t)((gray >> 3) << 11 | (gray >> 2) << 5 | (gray >> 3));
-            }
+            uint8_t *out = (uint8_t *)(d->cover.image.data + (e->b + y) * d->cover.image.header.stride);
+            for (unsigned x = 0; x < host->image_width; ++x)
+                out[x] = (uint8_t)(((payload[y * e->d + x / 2] >> (x & 1 ? 0 : 4)) & 15u) * 17u);
         }
         host->image_row += e->c;
         return BOOK_OK;
@@ -71,6 +69,7 @@ int document_metadata_take(document_t *d, char *title, size_t capacity, document
     bool done = d->status.complete && !d->converting;
     rt_hw_interrupt_enable(key);
     if (!done) return 0;
+    if (d->status.result != BOOK_OK) return -1;
     size_t n = strlen(d->status.title);
     if (n >= capacity) {
         n = capacity - 1;
@@ -78,6 +77,6 @@ int document_metadata_take(document_t *d, char *title, size_t capacity, document
     }
     memcpy(title, d->status.title, n); title[n] = 0;
     memset(cover, 0, sizeof(*cover));
-    if (d->status.result == BOOK_OK) { *cover = d->cover; memset(&d->cover, 0, sizeof(d->cover)); }
+    *cover = d->cover; memset(&d->cover, 0, sizeof(d->cover));
     return 1;
 }

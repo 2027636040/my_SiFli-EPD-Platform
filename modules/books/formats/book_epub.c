@@ -886,7 +886,7 @@ typedef struct {
     book_stream_t input;
     size_t consumed;
     char image[BF_PATH], legacy[BF_PATH];
-    bool covers, metadata, done, image_html, legacy_html;
+    bool covers_only, metadata, meta_done, saw_manifest_early, done, image_html, legacy_html;
 } metadata_scan;
 static int metadata_read(void *user, void *buffer, size_t bytes)
 {
@@ -904,20 +904,27 @@ static int metadata_event(void *user, int event, const char *name, const char *n
     metadata_scan *scan = user;
     epub *e = scan->book;
     bool opf = !strcmp(ns, BF_NS_OPF);
-    if (!scan->covers) {
+    if (!scan->covers_only) {
         if (opf && !strcmp(name, "metadata")) {
             if (event == 1) scan->metadata = true;
             else if (event == 0 && scan->metadata) {
-                scan->done = true; return BOOK_CANCELLED;
+                scan->metadata = false;
+                scan->meta_done = true;
             }
+            return BOOK_OK;
         }
-        if (scan->metadata && (event == 2 || !strcmp(ns, BF_NS_DC) ||
-                              (opf && !strcmp(name, "meta"))))
-            return opf_event(e, event, name, ns, attrs, text, length);
-        return BOOK_OK;
+        if (scan->metadata) {
+            if (event == 2 || !strcmp(ns, BF_NS_DC) || (opf && !strcmp(name, "meta")))
+                return opf_event(e, event, name, ns, attrs, text, length);
+            return BOOK_OK;
+        }
+        if (opf && event == 1 && !strcmp(name, "manifest") && !scan->meta_done)
+            scan->saw_manifest_early = true;
     }
     if (!opf) return BOOK_OK;
-    if (event == 0 && !strcmp(name, "manifest") && (scan->image[0] || scan->legacy[0])) {
+    if (event == 0 && !strcmp(name, "manifest") &&
+        (scan->covers_only || (scan->meta_done && !scan->saw_manifest_early)) &&
+        (scan->image[0] || scan->legacy[0])) {
         scan->done = true; return BOOK_CANCELLED;
     }
     if (event != 1) return BOOK_OK;
@@ -942,7 +949,7 @@ static int metadata_event(void *user, int event, const char *name, const char *n
         }
         if (r < 0) return r;
         /* The first EPUB3 cover wins over legacy IDs and guide references. */
-        if (image) { scan->done = true; return BOOK_CANCELLED; }
+        if (image && (scan->covers_only || scan->meta_done)) { scan->done = true; return BOOK_CANCELLED; }
     }
     return BOOK_OK;
 }
@@ -964,15 +971,15 @@ static int read_metadata(epub *e, bool *html)
     if (!scan) return BOOK_NO_MEMORY;
     scan->book = e;
     int r = metadata_pass(scan);
-    if (r == BOOK_OK) r = bf_metadata(e->sink, e->title, e->author);
-    if (r == BOOK_OK) {
-        scan->covers = true;
+    if (r == BOOK_OK && scan->saw_manifest_early && !scan->image[0] && e->cover_id[0] && !scan->legacy[0]) {
+        scan->covers_only = true;
         r = metadata_pass(scan);
-        if (r == BOOK_OK && (scan->image[0] || scan->legacy[0])) {
-            const char *path = scan->image[0] ? scan->image : scan->legacy;
-            r = bf_copy(e->cover_path, sizeof(e->cover_path), path);
-            *html = scan->image[0] ? scan->image_html : scan->legacy_html;
-        }
+    }
+    if (r == BOOK_OK) r = bf_metadata(e->sink, e->title, e->author);
+    if (r == BOOK_OK && (scan->image[0] || scan->legacy[0])) {
+        const char *path = scan->image[0] ? scan->image : scan->legacy;
+        r = bf_copy(e->cover_path, sizeof(e->cover_path), path);
+        *html = scan->image[0] ? scan->image_html : scan->legacy_html;
     }
     bf_free(scan);
     return r;

@@ -4,6 +4,7 @@
 #include "platform/app_content.h"
 #include "platform/epd_locale.h"
 #include "books_ui.h"
+#include "books_prefs.h"
 #include "reader_controls.h"
 #include "reader_marks.h"
 #include "reader_ai.h"
@@ -256,6 +257,7 @@ static bool page_input_key(uint32_t key)
     if (key == LV_KEY_ESC)
     {
         if (current->popup) pending_page = POPUP_CLOSE;
+        else if (current->bookshelf_sheet) pending_page = BOOKSHELF_SHEET_CLOSE;
         else pending_page = NAV_BACK;
         return true;
     }
@@ -269,15 +271,18 @@ static void reader_key(epd_app_key_t key, epd_app_key_event_t event, void *data)
 {
     if (epd_reader_note_visible()) return;
     books_page_t *page = data;
-    if (page == current && page->foreground && page->id == UI_PAGE_READER &&
-        !page->reader_panel && !page->popup && event == EPD_APP_KEY_LONG_PRESSED &&
-        key == EPD_APP_KEY3 && pending_page == NAV_IDLE) {
-        pending_page = BOOKS_MENU_AI;
+    if (event != EPD_APP_KEY_PRESSED || page != current || !page->foreground || page->popup) return;
+    if (page->id == UI_PAGE_BOOKSHELF)
+    {
+        if (page->bookshelf_sheet || pending_page != NAV_IDLE) return;
+        bool swap = books_prefs_get()->key_swap != 0;
+        bool prev = (key == EPD_APP_KEY2) != swap;
+        pending_page = prev ? BOOKSHELF_PREVIOUS : BOOKSHELF_NEXT;
         return;
     }
-    if (event != EPD_APP_KEY_PRESSED || page != current || !page->foreground ||
-        page->id != UI_PAGE_READER || page->reader_panel || page->popup) return;
-    uint32_t direction = key == EPD_APP_KEY2 ? LV_KEY_PREV : LV_KEY_NEXT;
+    if (page->id != UI_PAGE_READER || page->reader_panel) return;
+    bool swap = books_prefs_get()->key_swap != 0;
+    uint32_t direction = ((key == EPD_APP_KEY2) != swap) ? LV_KEY_PREV : LV_KEY_NEXT;
     if (!page_input_ready(direction)) return;
     epd_input_event_t movement = {direction, 1};
     page_input_move(&movement, 1);
@@ -389,12 +394,14 @@ void popup_layout(void)
     int gap = epd_ui_px(24), width = LV_MIN(screen_w, WIDTH) - 2 * epd_ui_px(54);
     int text_width = width - 2 * gap;
     lv_obj_t *dialog = lv_obj_get_parent(current->popup_text);
-    reader_ui_label(current->popup_text, gap, gap, text_width, EPD_FONT_BODY);
     lv_label_set_long_mode(current->popup_text, LV_LABEL_LONG_WRAP);
+    reader_ui_label(current->popup_text, gap, gap, text_width, EPD_FONT_BODY);
+    lv_obj_set_height(current->popup_text, LV_SIZE_CONTENT);
     lv_obj_update_layout(current->popup_text);
     int detail_y = gap + lv_obj_get_height(current->popup_text) + gap;
-    reader_ui_label(current->popup_detail, gap, detail_y, text_width, EPD_FONT_SMALL);
     lv_label_set_long_mode(current->popup_detail, LV_LABEL_LONG_WRAP);
+    reader_ui_label(current->popup_detail, gap, detail_y, text_width, EPD_FONT_SMALL);
+    lv_obj_set_height(current->popup_detail, LV_SIZE_CONTENT);
     lv_obj_update_layout(current->popup_detail);
     int button_y = detail_y + lv_obj_get_height(current->popup_detail) + gap;
     int height = button_y + epd_ui_touch(64) + gap;
@@ -528,6 +535,7 @@ static void content_process(void)
         (strcmp(storage_path_root(content_path), STORAGE_SD_ROOT) ||
          storage_session_valid(STORAGE_SD, content_session));
     pending_page = NAV_IDLE;
+    ui_bookshelf_metadata_cancel();
     ui_reader_close();
     reader_session = false;
     unsigned index;
@@ -633,6 +641,7 @@ static bool service_process(epd_service_t *service, bool stopping)
 
 static void books_worker(epd_service_t *service)
 {
+    epd_reader_worker_bind(service);
     rt_tick_t work_ticks = 0;
     unsigned work_rounds = 0;
     const rt_tick_t slice_ticks = rt_tick_from_millisecond(16);
@@ -659,6 +668,8 @@ static void books_worker(epd_service_t *service)
         }
         if (!worked) {
             rt_int32_t delay = ui_bookshelf_worker_delay();
+            rt_int32_t reader_delay = epd_reader_worker_delay();
+            if (reader_delay >= 0 && (delay < 0 || reader_delay < delay)) delay = reader_delay;
             rt_int32_t marks_delay = books_marks_delay();
             if (marks_delay >= 0 && (delay < 0 || marks_delay < delay)) delay = marks_delay;
             uint32_t events = epd_service_wait(service, delay);
@@ -699,6 +710,7 @@ static bool books_service_start(void)
 {
     if (app_service_running("books")) {
         restart_pending = !books_service || epd_service_cancelled(books_service);
+        if (!restart_pending && books_service) epd_reader_worker_bind(books_service);
         return true;
     }
     restart_pending = false;
@@ -707,6 +719,7 @@ static bool books_service_start(void)
     if (!module) return false;
     idle_stopping = false;
     books_service = app_service_start("books", &epd_app_background, module);
+    if (books_service) epd_reader_worker_bind(books_service);
     return books_service != NULL;
 }
 
@@ -733,6 +746,7 @@ static void books_page_build(books_page_t *page)
     {
         epd_app_header(page->screen);
         bookshelf_start(page->screen);
+        epd_app_input_listen(page->screen, reader_key, page);
     }
     lv_obj_t *back = epd_app_back_button_cb(page->screen, clicked, (void *)(intptr_t)NAV_BACK);
     page->back = back;

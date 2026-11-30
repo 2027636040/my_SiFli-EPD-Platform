@@ -5,9 +5,9 @@
 #include "document/document.h"
 #include <stddef.h>
 
-/* Visible page first, then next and previous pages: at most 12 RGB565 covers. */
-#define BOOKSHELF_COVER_LIMIT 4u
-#define BOOKSHELF_COVER_CACHE_LIMIT (3u * BOOKSHELF_COVER_LIMIT)
+/* Visible 3x3 page first, then adjacent page: up to 18 L8 covers resident. */
+#define BOOKSHELF_COVER_LIMIT 9u
+#define BOOKSHELF_COVER_CACHE_LIMIT (2u * BOOKSHELF_COVER_LIMIT)
 
 typedef struct
 {
@@ -24,7 +24,7 @@ typedef struct
     enum { BOOK_LAST_READ_NONE, BOOK_LAST_READ_READ, BOOK_LAST_READ_TODAY, BOOK_LAST_READ_DATE } last_read_kind;
     char last_read[48];
     document_bitmap_t cover;
-    bool metadata_checked, cover_evicted;
+    bool metadata_checked, cover_evicted, title_resolved;
 } ui_bookshelf_book_t;
 
 /* UI: queue without filesystem I/O; coalesce matching pending/ready scans. */
@@ -75,5 +75,11 @@ bool ui_bookshelf_history_failed(void);
 void ui_bookshelf_history_retry(void);
 void ui_bookshelf_cache_path(unsigned index, char *out, size_t size, const char *suffix);
 bool ui_bookshelf_storage_ready(void);
+void ui_bookshelf_sort_rebuild(uint8_t sort_mode);
+unsigned ui_bookshelf_visual_index(unsigned visual_pos);
+bool ui_bookshelf_publish_book(unsigned index, bool publish_cover);
+void ui_bookshelf_update_title(unsigned index, const char *title);
+bool ui_bookshelf_reset_progress(unsigned index);
+bool ui_bookshelf_delete_book(unsigned index);
 
 #endif

@@ -44,6 +44,11 @@ static bool save_book(void *user, const reader_position_t *position)
         return true;
     time_t now = time(NULL);
     if (now >= 1704067200) p.last_read = (uint32_t)now;
+#ifdef BOOKS_READER_UI
+    const char *reader_title = epd_reader_get()->title;
+    if (reader_title && reader_title[0])
+        ui_bookshelf_update_title(index, reader_title);
+#endif
     bool saved = ui_bookshelf_save(index, &p);
     save_rejected = !saved;
     epd_app_set_recent_reading(epd_reader_get()->title, p.progress);
