@@ -85,7 +85,7 @@ rt_err_t __wrap_rt_device_set_tx_complete(rt_device_t device, lcd_tx_complete_t 
 typedef enum
 {
     CHANGE_NONE, CHANGE_STATUS, CHANGE_A2, CHANGE_FAST, CHANGE_INPUT,
-    CHANGE_INPUT_STATUS, CHANGE_CONTENT, CHANGE_FULL, CHANGE_APP_FULL, CHANGE_CLEAN_FULL
+    CHANGE_INPUT_STATUS, CHANGE_CONTENT, CHANGE_FULL, CHANGE_CLEAN_FULL
 } change_t;
 
 #ifdef EPD_DISPLAY_CHUNKS
@@ -117,8 +117,6 @@ static lv_timer_t *handoff_timer;
 static screen_region_t *screen_regions;
 static lv_obj_t *foreground_screen;
 static char foreground_app[GUI_APP_ID_MAX_LEN], submitted_app[GUI_APP_ID_MAX_LEN];
-#define EPD_APP_SWITCH_FULL_PERIOD 3u
-static unsigned app_switch_since_full;
 static lv_obj_t *current_screen;
 static uint32_t page_generation;
 static change_t pending_change, submitted_change;
@@ -141,7 +139,6 @@ static bool unlock_fast_pending, unlock_frame_fast, unlock_prepared_fast, unlock
 static bool unlock_settle_pending, unlock_settling, unlock_frame_settle, unlock_prepared_settle;
 static uint32_t last_input_at;
 #ifdef EPD_DISPLAY_CHUNKS
-#define L8_BURST_IDLE_GAP_MS 1150u
 #define L8_CRISP_SETTLE_MS 1150u
 #define L8_CRISP_RETRY_MS 100u
 #define L8_FLAG_TURN  1u
@@ -152,7 +149,7 @@ static change_t prepared_change;
 static uint32_t prepared_generation;
 static lv_timer_t *l8_crisp_timer;
 static lv_obj_t *l8_burst_screen;
-static uint32_t l8_last_done_at, l8_last_input_at;
+static uint32_t l8_last_input_at;
 static uint8_t l8_frame_flags, l8_prepared_flags, l8_submitted_flags;
 static bool l8_pending_crisp, l8_crisp_settling, l8_crisp_armed;
 static uint32_t l8_stat_du_turns, l8_stat_gl_turns;
@@ -371,6 +368,13 @@ void epd_refresh_abort_animation(void)
     schedule_handoff();
 }
 
+void epd_refresh_clear_fast_polish(void)
+{
+#ifdef EPD_DISPLAY_CHUNKS
+    epd_display_clear_fast_polish();
+#endif
+}
+
 static void finish_slider_drag(bool allow_settle)
 {
     lv_obj_t *released_slider = slider_obj;
@@ -485,7 +489,6 @@ static void l8_burst_reset(void)
 {
     l8_burst_pause_crisp();
     l8_burst_screen = NULL;
-    l8_last_done_at = 0;
     l8_frame_flags = l8_prepared_flags = l8_submitted_flags = 0;
 }
 
@@ -856,7 +859,6 @@ static void observe_completion(void)
 #ifdef EPD_DISPLAY_CHUNKS
             if (l8_flags & L8_FLAG_TURN)
             {
-                l8_last_done_at = completed_at ? completed_at : 1u;
                 l8_pending_crisp = (l8_flags & L8_FLAG_DU) != 0;
                 if (l8_flags & L8_FLAG_DU) ++l8_stat_du_turns;
                 else ++l8_stat_gl_turns;
@@ -993,19 +995,11 @@ static void record_submission(bool used_interaction, uint32_t generation, change
     if (submitted_lut) ++submitted_lut->references;
     epd_frame_transition_t transition = EPD_FRAME_NORMAL;
     if (change == CHANGE_CLEAN_FULL) transition = EPD_FRAME_CLEAR_FIRST;
-    else if (change == CHANGE_APP_FULL && !locked) transition = EPD_FRAME_APP_SWITCH;
     epd_display_stage_frame(submitted_lut ? submitted_lut->phases : NULL,
                             submitted_lut ? submitted_lut->count : 0, transition);
 #endif
-    if (change >= CHANGE_FULL)
-        app_switch_since_full = 0u;
     if (current_screen == foreground_screen && foreground_app[0])
-    {
-        bool switched = submitted_app[0] && strcmp(submitted_app, foreground_app) != 0;
         memcpy(submitted_app, foreground_app, sizeof(submitted_app));
-        if (switched && change < CHANGE_FULL)
-            ++app_switch_since_full;
-    }
     if (used_interaction) interaction = false;
     completion_pending = true;
     submitted_generation = generation;
@@ -1040,9 +1034,10 @@ static void submit_prepared(void)
     unlock_prepared_settle = false;
     bool fast_burst = (flags & L8_FLAG_DU) || prepared_change == CHANGE_FAST ||
                       prepared_change == CHANGE_A2 || prepared_change == CHANGE_INPUT;
-    uint32_t keepalive_ms = fast_burst ? 1250u :
+    bool reader_turn = (flags & L8_FLAG_TURN) != 0;
+    uint32_t keepalive_ms = (fast_burst || reader_turn) ? 1250u :
         ((flags & L8_FLAG_CRISP) || is_unlock_settle || prepared_change >= CHANGE_FULL || locked || maintenance) ? 0u : 250u;
-    uint32_t vcom_keepalive_ms = fast_burst && !locked && !maintenance ? 150u : 0u;
+    uint32_t vcom_keepalive_ms = (fast_burst || reader_turn) && !locked && !maintenance ? 150u : 0u;
     epd_display_set_rail_keepalive_ms(keepalive_ms);
     epd_display_set_vcom_keepalive_ms(vcom_keepalive_ms);
     record_submission(prepared_interaction, prepared_generation, prepared_change);
@@ -1396,16 +1391,11 @@ static void page_lifecycle(const screen_t screen, gui_app_msg_type_t message)
             foreground_app[sizeof(foreground_app) - 1] = 0;
         }
         /* A transient screen can resume during a switch without reaching the panel.
-         * Use flashless AUTO/GL by default and periodically schedule a single GC
-         * app-switch frame to prevent cross-app ghosting buildup. */
+         * Always use flashless AUTO/GL across app switches instead of forcing a
+         * cross-app FULL refresh. */
         if (object == lv_display_get_screen_active(refresh_display) &&
             submitted_app[0] && foreground_app[0] && strcmp(submitted_app, foreground_app))
-        {
-            if (app_switch_since_full + 1u >= EPD_APP_SWITCH_FULL_PERIOD)
-                request_full(CHANGE_APP_FULL);
-            else
-                request_full(CHANGE_CONTENT);
-        }
+            request_full(CHANGE_CONTENT);
         else
             schedule_handoff();
     }
@@ -1685,12 +1675,12 @@ static void try_prepare_l8_bypass(lv_display_t *display)
         }
         else
         {
-            bool in_flight = (l8_submitted_flags & L8_FLAG_TURN) || (l8_prepared_flags & L8_FLAG_TURN);
-            bool rapid = l8_burst_screen == current_screen &&
-                (in_flight || (l8_last_done_at && lv_tick_elaps(l8_last_done_at) <= L8_BURST_IDLE_GAP_MS));
+            /* Keep L8 reader page turns on crisp 16-gray GL16_FAST instead of
+             * downgrading rapid turns to binary DU_FAST + delayed crisp settle,
+             * which caused fast_polish (18B/18W) to flash the previous page's
+             * text back in solid black 1.15s after the turn had completed. */
             l8_burst_screen = current_screen;
-            l8_frame_flags = rapid ? (L8_FLAG_TURN | L8_FLAG_DU) : L8_FLAG_TURN;
-            if (rapid) frame.change = CHANGE_FAST;
+            l8_frame_flags = L8_FLAG_TURN;
         }
     }
     else if (frame.change >= CHANGE_FULL)

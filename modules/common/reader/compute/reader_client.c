@@ -68,10 +68,12 @@ reader_compute_job_t *reader_compute_create(int *status)
 {
     int ignored;
     if (!status) status = &ignored;
+#ifndef READER_COMPUTE_LOCAL
     epd_compute_capability_t capability;
     *status = epd_compute_query(EPD_READER_CAPABILITY, EPD_READER_VERSION, &capability);
     if (*status != EPD_COMPUTE_OK) return NULL;
     if (!capability.ready || !capability.registration.step_limit) { *status = EPD_COMPUTE_UNAVAILABLE; return NULL; }
+#endif
     rt_base_t key = rt_hw_interrupt_disable();
     if (stopping || jobs >= READER_JOBS) {
         *status = stopping ? EPD_COMPUTE_CANCELLED : EPD_COMPUTE_BUSY;
@@ -99,11 +101,25 @@ void reader_compute_submit_target(reader_compute_job_t *job, bool foreground)
         job->result = EPD_COMPUTE_CANCELLED; job->done = true;
         rt_hw_interrupt_enable(key); return;
     }
+#ifdef READER_COMPUTE_LOCAL
+    rt_hw_interrupt_enable(key);
+    /* Execute pure-integer line-break layout directly on HCPU (eliminates
+     * 30-135 ACPU IPC round-trips and 350 KiB slot/wire buffers per page). */
+    int rc = epd_reader_layout(&job->batch);
+    key = rt_hw_interrupt_disable();
+    ++wire_stats.calls;
+    job->result = (stopping || job->cancelled) ? EPD_COMPUTE_CANCELLED :
+                  (rc == 0 ? EPD_COMPUTE_OK : EPD_COMPUTE_COMPONENT_ERROR);
+    job->done = true;
+    rt_hw_interrupt_enable(key);
+    return;
+#else
     idle_requested = false; ++job->references;
     if (tail) tail->next = job; else queue = job;
     tail = job;
     if (owner) epd_service_wake(owner);
     rt_hw_interrupt_enable(key);
+#endif
 }
 void reader_compute_submit(reader_compute_job_t *job) { reader_compute_submit_target(job, false); }
 void reader_compute_idle(void)
@@ -262,9 +278,22 @@ static int execute(reader_compute_job_t *job)
     cached_slot_t *cache = &slots[index];
     if (!cache->batch) {
         if (epd_resource_context_reserve(EPD_MEMORY_REGION_HCPU_PSRAM,
-            epd_app_allocation_peak(sizeof(*b))) != EPD_RESOURCE_OK) return EPD_COMPUTE_NO_MEMORY;
-        cache->batch = epd_app_alloc(sizeof(*b), EPD_APP_PSRAM);
-        if (!cache->batch) return EPD_COMPUTE_NO_MEMORY;
+            epd_app_allocation_peak(sizeof(*b))) == EPD_RESOURCE_OK)
+            cache->batch = epd_app_alloc(sizeof(*b), EPD_APP_PSRAM);
+        if (!cache->batch) {
+            /* Reuse an already-allocated slot under memory pressure/headroom
+             * instead of failing layout with EPD_COMPUTE_NO_MEMORY. */
+            for (unsigned i = 0; i < READER_SLOTS; ++i) {
+                unsigned candidate = (index + i) % READER_SLOTS;
+                if (slots[candidate].batch) {
+                    index = candidate;
+                    cache = &slots[index];
+                    flags = READER_SEED_PAGE | READER_SEED_RECORD;
+                    break;
+                }
+            }
+            if (!cache->batch) return EPD_COMPUTE_NO_MEMORY;
+        }
     }
     if (flags) {
         do { ++next_epoch; } while (!next_epoch);

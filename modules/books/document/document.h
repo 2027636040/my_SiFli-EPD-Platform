@@ -15,7 +15,7 @@
 #define DOCUMENT_TITLE_MAX BOOKSHELF_NAME_MAX
 /* Bump whenever converter ordering, normalization, image sizing or spool
  * record construction changes. Positions refer to this content model. */
-#define DOCUMENT_CONVERSION_VERSION 14u
+#define DOCUMENT_CONVERSION_VERSION 15u
 
 /* Retained document buffers belong to the worker cache, across work credits. */
 void *document_allocate(size_t bytes);

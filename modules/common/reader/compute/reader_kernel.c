@@ -3,10 +3,36 @@
 #include <stddef.h>
 #include <string.h>
 
-static int space(unsigned char c)
+static bool space_cp(uint32_t c)
 { return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v'; }
-static int alnum(unsigned char c)
-{ return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); }
+/* Ideographs, Kana, Hangul and fullwidth forms may break between adjacent
+ * glyphs; Latin (including accented letters like á/è), Cyrillic, Greek, and
+ * word-attached punctuation stay grouped until whitespace or a CJK boundary. */
+static bool breakable_cjk(uint32_t c)
+{
+    return (c >= 0x2E80u && c <= 0x9FFFu) ||
+           (c >= 0xAC00u && c <= 0xD7AFu) ||
+           (c >= 0xF900u && c <= 0xFAFFu) ||
+           (c >= 0xFF00u && c <= 0xFFEFu) ||
+           (c >= 0x20000u && c <= 0x2FA1Fu);
+}
+static bool word_glue(uint32_t c) { return !space_cp(c) && !breakable_cjk(c); }
+static uint32_t measure_word(const epd_reader_batch_t *b, uint32_t start, uint32_t limit)
+{
+    uint32_t word_width = 0;
+    for (uint32_t at = start; at < b->length; )
+    {
+        epd_reader_glyph_t g = b->glyphs[at];
+        if (!g.bytes || g.bytes > 4 || g.bytes > b->length - at || g.width > UINT16_MAX) break;
+        if (!word_glue(g.letter)) break;
+        word_width += g.width;
+        at += g.bytes;
+        if (word_width > limit) break;
+        /* Allow breaking after an internal hyphen or em-dash. */
+        if (at > start + g.bytes && (g.letter == '-' || g.letter == 0x2014u)) break;
+    }
+    return word_width;
+}
 
 #define RUN_JUSTIFY_GAP (1u << 30)
 
@@ -30,8 +56,14 @@ static void line_begin(epd_reader_batch_t *b)
 {
     epd_reader_page_t *p = &b->page;
     bool styled = (b->paragraph.flags & EPD_PARAGRAPH_ACTIVE) != 0;
-    p->line_left = styled ? position(epd_paragraph_pixels(b->paragraph.left, font_em(b), b->width), b->width - 1) : 0;
-    uint32_t right = styled ? position(epd_paragraph_pixels(b->paragraph.right, font_em(b), b->width), b->width - p->line_left - 1) : 0;
+    uint32_t max_inset = b->width / 3;
+    p->line_left = styled ? position(epd_paragraph_pixels(b->paragraph.left, font_em(b), b->width), max_inset) : 0;
+    uint32_t right = styled ? position(epd_paragraph_pixels(b->paragraph.right, font_em(b), b->width), max_inset) : 0;
+    if (p->line_left + right > max_inset) {
+        uint32_t total = p->line_left + right;
+        p->line_left = (uint32_t)((uint64_t)p->line_left * max_inset / total);
+        right = max_inset - p->line_left;
+    }
     p->line_right = b->width - right;
     p->line_align = styled ? b->paragraph.align : EPD_ALIGN_DEFAULT;
     if (!p->line_align) p->line_align = b->style & EPD_READER_HEADING ? EPD_ALIGN_LEFT :
@@ -61,6 +93,8 @@ static void line_finish(epd_reader_batch_t *b, bool wrapped)
     if (wrapped && p->line_align == EPD_ALIGN_JUSTIFY)
         for (uint32_t i = p->line_start + 1; i < p->count; ++i)
             gaps += !!(p->runs[i].style & RUN_JUSTIFY_GAP);
+    /* Avoid stretching sparse lines (e.g., two long English words) across huge gaps. */
+    if (gaps && available > gaps * font_em(b)) gaps = 0;
     for (uint32_t i = p->line_start; i < p->count; ++i) {
         if (i > p->line_start && (p->runs[i].style & RUN_JUSTIFY_GAP)) ++seen;
         p->runs[i].x += gaps ? (uint64_t)available * seen / gaps : delta;
@@ -160,21 +194,48 @@ int epd_reader_layout(epd_reader_batch_t *b)
                 else if (glyph.letter == '\n') { line_finish(b, false); p->cursor.byte += glyph.bytes; }
                 else
                 {
-                    if (!(b->style & EPD_READER_PREFORMAT) && has_line(p) && glyph.letter < 128 &&
-                        alnum((unsigned char)glyph.letter) && (!p->cursor.byte || space((unsigned char)b->data[p->cursor.byte - 1])))
+                    if (!(b->style & EPD_READER_PREFORMAT))
                     {
-                        uint32_t word_width = 0;
-                        uint32_t available = p->line_right - p->line_left - (b->style & EPD_READER_HEADING ?
-                            epd_reader_heading_inset(b->font_height, p->line_right - p->line_left) : 0);
-                        for (uint32_t at = p->cursor.byte; at < b->length; ++at)
+                        if (glyph.letter == ' ')
                         {
-                            unsigned char c = b->data[at];
-                            if (c >= 128 || space(c)) break;
-                            if (b->glyphs[at].bytes != 1 || b->glyphs[at].width > UINT16_MAX) return -1;
-                            word_width += b->glyphs[at].width;
-                            if (word_width > available) break;
+                            if (!has_line(p) && p->cursor.byte > 0)
+                            {
+                                /* Discard stray space at the start of a wrapped line or continued page. */
+                                p->cursor.byte += glyph.bytes;
+                                if (p->cursor.byte < b->length) continue;
+                                break;
+                            }
+                            if (has_line(p))
+                            {
+                                uint32_t available = p->line_right - p->line_left - (b->style & EPD_READER_HEADING ?
+                                    epd_reader_heading_inset(b->font_height, p->line_right - p->line_left) : 0);
+                                uint32_t next_at = p->cursor.byte + glyph.bytes;
+                                uint32_t next_word = next_at < b->length ? measure_word(b, next_at, available) : 0;
+                                if (p->x + glyph.width > p->line_right ||
+                                    (next_word > 0 && next_word <= available && p->x + glyph.width + next_word > p->line_right))
+                                {
+                                    /* Wrap before appending the space so neither a trailing space
+                                     * nor a leading space on the next line distorts alignment. */
+                                    line_finish(b, true);
+                                    p->cursor.byte += glyph.bytes;
+                                    if (p->cursor.byte >= b->length) {
+                                        p->cursor.record = b->next_record;
+                                        p->cursor.byte = 0;
+                                    }
+                                    if (p->y + b->font_height > b->height) { p->done = 1; return 0; }
+                                    if (!p->cursor.byte) return 0;
+                                    continue;
+                                }
+                            }
                         }
-                        if (word_width <= available && p->x + word_width > p->line_right) line_finish(b, true);
+                        else if (has_line(p) && word_glue(glyph.letter) &&
+                            (space_cp(p->last_letter) || p->last_letter == '-' || p->last_letter == 0x2014u))
+                        {
+                            uint32_t available = p->line_right - p->line_left - (b->style & EPD_READER_HEADING ?
+                                epd_reader_heading_inset(b->font_height, p->line_right - p->line_left) : 0);
+                            uint32_t word_width = measure_word(b, p->cursor.byte, available);
+                            if (word_width <= available && p->x + word_width > p->line_right) line_finish(b, true);
+                        }
                     }
                     if (!append_letter(b, glyph)) return 0;
                     p->cursor.byte += glyph.bytes;

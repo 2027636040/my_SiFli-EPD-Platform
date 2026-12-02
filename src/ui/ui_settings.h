@@ -21,7 +21,8 @@ static inline unsigned ui_reading_line_space(unsigned line_height, unsigned inde
 
 static inline unsigned ui_reading_margin_px(unsigned index)
 {
-    static const unsigned char margin[UI_READING_LAYOUT_STEPS] = {2, 6, 10, 14, 18};
+    /* E0470A03 4.7" 684x1216 (~296.85 PPI, 11.69 px/mm): 23 px = 1.97 mm (<= 2 mm), +6 px (~0.5 mm) per step. */
+    static const unsigned char margin[UI_READING_LAYOUT_STEPS] = {23, 29, 35, 41, 47};
     return margin[index < UI_READING_LAYOUT_STEPS ? index : UI_READING_MARGIN_DEFAULT];
 }
 

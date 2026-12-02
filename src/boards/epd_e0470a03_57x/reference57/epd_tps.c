@@ -107,6 +107,22 @@ rt_err_t tps_init(uint16_t vcom_mv)
     return RT_EOK;
 }
 
+uint16_t tps_get_vcom(void) { return saved_vcom_mv; }
+
+rt_err_t tps_set_vcom(uint16_t vcom_mv)
+{
+    if (vcom_mv < 1200u || vcom_mv > 2800u) return -RT_ERROR;
+    saved_vcom_mv = vcom_mv;
+    if (!configured) return RT_EOK;
+    if (write_checked(REG_VCOM1, (saved_vcom_mv / 10) & 0xff) ||
+        write_checked(REG_VCOM2, (saved_vcom_mv / 10) >> 8))
+    {
+        configured = RT_FALSE;
+        return -RT_ERROR;
+    }
+    return RT_EOK;
+}
+
 rt_tick_t tps_disable_vcom(void)
 {
     rt_pin_write(EPD_TPS_PWRCOM_PIN, 0);

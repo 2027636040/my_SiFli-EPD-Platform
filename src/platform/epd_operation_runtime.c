@@ -350,12 +350,11 @@ size_t epd_operation_runtime_worker_pump(size_t operation_budget, size_t cold_bu
     rt_hw_interrupt_enable(level);
     if (!ready) return 0;
     sync_tasks();
-    size_t count = epd_operation_dispatch(operation_budget);
-    count += epd_cold_runtime_worker_pump(cold_budget);
-    size_t cold_count = epd_cold_state_dispatch(cold_budget);
-    count += cold_count;
-    count += epd_cold_runtime_worker_pump(cold_budget);
-    sync_tasks();
+    size_t count = 0;
+    /* Run lightweight runtime clients (resource/memory admission and activity
+     * retirement) before blocking storage/cold-state operations so interactive
+     * admission is never starved behind a synchronous flash write queued in
+     * the same wake cycle. */
     epd_memory_owner_t previous = epd_memory_owner_enter_trusted(EPD_MEMORY_OWNER_SYSTEM);
     if (previous != EPD_MEMORY_OWNER_INVALID) {
         for (unsigned i = 0; i < EPD_OPERATION_RUNTIME_CLIENTS; ++i) {
@@ -368,6 +367,15 @@ size_t epd_operation_runtime_worker_pump(size_t operation_budget, size_t cold_bu
         }
         epd_memory_owner_leave_trusted(previous);
     }
+    size_t op_count = epd_operation_dispatch(operation_budget);
+    count = op_count > SIZE_MAX - count ? SIZE_MAX : count + op_count;
+    size_t cold_pump = epd_cold_runtime_worker_pump(cold_budget);
+    count = cold_pump > SIZE_MAX - count ? SIZE_MAX : count + cold_pump;
+    size_t cold_count = epd_cold_state_dispatch(cold_budget);
+    count = cold_count > SIZE_MAX - count ? SIZE_MAX : count + cold_count;
+    cold_pump = epd_cold_runtime_worker_pump(cold_budget);
+    count = cold_pump > SIZE_MAX - count ? SIZE_MAX : count + cold_pump;
+    sync_tasks();
     return count;
 }
 static void run(void *unused)
@@ -402,7 +410,7 @@ bool epd_operation_runtime_init(void)
     }
     bool event_ready = rt_event_init(&wake_event, "opwake", RT_IPC_FLAG_FIFO) == RT_EOK;
     rt_thread_t thread = event_ready ? epd_thread_create_psram("epd_ops", run, NULL,
-                                                    RUNTIME_STACK_BYTES, 23, 10) : NULL;
+                                                    RUNTIME_STACK_BYTES, 20, 10) : NULL;
     /* Scheduling cannot enter run before publication. No user callback or I/O
      * occurs in this bounded kernel startup section. */
     rt_enter_critical();

@@ -26,8 +26,8 @@
 #define VIEW_RUNS EPD_READER_RUNS
 #define VIEW_HEIGHT (view.status.bottom - view.status.top)
 #define VIEW_BLOCK EPD_READER_BATCH
-#define VIEW_METRICS_BATCH 32u
-#define VIEW_METRICS_WINDOW 64u
+#define VIEW_METRICS_BATCH VIEW_BLOCK
+#define VIEW_METRICS_WINDOW VIEW_BLOCK
 #define VIEW_LAYOUT_AHEAD 4u
 #define VIEW_NEAR_PAGES 3u
 #define VIEW_BURST_TURN_MS 2000u
@@ -46,8 +46,8 @@
 #define VIEW_NEIGHBOR_PRIORITY 4096u
 #define VIEW_FRAME_WAIT_MS 1000u
 #define VIEW_PRESSURE_WAIT_MS 5000u
-#define VIEW_RENDER_COMMANDS 32u
-#define VIEW_RENDER_SLICE_MS 4u
+#define VIEW_RENDER_COMMANDS 256u
+#define VIEW_RENDER_SLICE_MS 12u
 #ifndef VIEW_BACKGROUND_TRACE
 #define VIEW_BACKGROUND_TRACE 0
 #endif
@@ -58,6 +58,7 @@ static epd_resource_cache_t view_resource;
 static bool view_resource_pending;
 static size_t view_resource_requested;
 static uint32_t view_resource_backend;
+static epd_activity_work_t *allocation_activity;
 static void view_resource_publish(void);
 static void view_resource_step(void);
 #define VIEW_PREVIEW_ORIGIN 0x40000000u
@@ -223,6 +224,7 @@ typedef struct view_state {
     rt_tick_t ahead_started;
     bool ahead_attempted;
     uint32_t blocked_epoch;
+    size_t blocked_available;
     uint32_t cache_begin, cache_end;
     bool cache_chapter_known;
     bool allow_pixels, allow_glyphs, glyph_turn, glyph_waited, background_paused;
@@ -255,6 +257,8 @@ typedef struct view_state {
     bool font_failed, font_metrics_ready;
     bool font_memory_blocked;
     uint32_t font_blocked_intent;
+    bool font_oom_retried;
+    uint32_t font_oom_retry_intent;
     uint32_t failed_font_id, failed_font_revision;
     reader_geometry_t failed_font_area;
     unsigned appearance;
@@ -290,6 +294,7 @@ typedef struct view_state {
     bool init_blocked;
     uint32_t init_blocked_intent;
     uint32_t init_blocked_epoch;
+    size_t init_blocked_available;
     uint32_t published_intent, published_generation;
     bool frame_published;
     bool pixels_blocked, pixels_memory_blocked, pixels_retry_ready;
@@ -302,11 +307,11 @@ typedef struct view_state {
     epd_memory_recovery_t image_recovery;
     unsigned neighbor_attempts;
     uint32_t neighbor_publication, neighbor_intent;
-    size_t neighbor_epoch;
+    size_t neighbor_epoch, neighbor_blocked_available;
     size_t window_state_charge, window_workspace_charge;
     unsigned window_attempts;
     uint32_t window_attempt_intent;
-    size_t window_attempt_epoch;
+    size_t window_attempt_epoch, window_attempt_available;
     uint32_t window_probe_revision;
     epd_memory_recovery_t window_recovery[2];
     uint32_t navigation_link, navigation_toc;
@@ -775,12 +780,17 @@ static bool page_work_allowed(const view_page_t *p)
     return !p->blocked || p->blocked_intent != view.intent ||
         (!p->blocked_required && page_required(p));
 }
+static bool font_memory_self_rescue(void);
 static int page_memory_block(view_page_t *p, const char *stage, reader_error_t error)
 {
     if (view_interrupted()) return 0;
     if (!page_work_allowed(p)) return 0;
+    bool required = page_required(p);
+    if ((error == READER_ERROR_FONT_MEMORY || error == READER_ERROR_LAYOUT_MEMORY) &&
+        required && font_memory_self_rescue())
+        return 0;
     p->blocked = true; p->blocked_intent = view.intent;
-    p->blocked_required = page_required(p);
+    p->blocked_required = required;
     if (p->blocked_required) {
         view.request_failure = error; view.request_failure_intent = view.intent;
     }
@@ -879,7 +889,9 @@ static int page_step(view_page_t *p, bool indexing, document_reader_t *reader,
         if (result == EPD_COMPUTE_OK) view.compute_spare = view.compute_job;
         else reader_compute_release(view.compute_job);
         view.compute_job = NULL; view.compute_page = NULL;
-        return result == EPD_COMPUTE_OK ? 1 : page_error(p, "layout_result", result);
+        if (result == EPD_COMPUTE_OK) return 1;
+        if (result == EPD_COMPUTE_NO_MEMORY) return page_memory_block(p, "layout_result", READER_ERROR_LAYOUT_MEMORY);
+        return page_error(p, "layout_result", result);
     }
     if (p->done) return 1;
     bool clipped = clip_page && cursor_equal(p->cursor, clip_end);
@@ -944,7 +956,8 @@ static int page_step(view_page_t *p, bool indexing, document_reader_t *reader,
             memcpy(p->data, data.text, p->record.length + 1);
             if (p->cursor.byte < p->record.length && p->cursor.byte &&
                 ((unsigned char)p->data[p->cursor.byte] & 0xc0) == 0x80) return page_error(p, "record_cursor", -1);
-            memset(p->decoded, 0, sizeof(p->decoded));
+            if (p->record.length)
+                memset(p->decoded, 0, p->record.length * sizeof(p->decoded[0]));
         }
         if (p->record.kind == DOCUMENT_METADATA) {
             p->cursor.record += sizeof(document_record_t) + p->record.length;
@@ -964,21 +977,34 @@ static int page_step(view_page_t *p, bool indexing, document_reader_t *reader,
             end += utf8_letter(p->data + end, p->record.length - end, &letter);
             ++events;
         }
-        text_limit = events ? events : 1;
-        /* Word wrapping can inspect the rest of an ASCII word beyond this slice. */
-        if (end && end < p->record.length && (unsigned char)p->data[end - 1] < 128 &&
-            !isspace((unsigned char)p->data[end - 1]))
-            while (end < p->record.length && (unsigned char)p->data[end] < 128 &&
-                   !isspace((unsigned char)p->data[end])) ++end;
+        text_limit = events ? (events > VIEW_BLOCK ? VIEW_BLOCK : events) : 1;
+        /* Word wrapping can inspect a space and the following non-CJK word beyond this slice. */
+        if (end < p->record.length) {
+            unsigned probe = end;
+            uint32_t cp = 0;
+            unsigned n = utf8_letter(p->data + probe, p->record.length - probe, &cp);
+            if (cp == ' ' && probe + n < p->record.length) probe += n;
+            while (probe < p->record.length) {
+                n = utf8_letter(p->data + probe, p->record.length - probe, &cp);
+                if (!n || cp == ' ' || cp == '\t' || cp == '\r' || cp == '\n' ||
+                    cp == '\f' || cp == '\v' ||
+                    (cp >= 0x2E80u && cp <= 0x9FFFu) || (cp >= 0xAC00u && cp <= 0xD7AFu) ||
+                    (cp >= 0xF900u && cp <= 0xFAFFu) || (cp >= 0xFF00u && cp <= 0xFFEFu) ||
+                    (cp >= 0x20000u && cp <= 0x2FA1Fu)) break;
+                probe += n;
+                if (probe - end >= 64u) break;
+            }
+            end = probe;
+        }
         if (p->prepared < end) {
-            epd_app_font_set_purpose(font_for(p->record.style),
-                target && view.selected ? EPD_COMPUTE_FOREGROUND : EPD_COMPUTE_BACKGROUND);
             unsigned wanted = view.preview_cache_active ? view.preview_page : view.wanted;
             unsigned distance = view.prefetch_number > wanted ?
                 view.prefetch_number - wanted : wanted - view.prefetch_number;
             bool near = view.selected && p == view.prefetch &&
                 !view.preview_back_scanning && (distance <= 3 ||
                 (view.direction >= 0 && view.prefetch_number > wanted && distance == VIEW_LAYOUT_AHEAD));
+            epd_app_font_set_purpose(font_for(p->record.style),
+                (target || near) && view.selected ? EPD_COMPUTE_FOREGROUND : EPD_COMPUTE_BACKGROUND);
             int ready = near ?
                 epd_app_font_prepare_text_preview(font_for(p->record.style), p->data + p->prepared,
                     end - p->prepared) :
@@ -992,6 +1018,10 @@ static int page_step(view_page_t *p, bool indexing, document_reader_t *reader,
         for (unsigned i = 0; i < VIEW_METRICS_BATCH && p->measured < end; ++i)
         {
             int decoded = decode_at(p, p->measured, trace);
+            if (!decoded && target) {
+                rt_thread_yield();
+                decoded = decode_at(p, p->measured, trace);
+            }
             if (decoded <= 0) {
                 if (!decoded && trace) { p->wait_started = rt_tick_get(); p->wait_kind = 2; }
                 return decoded;
@@ -1015,7 +1045,11 @@ static int page_step(view_page_t *p, bool indexing, document_reader_t *reader,
     reader_compute_job_t *job = view.compute_spare;
     view.compute_spare = NULL;
     if (!job) job = compute_acquire(&result);
-    if (!job) return result == EPD_COMPUTE_BUSY ? 0 : page_error(p, "layout_create", result);
+    if (!job) {
+        if (result == EPD_COMPUTE_BUSY) return 0;
+        if (result == EPD_COMPUTE_NO_MEMORY) return page_memory_block(p, "layout_create", READER_ERROR_LAYOUT_MEMORY);
+        return page_error(p, "layout_create", result);
+    }
     epd_reader_batch_t *batch = reader_compute_data(job);
     if (!epd_reader_page_copy(&batch->page, (const epd_reader_page_t *)p))
     { reader_compute_release(job); return page_error(p, "layout_input", -1); }
@@ -1056,6 +1090,28 @@ static int page_step(view_page_t *p, bool indexing, document_reader_t *reader,
     view.compute_traced = trace;
     if (trace) view.compute_started = rt_tick_get();
     reader_compute_submit_target(job, target && view.selected);
+    if (reader_compute_poll(job, &result)) {
+        if (view.compute_traced) view.trace_layout_ticks += rt_tick_get() - view.compute_started;
+        view.compute_traced = false;
+        epd_reader_batch_t *done_batch = reader_compute_data(job);
+        if (result == EPD_COMPUTE_OK && done_batch->generation == p->generation) {
+            if (!epd_reader_page_copy((epd_reader_page_t *)p, &done_batch->page))
+                result = EPD_COMPUTE_COMPONENT_ERROR;
+            if (clip_page && done_batch->kind == EPD_READER_EOF)
+                p->eof = false;
+            if (p->cursor.record != p->loaded) p->has_record = false;
+            if (p->done && p->read_request) {
+                document_record_cancel(p->read_request);
+                p->read_request = NULL;
+            }
+        } else if (result == EPD_COMPUTE_OK) result = EPD_COMPUTE_COMPONENT_ERROR;
+        if (result == EPD_COMPUTE_OK) view.compute_spare = job;
+        else reader_compute_release(job);
+        view.compute_job = NULL; view.compute_page = NULL;
+        if (result == EPD_COMPUTE_OK) return 1;
+        if (result == EPD_COMPUTE_NO_MEMORY) return page_memory_block(p, "layout_result", READER_ERROR_LAYOUT_MEMORY);
+        return page_error(p, "layout_result", result);
+    }
     return 0;
 }
 
@@ -1220,6 +1276,7 @@ static bool fonts_ready(void)
             return false;
         }
         if (normal == EPD_APP_FONT_NO_MEMORY || oblique == EPD_APP_FONT_NO_MEMORY) {
+            if (view.selected && font_memory_self_rescue()) return false;
             view.font_memory_blocked = true; view.font_blocked_intent = view.intent;
             if (view.selected) {
                 view.request_failure = READER_ERROR_FONT_MEMORY; view.request_failure_intent = view.intent;
@@ -1474,10 +1531,23 @@ static epd_memory_recovery_result_t core_initialize_recover(size_t peak, bool fa
     /* UI input and suspend/resume replace the activity credit. Revalidate
      * admission under that credit without restarting the deadline or pressure. */
     if (view.init_recovery.used) {
-        view.init_recovery.owner = epd_memory_owner_current();
+        epd_activity_demand_t demand;
+        if (allocation_activity && epd_activity_work_demand(allocation_activity, &demand) &&
+            demand.credit != EPD_MEMORY_OWNER_INVALID)
+            view.init_recovery.owner = demand.credit;
+        else
+            view.init_recovery.owner = epd_memory_owner_current();
         if (failed) return epd_memory_recovery_failed(&view.init_recovery);
     }
     return view_memory_recover(&view.init_recovery, peak, failed);
+}
+static bool init_blocked_active(const view_state_t *owner, uint32_t intent)
+{
+    if (!owner->init_blocked || owner->init_blocked_intent != intent) return false;
+    if (epd_memory_capacity_epoch() == owner->init_blocked_epoch) return true;
+    /* Closing our own speculative nearby credit bumps capacity_epoch without
+     * freeing usable physical PSRAM; require real heap gain before retrying. */
+    return epd_app_psram_available() <= owner->init_blocked_available + 65536u;
 }
 static bool core_initialize_failed(size_t peak, bool allocation_failed)
 {
@@ -1487,6 +1557,9 @@ static bool core_initialize_failed(size_t peak, bool allocation_failed)
         epd_memory_recovery_result_t result = core_initialize_recover(peak, true);
         if (result != EPD_MEMORY_RECOVERY_DENIED) return false;
     }
+    size_t avail = epd_app_psram_available();
+    if (!view.init_blocked || view.init_blocked_intent != view.intent || avail > view.init_blocked_available)
+        view.init_blocked_available = avail;
     view.init_blocked = true; view.init_blocked_intent = view.intent;
     view.init_blocked_epoch = epd_memory_capacity_epoch();
     if (view.selected) { view.init_attempted = true; fail(READER_ERROR_LAYOUT_MEMORY); }
@@ -1494,9 +1567,7 @@ static bool core_initialize_failed(size_t peak, bool allocation_failed)
 }
 static bool core_initialize(void)
 {
-    uint32_t epoch = epd_memory_capacity_epoch();
-    if (view.init_blocked && !view.selected && view.init_blocked_intent == view.intent &&
-        epoch == view.init_blocked_epoch) return false;
+    if (!view.selected && init_blocked_active(state, view.intent)) return false;
     size_t required = (view.counting_only ? 1u : 4u) * sizeof(view_page_t) +
         sizeof(epd_reader_batch_t) + (view.counting_only ? 0u : 256u * sizeof(*view.pages)) + 512u;
     /* Selection is updated before primary_state during a chapter handoff. */
@@ -1672,9 +1743,29 @@ static void images_cancel_pending(void)
  * several images. A wait with no submitted decoder must have its own deadline. */
 static int image_memory_room(size_t bytes, bool required)
 {
+    static const void *opt_document;
+    static uint32_t opt_intent, opt_layout;
+    static size_t opt_failed_bytes, opt_failed_available;
     size_t extra = bytes + sizeof(view_image_t) + 64u;
-    if (image_bytes <= DOCUMENT_IMAGE_CACHE_BYTES - bytes && view_memory_room(extra)) return 1;
-    if (!required) return -3;
+    if (!required && opt_failed_bytes && opt_document == view.document &&
+        opt_intent == view.intent && opt_layout == view.layout &&
+        bytes >= opt_failed_bytes && epd_app_psram_available() <= opt_failed_available)
+        return -3;
+    if (image_bytes <= DOCUMENT_IMAGE_CACHE_BYTES - bytes && view_memory_room(extra)) {
+        if (!required) opt_failed_bytes = 0;
+        return 1;
+    }
+    if (!required) {
+        if (image_bytes <= DOCUMENT_IMAGE_CACHE_BYTES - bytes) {
+            size_t available = epd_app_psram_available();
+            if (opt_document != view.document || opt_intent != view.intent || opt_layout != view.layout ||
+                !opt_failed_bytes || bytes < opt_failed_bytes || available > opt_failed_available) {
+                opt_document = view.document; opt_intent = view.intent; opt_layout = view.layout;
+                opt_failed_bytes = bytes; opt_failed_available = available;
+            }
+        }
+        return -3;
+    }
     if (!view.image_memory_reclaimed || view.image_memory_intent != view.intent ||
         view.image_memory_layout != view.layout) {
         view.image_memory_reclaimed = true;
@@ -1900,8 +1991,17 @@ static void cache_sync(void)
         view.preview_back_ready = false;
     }
     reader_page_cache_window(&view.cache, wanted, view.cache_begin, view.cache_end);
-    if (view.cache_blocked != UINT_MAX && epd_memory_capacity_epoch() != view.blocked_epoch)
+    if (view.cache_blocked != UINT_MAX && epd_memory_capacity_epoch() != view.blocked_epoch &&
+        epd_app_psram_available() > view.blocked_available + 32768u)
         view.cache_blocked = UINT_MAX;
+}
+static void cache_block_set(unsigned number)
+{
+    size_t avail = epd_app_psram_available();
+    if (view.cache_blocked == UINT_MAX || avail > view.blocked_available)
+        view.blocked_available = avail;
+    view.cache_blocked = number;
+    view.blocked_epoch = epd_memory_capacity_epoch();
 }
 static reader_cached_page_t *cache_store(unsigned number, view_page_t *page)
 {
@@ -1927,8 +2027,7 @@ static reader_cached_page_t *cache_store(unsigned number, view_page_t *page)
         if (view.cache_blocked == UINT_MAX)
             rt_kprintf("reader cache full page=%u pages=%u bytes=%u free=%u\n",
                 number + 1, view.cache.count, (unsigned)view.cache.bytes, (unsigned)epd_app_psram_available());
-        view.cache_blocked = number;
-        view.blocked_epoch = epd_memory_capacity_epoch();
+        cache_block_set(number);
     }
     return p;
 }
@@ -2023,6 +2122,12 @@ static bool cache_warm(void)
             if ((uint32_t)run->text + run->bytes > p->bytes) ready = -1;
             else ready = epd_app_font_prepare_text(font_for(run->style),
                 reader_page_cache_text(p) + run->text, run->bytes, true);
+            if (ready == EPD_APP_FONT_NO_MEMORY) {
+                view.allow_glyphs = false;
+                ++p->warm_failed;
+                ++view.work_glyph_calls;
+                break;
+            }
             if (ready < 0) ++p->warm_failed;
             ++view.work_glyph_calls;
         }
@@ -2127,7 +2232,9 @@ static bool preview_back_begin(void)
     if (view.turn_pending < 0) preview_back_discard();
     view.preview_back_scanning = true;
     view.preview_back_exact = exact;
-    view.preview_back_eof = exact && visited.eof;
+    view.preview_back_eof = exact ? visited.eof :
+        (view.progress.complete && !view.progress.result &&
+         end.record == view.progress.end && !end.byte);
     view.preview_back_seeking = !exact && !view.sparse_stride && start < low;
     view.preview_back_scan = start; view.preview_back_low = low;
     view.preview_back_headers = 0; view.preview_back_seek_ticks = 0;
@@ -2200,7 +2307,21 @@ static void preview_back_finish(void)
             if (!target) { preview_back_stop(false); return; }
         }
     }
+    if (target && page->count && view.preview_back_blocked) {
+        page_reset(view.building, page->start);
+        epd_reader_page_copy((epd_reader_page_t *)view.building, (epd_reader_page_t *)page);
+    }
     if (target && cursor_equal(next, view.preview_back_end) && page->count) {
+        bool trailing_eof = !view.preview_back_exact && view.preview_back_eof &&
+            view.progress.complete && !view.progress.result &&
+            (next.record < view.progress.end || next.byte);
+        if (trailing_eof) {
+            page->eof = true;
+            reader_cached_page_t *last = !view.preview_back_blocked ?
+                reader_page_cache_find(&view.cache, view.preview_back_base - 1, view.layout) : NULL;
+            if (last && cursor_equal((document_cursor_t){last->start.record, last->start.byte}, page->start))
+                last->eof = true;
+        }
         view.preview_back_scanning = false;
         view.preview_back_exact = view.preview_back_eof = false;
         view.preview_page = view.preview_back_base - 1;
@@ -2210,7 +2331,7 @@ static void preview_back_finish(void)
          * A saved chapter index can start this scan at the last page. */
         view.preview_back_ready = back >= 3 || window_start(state, page->start);
         view.anchor = page->start; view.restoring = true; view.turn_pending = 0;
-        view.preview_clipped = true; view.preview_end = next;
+        view.preview_clipped = !page->eof; view.preview_end = next;
         view.prefetch = view.building; view.building = page;
         view.prefetch_number = UINT_MAX;
         page_reset(view.prefetch, (document_cursor_t){UINT32_MAX, 0});
@@ -2218,17 +2339,76 @@ static void preview_back_finish(void)
         return;
     }
     if (cursor_equal(next, view.preview_back_end) || page->eof) {
-        if (target && !page->count && !page->start.record && !page->start.byte &&
-            cursor_equal(next, view.preview_back_end) && view.display->count &&
-            view.display_layout == view.layout && cursor_equal(view.display->start, next)) {
-            /* A metadata-only prefix has no preceding reading page. */
-            preview_back_stop(false);
-            view.segment_turns = view.turn_remaining - 1;
-            view.turn_remaining = view.turn_pending = 0;
-            page_reset(view.building, view.anchor);
-            epd_reader_page_copy((epd_reader_page_t *)view.building, (epd_reader_page_t *)view.display);
-            view.display_pending = false;
-            return;
+        if (target && !page->count && cursor_equal(next, view.preview_back_end)) {
+            reader_cached_page_t *last = !view.preview_back_blocked ?
+                reader_page_cache_find(&view.cache, view.preview_back_base - 1, view.layout) : NULL;
+            bool has_cached = last && last->count &&
+                cursor_equal((document_cursor_t){last->end.record, last->end.byte}, page->start);
+            bool has_saved = !has_cached && view.preview_back_blocked && view.building->count &&
+                cursor_equal(view.building->cursor, page->start);
+            bool at_end = (!view.preview_back_exact && view.preview_back_eof) ||
+                (view.progress.complete && !view.progress.result &&
+                 view.preview_back_end.record == view.progress.end && !view.preview_back_end.byte);
+            if (has_cached || has_saved) {
+                /* Trailing metadata or empty records after the last visible page
+                 * do not form another reading page; recover the preceding page. */
+                if (has_cached) {
+                    page_reset(view.building, (document_cursor_t){last->start.record, last->start.byte});
+                    reader_page_cache_load(last, (epd_reader_page_t *)view.building);
+                    if (at_end) last->eof = true;
+                }
+                if (at_end) view.building->eof = true;
+                view.preview_back_scanning = false;
+                view.preview_back_exact = view.preview_back_eof = false;
+                view.preview_page = view.preview_back_base - 1;
+                unsigned ahead, back;
+                reader_page_cache_span(&view.cache, view.preview_page, view.layout, &ahead, &back);
+                view.preview_back_ready = back >= 3 || window_start(state, view.building->start);
+                view.anchor = view.building->start; view.restoring = true; view.turn_pending = 0;
+                view.preview_clipped = !view.building->eof; view.preview_end = view.building->cursor;
+                view.prefetch_number = UINT_MAX;
+                page_reset(view.prefetch, (document_cursor_t){UINT32_MAX, 0});
+                target_finish();
+                return;
+            }
+            if (page->start.record || page->start.byte) {
+                /* A trailing metadata/empty tail exceeded one reverse window:
+                 * step back past it instead of failing the reverse entry. */
+                document_cursor_t earlier = page->start;
+                preview_back_stop(false);
+                view.preview_back_ready = false;
+                view.anchor = earlier;
+                if (preview_back_begin()) {
+                    if (at_end && !view.preview_back_exact) view.preview_back_eof = true;
+                    return;
+                }
+            }
+            if (!page->start.record && !page->start.byte) {
+                if (view.display->count && view.display_layout == view.layout &&
+                    cursor_equal(view.display->start, next)) {
+                    /* A metadata-only prefix has no preceding reading page. */
+                    preview_back_stop(false);
+                    view.segment_turns = view.turn_remaining - 1;
+                    view.turn_remaining = view.turn_pending = 0;
+                    page_reset(view.building, view.anchor);
+                    epd_reader_page_copy((epd_reader_page_t *)view.building, (epd_reader_page_t *)view.display);
+                    view.display_pending = false;
+                    return;
+                }
+                if (!view.display->count && view.selected) {
+                    /* An empty/metadata-only spine entered in reverse advances
+                     * past this chapter cleanly instead of surfacing a read error. */
+                    page->eof = true;
+                    page_reset(view.building, page->start);
+                    epd_reader_page_copy((epd_reader_page_t *)view.building, (epd_reader_page_t *)page);
+                    preview_back_stop(false);
+                    view.anchor = (document_cursor_t){0, 0};
+                    view.segment_turns = view.turn_remaining - 1;
+                    view.turn_remaining = view.turn_pending = 0;
+                    view.display_pending = false;
+                    return;
+                }
+            }
         }
         if (target) { preview_back_stop(true); return; }
         view.preview_back_scanning = false; view.preview_back_ready = true;
@@ -2304,8 +2484,7 @@ static void preview_prefetch_finish(void)
 {
     if (view.preview_back_scanning) { preview_back_finish(); return; }
     if (!cache_store(view.prefetch_number, view.prefetch)) {
-        view.cache_blocked = view.prefetch_number;
-        view.blocked_epoch = epd_memory_capacity_epoch();
+        cache_block_set(view.prefetch_number);
     }
     if (view.selected && view.prefetch_number >= view.preview_page &&
         view.prefetch_number - view.preview_page <= 3)
@@ -2576,13 +2755,11 @@ static bool compute_one(bool foreground)
         else if (p == view.prefetch) {
             if (view.preview && view.preview_cache_active) {
                 if (result < 0) {
-                    view.cache_blocked = view.prefetch_number;
-                    view.blocked_epoch = epd_memory_capacity_epoch();
+                    cache_block_set(view.prefetch_number);
                     if (view.preview_back_scanning) preview_back_stop(true);
                 } else if (p->done && !view.background_paused) preview_prefetch_finish();
             } else if (result < 0 || (p->done && !cursor_equal(p->cursor, view.pages[view.prefetch_number + 1]))) {
-                view.cache_blocked = view.prefetch_number;
-                view.blocked_epoch = epd_memory_capacity_epoch();
+                cache_block_set(view.prefetch_number);
                 rt_kprintf("reader prefetch page=%u error=layout\n", view.prefetch_number + 1);
                 view.prefetch_number = UINT_MAX;
                 page_reset(p, (document_cursor_t){UINT32_MAX, 0});
@@ -2658,7 +2835,7 @@ static bool compute_one(bool foreground)
             if (page_runnable(view.prefetch)) {
                 int result = near_page_step();
                 if (result < 0) {
-                    view.cache_blocked = number; view.blocked_epoch = epd_memory_capacity_epoch();
+                    cache_block_set(number);
                 } else if (view.prefetch->done) preview_prefetch_finish();
                 return result > 0;
             }
@@ -2702,7 +2879,7 @@ static bool compute_one(bool foreground)
                 if (cursor_equal(view.prefetch->cursor, view.pages[number + 1]))
                     cache_store(number, view.prefetch);
                 else {
-                    view.cache_blocked = number; view.blocked_epoch = epd_memory_capacity_epoch();
+                    cache_block_set(number);
                     view.prefetch_number = UINT_MAX;
                     page_reset(view.prefetch, (document_cursor_t){UINT32_MAX, 0});
                 }
@@ -2710,7 +2887,7 @@ static bool compute_one(bool foreground)
             }
             int result = near_page_step();
             if (result < 0) {
-                view.cache_blocked = number; view.blocked_epoch = epd_memory_capacity_epoch();
+                cache_block_set(number);
                 rt_kprintf("reader prefetch page=%u error=read\n", number + 1);
                 view.prefetch_number = UINT_MAX;
                 page_reset(view.prefetch, (document_cursor_t){UINT32_MAX, 0});
@@ -3056,8 +3233,11 @@ struct view_frame {
     rt_tick_t requested_at, ready_at, preparation_started, resources_at, completed_at;
     unsigned pin_run, pin_byte, render_run, render_byte, render_row;
     unsigned pin_ready_pass, pin_ready_peak;
+    unsigned pin_wait_run, pin_wait_byte;
+    const lv_font_t *pin_wait_font;
+    uint32_t pin_wait_letter;
     rt_tick_t pin_progress_at;
-    bool pin_recovery_used, pin_creating;
+    bool pin_recovery_used, pin_creating, pin_waiting;
     int32_t render_x;
     unsigned appearance;
     bool render_struck, render_guided, full_picture;
@@ -3112,7 +3292,7 @@ static unsigned leading_pixel_pages(void)
     rt_enter_critical();
     bool burst = mailbox.burst;
     rt_exit_critical();
-    return burst ? VIEW_NEAR_PAGES : 1u;
+    return burst ? VIEW_NEAR_PAGES : 2u;
 }
 typedef struct {
     epd_compute_buffer_t pixels;
@@ -3136,6 +3316,7 @@ static struct {
     bool paused, pending, configuration_failed, appearance_pending;
     unsigned requested_appearance;
     int turn_delta;
+    int queued_turns;
     rt_tick_t last_turn;
     bool last_turn_valid;
     uint32_t font_id, font_revision;
@@ -3152,7 +3333,7 @@ static struct {
     view_frame_t *origin;
     view_command_t command;
     uint32_t session;
-    bool opening;
+    bool opening, admission_retried;
 #if defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED
     uint16_t trace_flags;
     epd_resource_activity_t trace_activity;
@@ -3600,9 +3781,11 @@ static bool frame_spare_keep(view_frame_t *frame)
 #if defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED
     epd_compute_buffer_t retained = {0};
 #endif
+    size_t psram_free = epd_app_psram_available();
     rt_enter_critical();
     frame_spare_t *slot = &frame_spare;
     if (slot->pixels.data && frame_spare_extra &&
+        psram_free >= 2u * 1024u * 1024u &&
         frame_spare_extra->pixels.capacity < slot->pixels.capacity)
         slot = frame_spare_extra;
     bool keep = mailbox.thread && !mailbox.stop && !mailbox.suspended && !mailbox.replace &&
@@ -3971,18 +4154,25 @@ static void frame_reclaim_note(const view_frame_t *victim, const view_state_t *a
 static bool frame_reclaim_layout(size_t bytes, unsigned request_priority)
 {
     while (!bytes || !view_memory_room(bytes)) {
-        unsigned score = frame_retention_distance(request_priority);
-        if (bytes && score < 3) score = 3;
+        unsigned min_dist = frame_retention_distance(request_priority);
+        if (bytes && min_dist < 3) min_dist = 3;
+        unsigned best_dist = 0, best_rank = 0;
         view_frame_t **victim = NULL;
         view_state_t *contexts[7]; unsigned context_count = window_contexts(primary_state, contexts);
         for (unsigned i = 0; i < context_count; ++i)
             for (view_frame_t **at = &contexts[i]->frames; *at; at = &(*at)->next) {
                 rt_enter_critical(); unsigned references = (*at)->references; rt_exit_critical();
-                unsigned priority = frame_retention_distance(frame_distance(*at));
-                if (references == 1 && priority > score) { victim = at; score = priority; }
+                if (references != 1) continue;
+                unsigned rank = frame_distance(*at);
+                unsigned dist = frame_retention_distance(rank);
+                if (dist <= min_dist) continue;
+                if (!victim || dist > best_dist || (dist == best_dist && rank > best_rank)) {
+                    victim = at; best_dist = dist; best_rank = rank;
+                }
             }
         if (!victim) { if (window_reclaim(request_priority)) continue; return false; }
         view_frame_t *old = *victim; *victim = old->next;
+        if (!bytes) old->discard_pixels = true;
         frame_reclaim_note(old, state, window_number(state), request_priority, "layout");
         frame_release(old);
         if (!bytes) return true;
@@ -3992,27 +4182,36 @@ static bool frame_reclaim_layout(size_t bytes, unsigned request_priority)
 static bool frame_reclaim_pages(size_t bytes)
 {
     view_state_t *contexts[7]; unsigned context_count = window_contexts(primary_state, contexts);
-    for (unsigned i = 0; i < context_count && (!bytes || !view_memory_room(bytes)); ++i) {
+    size_t freed = 0, step = bytes > 65536u ? 65536u : 0;
+    bool pending_check = false;
+    for (unsigned i = 0; i < context_count; ++i) {
         view_state_t *owner = contexts[i];
         if (!owner) continue;
         unsigned wanted = owner->preview_cache_active ? owner->preview_page : owner->wanted;
         reader_page_cache_t *cache = &owner->cache;
         reader_cached_page_t **at = &cache->first;
-        while (*at && (!bytes || !view_memory_room(bytes))) {
+        while (*at) {
             reader_cached_page_t *page = *at;
             unsigned distance = page->number > wanted ? page->number - wanted : wanted - page->number;
             if (page->layout == owner->layout && distance <= 3) { at = &page->next; continue; }
+            size_t page_bytes = page->allocation ? page->allocation : sizeof(*page);
             reader_page_cache_remove(cache, page); cache->window_dirty = true;
             if (!bytes) return true;
+            freed += page_bytes;
+            pending_check = true;
+            if (freed >= step) {
+                if (view_memory_room(bytes)) return true;
+                freed = 0;
+                pending_check = false;
+            }
         }
     }
-    return bytes && view_memory_room(bytes);
+    return bytes && pending_check && view_memory_room(bytes);
 }
 static size_t frame_storage_minimum(const view_frame_t *frame)
 {
     return ((frame->image.data_size + 31u) & ~(size_t)31u) + 31u + VIEW_RENDER_WORKSPACE;
 }
-static epd_activity_work_t *allocation_activity;
 static bool frame_nearby_growth(const view_frame_t *frame)
 {
     if (!allocation_activity || frame_retention_distance(frame_distance(frame)) > 3) return false;
@@ -4201,6 +4400,29 @@ static view_frame_t **frame_pixel_victim(const view_frame_t *incoming, bool matc
             unsigned priority = frame_distance(old);
             if (frame_retention_distance(priority) > 3 && frame_bitmap_less_useful(priority, score)) {
                 victim = at; score = priority;
+            }
+        }
+    return victim;
+}
+/* Emergency reclaim for font/pressure starvation: may evict idle pre-rendered
+ * neighbor frames (distance 3 -> 2 -> 1), never distance 0 or UI-bound frames. */
+static view_frame_t **frame_emergency_pixel_victim(const view_frame_t *incoming)
+{
+    unsigned best_dist = 0, best_priority = 0;
+    view_frame_t **victim = NULL;
+    view_state_t *contexts[7]; unsigned context_count = window_contexts(primary_state ? primary_state : state, contexts);
+    for (unsigned i = 0; i < context_count; ++i)
+        for (view_frame_t **at = &contexts[i]->frames; *at; at = &(*at)->next) {
+            view_frame_t *old = *at;
+            if (old == incoming) continue;
+            rt_enter_critical(); unsigned references = old->references; rt_exit_critical();
+            if (references != 1 || !old->complete || old->renderer || old->backing || !old->pixels.data ||
+                old->cold.first) continue;
+            unsigned priority = frame_distance(old);
+            unsigned dist = frame_retention_distance(priority);
+            if (!dist) continue;
+            if (!victim || dist > best_dist || (dist == best_dist && priority > best_priority)) {
+                victim = at; best_dist = dist; best_priority = priority;
             }
         }
     return victim;
@@ -4426,7 +4648,12 @@ static int frame_glyph_progress(view_frame_t *frame, bool required)
     }
     frame->pin_ready_pass = frame->pin_run = frame->pin_byte = 0;
     frame->pins_pending = false;
-    if (elapsed_ms(frame->pin_progress_at) < VIEW_PRESSURE_WAIT_MS) return 0;
+    if (elapsed_ms(frame->pin_progress_at) < VIEW_PRESSURE_WAIT_MS) {
+        if (frame->pin_wait_font) frame->pin_waiting = true;
+        return 0;
+    }
+    frame->pin_wait_font = NULL;
+    frame->pin_waiting = false;
     /* Repeating a scan is not progress. Preserve the reusable spare, but
      * release a further idle bitmap if glyph preparation needs real space. */
     if (!required) {
@@ -4434,9 +4661,14 @@ static int frame_glyph_progress(view_frame_t *frame, bool required)
     }
     if (frame->owner == primary_state && !frame->pin_recovery_used) {
         frame->pin_recovery_used = true;
+        rt_enter_critical(); size_t before_spare = frame_bytes; rt_exit_critical();
+        frame_spare_clear("glyph_wait", true);
+        rt_enter_critical(); bool spare_released = frame_bytes < before_spare; rt_exit_critical();
+        if (spare_released) { frame->pin_progress_at = rt_tick_get(); return 0; }
         view_frame_t **victim;
-        while ((victim = frame_pixel_victim(frame, false)) != NULL) {
+        while ((victim = frame_emergency_pixel_victim(frame)) != NULL) {
             view_frame_t *old = *victim; *victim = old->next;
+            old->discard_pixels = true;
             frame_reclaim_note(old, frame->owner, frame->number, frame_distance(frame), "glyph_wait");
             rt_enter_critical(); size_t before = frame_bytes; rt_exit_critical();
             frame_release(old);
@@ -4481,6 +4713,21 @@ static int frame_render(view_frame_t *frame, bool required)
     rt_tick_t started = rt_tick_get();
     unsigned operations = 0;
     if (!frame->resources_ready) {
+        if (frame->pin_waiting && frame->pin_wait_font) {
+            int ready = epd_app_font_glyph_ready(frame->pin_wait_font, frame->pin_wait_letter, 0, true);
+            if (ready == 0) {
+                if (elapsed_ms(frame->pin_progress_at) < VIEW_PRESSURE_WAIT_MS) return 0;
+                frame->pin_wait_font = NULL;
+                frame->pin_waiting = false;
+                return frame_glyph_progress(frame, required);
+            }
+            frame->pin_wait_font = NULL;
+            frame->pin_waiting = false;
+            frame->pin_run = frame->pin_wait_run;
+            frame->pin_byte = frame->pin_wait_byte;
+            frame->pin_ready_pass = 0;
+            frame->pin_progress_at = rt_tick_get();
+        }
         while (frame->pin_run < frame->page.count) {
             const view_run_t *run = &frame->page.runs[frame->pin_run];
             if ((unsigned)run->text + run->bytes > frame->page.bytes) return -1;
@@ -4497,6 +4744,11 @@ static int frame_render(view_frame_t *frame, bool required)
                 if (letter == '\t') letter = ' ';
                 int pinned = epd_app_font_page_pin(frame->pins, font, letter, 0, true);
                 if (pinned == EPD_APP_FONT_NO_MEMORY) {
+                    if (required && font_memory_self_rescue()) {
+                        frame->pin_byte = pin_byte;
+                        frame->pin_progress_at = rt_tick_get();
+                        return 0;
+                    }
                     frame_admission_error(frame, "glyph_pin", pinned, 0); return -3;
                 }
                 if (pinned == EPD_APP_FONT_PIN_PENDING) {
@@ -4507,21 +4759,29 @@ static int frame_render(view_frame_t *frame, bool required)
                 if (pinned < 0) {
                     int ready = epd_app_font_glyph_ready(font, letter, 0, true);
                     if (ready == EPD_APP_FONT_NO_MEMORY) {
+                        if (required && font_memory_self_rescue()) {
+                            frame->pin_byte = pin_byte;
+                            frame->pin_progress_at = rt_tick_get();
+                            return 0;
+                        }
                         frame_admission_error(frame, "glyph_ready", ready, 0); return -3;
                     }
                     if (ready < 0) return -1;
                     frame_admission_error(frame, "glyph_pin", pinned, 0);
                     return frame_memory_failure(frame, "glyph_pin");
                 }
-                int ready = epd_app_font_glyph_ready(font, letter, 0, true);
-                if (ready == EPD_APP_FONT_NO_MEMORY) {
-                    frame_admission_error(frame, "glyph_ready", ready, 0); return -3;
+                if (!pinned) {
+                    if (!frame->pins_pending) {
+                        frame->pin_wait_run = frame->pin_run;
+                        frame->pin_wait_byte = pin_byte;
+                        frame->pin_wait_font = font;
+                        frame->pin_wait_letter = letter;
+                    }
+                    frame->pins_pending = true;
                 }
-                if (ready < 0) return -1;
-                if (!ready) frame->pins_pending = true;
                 else ++frame->pin_ready_pass;
             }
-            if (++operations >= 32u || elapsed_ms(started) >= VIEW_RENDER_SLICE_MS) return 0;
+            if (++operations >= 512u || elapsed_ms(started) >= VIEW_RENDER_SLICE_MS) return 0;
         }
         if (frame->pins_pending) {
             return frame_glyph_progress(frame, required);
@@ -4539,9 +4799,12 @@ static int frame_render(view_frame_t *frame, bool required)
         if (admitted <= 0) return admitted;
     }
     operations = 0;
+    started = rt_tick_get();
+    unsigned render_cmd_limit = required ? 512u : VIEW_RENDER_COMMANDS;
+    unsigned render_slice_ms = required ? 40u : VIEW_RENDER_SLICE_MS;
     for (;;) {
         if (render_cancelled(frame)) return -2;
-        if (operations >= VIEW_RENDER_COMMANDS || (operations && elapsed_ms(started) >= VIEW_RENDER_SLICE_MS)) {
+        if (operations >= render_cmd_limit || (operations && elapsed_ms(started) >= render_slice_ms)) {
             int result = render_flush(frame);
             if (render_cancelled(frame)) return -2;
             return result == EPD_COMPUTE_OK ? 0 : -1;
@@ -4778,11 +5041,17 @@ static bool optional_pixels_ready_for(unsigned number)
 static void optional_pixels_block(int result, unsigned number)
 {
     size_t available = epd_app_psram_available();
+    bool spare_present = false;
+    for (view_frame_t *f = view.frames; f; f = f->next)
+        if (f->layout == view.layout && frame_spare_available(f)) { spare_present = true; break; }
     /* Keep the high-water mark across unsuccessful attempts. Closing the new
      * activity or its temporary frame cannot manufacture another retry. */
     if (!view.pixels_memory_blocked || view.pixels_blocked_intent != view.intent ||
         available > view.pixels_blocked_available) view.pixels_blocked_available = available;
-    view.pixels_blocked = true; view.pixels_memory_blocked = result == -3;
+    /* If a matching spare buffer already existed when this optional page
+     * failed with -3 (e.g. image/glyph memory shortage), do not let
+     * optional_pixels_ready_for() immediately re-wake on that same spare. */
+    view.pixels_blocked = true; view.pixels_memory_blocked = result == -3 && !spare_present;
     view.pixels_retry_ready = false;
     view.pixels_blocked_intent = view.intent;
     view.pixels_blocked_priority = frame_priority(state, number);
@@ -4915,7 +5184,8 @@ static void frame_prepare(void)
         }
         return;
     }
-    view.pixels_blocked = view.pixels_memory_blocked = view.pixels_retry_ready = false;
+    if (!view.pixels_blocked || view.pixels_memory_blocked || view.pixels_blocked_intent != view.intent)
+        view.pixels_blocked = view.pixels_memory_blocked = view.pixels_retry_ready = false;
     /* A seek can assign the same window page number to a different cursor.
      * Keep one cached frame per slot; the UI retains its own reference until
      * it has finished displaying the superseded frame. */
@@ -5068,8 +5338,7 @@ static bool window_work_allowed(void)
 {
     if (view.failure || request_memory_failed(state) ||
         (view.font_memory_blocked && view.font_blocked_intent == view.intent)) return false;
-    if (view.init_blocked && view.init_blocked_intent == view.intent &&
-        epd_memory_capacity_epoch() == view.init_blocked_epoch) return false;
+    if (init_blocked_active(state, view.intent)) return false;
     if (!view.status.ready && ((view.building && !page_work_allowed(view.building)) ||
         (view.index && !page_work_allowed(view.index)))) return false;
     return true;
@@ -5200,11 +5469,15 @@ static bool window_prepare(view_state_t *current, bool pixels)
             epd_memory_recovery_t *recovery = &parent->window_recovery[slot];
             if (parent->window_attempt_intent != current->intent) {
                 parent->window_attempt_intent = current->intent; parent->window_attempts = 0;
+                parent->window_attempt_available = 0;
                 memset(parent->window_recovery, 0, sizeof(parent->window_recovery));
             }
             size_t epoch = epd_memory_capacity_epoch();
-            if (epoch != parent->window_attempt_epoch) {
+            size_t avail = epd_app_psram_available();
+            if (epoch != parent->window_attempt_epoch &&
+                (!parent->window_attempts || avail > parent->window_attempt_available + 65536u)) {
                 parent->window_attempt_epoch = epoch;
+                parent->window_attempt_available = avail;
                 parent->window_attempts = 0;
             }
             if (!conversion_ready) {
@@ -5317,7 +5590,7 @@ static void view_resource_publish(void)
     if (!view_resource.provider && mailbox.thread && !mailbox.stop)
         epd_resource_cache_open(&view_resource, EPD_RESOURCE_WORKER, view_resource_shrink, NULL);
     size_t reclaimable = 0;
-    rt_enter_critical(); unsigned retained = mailbox.suspended ? 0u : 3u; rt_exit_critical();
+    rt_enter_critical(); bool suspended = mailbox.suspended; rt_exit_critical();
     if (primary_state && rt_thread_self() == mailbox.thread) {
         view_state_t *contexts[7]; unsigned count = window_contexts(primary_state, contexts);
         view_state_t *saved = state;
@@ -5326,9 +5599,11 @@ static void view_resource_publish(void)
             state = owner;
             for (reader_cached_page_t *p = owner->cache.first; p; p = p->next)
                 if (frame_retention_distance(frame_priority(owner, p->number)) > 3) reclaimable += p->allocation;
+            /* Idle pre-rendered neighbor frames (distance > 0, references == 1)
+             * can always be rebuilt; report them as reclaimable under pressure. */
             for (view_frame_t *f = owner->frames; f; f = f->next) {
                 rt_enter_critical(); bool free = f->references == 1 && !f->renderer && !f->backing; rt_exit_critical();
-                if (free && frame_retention_distance(frame_distance(f)) > retained)
+                if (free && (suspended || frame_retention_distance(frame_distance(f)) > 1))
                     reclaimable += f->window_charge + f->pixels.capacity + f->cold.charge;
             }
             for (view_image_t *image = owner->images; image; image = image->next)
@@ -5341,7 +5616,7 @@ static void view_resource_publish(void)
     reclaimable += frame_spare_reclaimable();
     size_t total = view_resource_bytes();
     if (reclaimable > total) reclaimable = total;
-    epd_resource_cache_update_region(&view_resource, EPD_MEMORY_REGION_HCPU_PSRAM, total, reclaimable, 4, 0);
+    epd_resource_cache_update_region(&view_resource, EPD_MEMORY_REGION_HCPU_PSRAM, total, reclaimable, 1, 0);
 }
 static size_t view_resource_released(size_t before)
 {
@@ -5352,24 +5627,55 @@ static size_t view_resource_released(size_t before)
 static void view_resource_step(void)
 {
     rt_enter_critical(); bool pending = view_resource_pending;
-    unsigned retained = mailbox.suspended ? 0u : 3u;
+    bool suspended = mailbox.suspended;
     size_t requested = view_resource_requested; uint32_t backend = view_resource_backend; rt_exit_critical();
     if (!pending) return;
     size_t before = view_resource_bytes();
-    if (primary_state) {
+    size_t physical_extra = 0;
+    size_t released = 0;
+    /* 1. Drop idle spare buffers first (zero reconstruction cost). */
+    while (released < requested && frame_spare_reclaim(requested - released, &physical_extra))
+        released = view_resource_released(before) + physical_extra;
+    if (primary_state && released < requested) {
         view_state_t *saved = state; state = primary_state;
-        while (view_resource_released(before) < requested && frame_reclaim_layout(0, retained)) {}
-        while (view_resource_released(before) < requested && frame_reclaim_pages(0)) {}
-        if (view_resource_released(before) < requested) {
+        /* 2. Drop off-window/neighbor-chapter frames, then far layouts and idle images. */
+        while (view_resource_released(before) + physical_extra < requested && frame_reclaim_layout(0, 3u)) {}
+        while (view_resource_released(before) + physical_extra < requested && frame_reclaim_pages(0)) {}
+        if (view_resource_released(before) + physical_extra < requested) {
             view_state_t *contexts[7]; unsigned count = window_contexts(primary_state, contexts);
-            for (unsigned i = 0; i < count && view_resource_released(before) < requested; ++i) {
+            for (unsigned i = 0; i < count && view_resource_released(before) + physical_extra < requested; ++i) {
                 state = contexts[i]; images_prune(true);
+            }
+        }
+        /* 3. Under sustained pressure, shrink farther idle pre-rendered neighbor frames
+         * (distance 3 -> 2), keeping the displayed page and immediate neighbor intact.
+         * Block further optional pre-render for this intent to prevent alloc/reclaim livelock. */
+        bool dropped_in_window = false;
+        while (view_resource_released(before) + physical_extra < requested && frame_reclaim_layout(0, 1u))
+            dropped_in_window = true;
+        if (dropped_in_window && !suspended) {
+            primary_state->pixels_blocked = true;
+            primary_state->pixels_memory_blocked = false;
+            primary_state->pixels_retry_ready = false;
+            primary_state->pixels_blocked_intent = primary_state->intent;
+            primary_state->pixels_blocked_priority = 0;
+            primary_state->pixels_blocked_bytes = frame_bytes;
+        }
+        if (suspended && view_resource_released(before) + physical_extra < requested) {
+            view_state_t *contexts[7]; unsigned count = window_contexts(primary_state, contexts);
+            for (unsigned i = 0; i < count && view_resource_released(before) + physical_extra < requested; ++i) {
+                for (view_frame_t **at = &contexts[i]->frames;
+                     *at && view_resource_released(before) + physical_extra < requested; ) {
+                    view_frame_t *f = *at;
+                    rt_enter_critical(); bool free_frame = f->references == 1 && !f->renderer && !f->backing; rt_exit_critical();
+                    if (!free_frame) { at = &f->next; continue; }
+                    *at = f->next; f->discard_pixels = true; frame_release(f);
+                }
             }
         }
         state = saved;
     }
-    size_t physical_extra = 0;
-    size_t released = view_resource_released(before);
+    released = view_resource_released(before) + physical_extra;
     while (released < requested && frame_spare_reclaim(requested - released, &physical_extra))
         released = view_resource_released(before) + physical_extra;
     view_resource_publish();
@@ -5694,7 +6000,7 @@ static view_state_t *chapter_select(view_state_t *current, int direction, docume
         /* Promote the selected cached document as well as a newly opened one. */
         document_t *promoted = document_adjacent(current->document, direction);
         if (!promoted) return current;
-        if (promoted == neighbor->document) document_close(promoted);
+        if (promoted == neighbor->document && !neighbor->failure) document_close(promoted);
         else if (promoted) {
             if (direction < 0) current->previous = NULL; else current->following = NULL;
             window_clear(); state_retire(neighbor);
@@ -5795,12 +6101,15 @@ static void neighbors_prepare(view_state_t *current)
     if (!view.progress.complete || view.progress.result) return;
     if (!window_conversion_ready(current)) return;
     uint32_t epoch = epd_memory_capacity_epoch();
+    size_t avail = epd_app_psram_available();
     if (view.neighbor_intent != view.intent || view.neighbor_publication != view.progress.publication ||
-        epoch != view.neighbor_epoch) {
+        (epoch != view.neighbor_epoch &&
+         (!view.neighbor_attempts || avail > view.neighbor_blocked_available + 65536u))) {
         view.neighbor_attempts = 0;
         view.neighbor_intent = view.intent;
         view.neighbor_publication = view.progress.publication;
         view.neighbor_epoch = epoch;
+        view.neighbor_blocked_available = avail;
     }
     view_state_t **first = view.direction < 0 ? &current->previous : &current->following;
     view_state_t **second = view.direction < 0 ? &current->following : &current->previous;
@@ -5812,6 +6121,7 @@ static void neighbors_prepare(view_state_t *current)
     if (route.missing_hop == direction && !*first && !(view.neighbor_attempts & first_bit)) {
         view.neighbor_attempts |= first_bit;
         view.neighbor_epoch = epoch;
+        view.neighbor_blocked_available = avail;
         *first = state_neighbor(document_adjacent_prefetch(view.document, direction), direction < 0);
         if (*first) return;
     }
@@ -5822,6 +6132,7 @@ static void neighbors_prepare(view_state_t *current)
         !*second && !(view.neighbor_attempts & second_bit)) {
         view.neighbor_attempts |= second_bit;
         view.neighbor_epoch = epoch;
+        view.neighbor_blocked_available = avail;
         *second = state_neighbor(document_adjacent_prefetch(view.document, -direction), direction > 0);
     }
 }
@@ -6016,6 +6327,17 @@ static void command_apply(view_command_t command, view_state_t **current)
         origin->previous = origin->following = NULL;
         *current = state = origin; origin->parked = false; parked_state = NULL;
         origin->selected = true;
+        document_progress_t origin_progress = {0};
+        document_progress(origin->document, &origin_progress);
+        if (origin_progress.result == BOOK_CANCELLED) {
+            document_t *fresh = document_reopen_at(origin->document, &command.origin->position.source);
+            if (fresh) {
+                target_select(fresh, "", current);
+                view.intent = command.serial;
+                if (command.kind == INTENT_TURN) view.deferred_turns = command.value;
+                if (command.kind == INTENT_TURN || command.kind == INTENT_CANCEL) return;
+            }
+        }
     }
     view.intent = command.serial;
     navigation_clear();
@@ -6151,6 +6473,48 @@ static void worker_context_pause(bool pause_input)
         page_reset(computing, computing->start); computing->collect = collect;
     }
 }
+/* Before surfacing READER_ERROR_FONT_MEMORY on a foreground/required page,
+ * pause speculative background chapter conversion (ACPU 1 MiB) and release
+ * idle neighbor frames/caches (HCPU 4-5 MiB), then retry font memory once. */
+static bool font_memory_self_rescue(void)
+{
+    if (!state || !view.selected) return false;
+    if (view.font_oom_retried && view.font_oom_retry_intent == view.intent) return false;
+    view.font_oom_retried = true;
+    view.font_oom_retry_intent = view.intent;
+    view.allow_glyphs = false;
+    if (view.document) document_prefetch_enable(view.document, false);
+    view_state_t *saved = state;
+    view_state_t *contexts[7]; unsigned count = window_contexts(primary_state ? primary_state : saved, contexts);
+    for (unsigned i = 0; i < count; ++i) {
+        if (contexts[i] != saved) {
+            state = contexts[i];
+            if (view.document) document_prefetch_enable(view.document, false);
+            worker_context_pause(true);
+        }
+    }
+    state = saved;
+    frame_spare_clear("font_oom", true);
+    view_frame_t **victim;
+    while ((victim = frame_emergency_pixel_victim(view.rendering)) != NULL) {
+        view_frame_t *old = *victim; *victim = old->next;
+        old->discard_pixels = true;
+        frame_reclaim_note(old, state, window_number(state), 0, "font_oom");
+        frame_release(old);
+    }
+    while (frame_reclaim_pages(0)) {}
+    for (unsigned i = 0; i < count; ++i) {
+        state = contexts[i];
+        images_prune(true);
+    }
+    state = saved;
+    view_resource_publish();
+    worker_retry_fonts(state);
+    rt_kprintf("reader font_oom_rescue session=%u intent=%u free=%u frames=%u layout=%u\n",
+        (unsigned)view.session, (unsigned)view.intent,
+        (unsigned)epd_app_psram_available(), (unsigned)frame_bytes, (unsigned)layout_bytes);
+    return true;
+}
 static void window_quiesce(view_state_t *current)
 {
     if (!current || !current->initialized) return;
@@ -6275,10 +6639,10 @@ static rt_tick_t worker_idle_delay(view_state_t *current)
      * document worker can run; pending providers retain the polling fallback. */
     if (current->work_exhausted && !current->failure && !current->background_paused)
         return rt_tick_from_millisecond(1);
-    if (worker_target_needed() || render_frame) return rt_tick_from_millisecond(4);
+    if (worker_target_needed() || render_frame) return rt_tick_from_millisecond(1);
     /* A complete chapter index does not imply that nearby page layouts exist. */
     if (!current->failure && !current->background_paused && near_frames_pending())
-        return rt_tick_from_millisecond(4);
+        return rt_tick_from_millisecond(2);
     if (preview_ahead_pending()) return rt_tick_from_millisecond(4);
     if (!current->background_paused && !current->failure && pagination.ends &&
         !pagination.complete && !pagination.failed && pagination_requested())
@@ -6842,6 +7206,9 @@ static void view_worker(void *unused)
             state = render_frame ? render_frame->owner : current;
             view_input_set(state, false);
             view_frame_t *preparing = view.rendering;
+            bool fg_fonts = (render_frame && render_required) ||
+                (preparing && state == primary_state && frame_distance(preparing) <= VIEW_NEAR_PAGES);
+            font_priority(fg_fonts);
             unsigned pin_run = preparing ? preparing->pin_run : 0;
             unsigned pin_byte = preparing ? preparing->pin_byte : 0;
             frame_prepare();
@@ -6855,7 +7222,8 @@ static void view_worker(void *unused)
                 worker_trace_wait(false, paused, suspended);
                 allocation_activity = NULL; epd_activity_work_leave(&guard);
                 worker_input_commit(current);
-                worker_wait(current, rt_tick_from_millisecond(render_frame || advanced ? 1 : 4));
+                bool wait_glyph = render_frame && render_frame->pin_waiting;
+                worker_wait(current, rt_tick_from_millisecond(wait_glyph ? 3 : (render_frame || advanced ? 1 : 4)));
                 continue;
             }
         }
@@ -6873,12 +7241,20 @@ static void view_worker(void *unused)
             target_resolve();
             reader_work_t work = READER_WORK_TARGET;
             if (view.initialized && !view.target_pending && !view.navigation_link && !view.navigation_toc) {
-                font_priority(core_waiting());
+                font_priority(core_waiting() || (view.selected && near_direction_pending()));
                 /* Near layouts still require BODY input while speculative
                  * prefetch is gated; their credit remains NEARBY/OPTIONAL. */
-                work = core_step(3, !settled || background_kind == EPD_RESOURCE_NEARBY, true);
+                work = core_step(worker_target_needed() ? 60 : 12, !settled || background_kind == EPD_RESOURCE_NEARBY, true);
                 turn_continue(&current);
                 if (view.initialized) frame_prepare();
+            }
+            if (view.status.ready && view.display && !view.failure && !view.display_pending) {
+                document_anchor_t source;
+                if (document_source_position(view.document, view.display->start.record,
+                                             view.display->start.byte, &source)) {
+                    document_progress(view.document, &view.progress);
+                    view.status.percent = document_source_percent(view.document, &view.progress, &source);
+                }
             }
             reader_view_t published = view.status;
             reader_error_t request_error = view.failure ? view.failure :
@@ -6889,7 +7265,8 @@ static void view_worker(void *unused)
             if (mailbox.session == view.session && mailbox.intent == view.intent) {
                 notify = mailbox.error != request_error || (request_error && mailbox.result_intent != view.intent) ||
                     (request_memory_failed(current) && !mailbox.rejected) ||
-                    (!published.indexing && (mailbox.indexing || mailbox.pages != published.pages));
+                    (!published.indexing && (mailbox.indexing || mailbox.pages != published.pages)) ||
+                    (view.status.ready && !view.display_pending && mailbox.percent != view.status.percent);
                 mailbox.error = request_error; mailbox.result_intent = view.intent;
                 mailbox.work = request_memory_failed(current) ? READER_WORK_IDLE : work;
                 if (request_memory_failed(current)) mailbox.rejected = true;
@@ -6909,6 +7286,28 @@ static void view_worker(void *unused)
                     neighbors_prepare(current);
                     window_prepare(current, false);
                 } else window_service(current, &speculative);
+            }
+        } else if (current && view.initialized && view.status.ready && view.display &&
+                   !view.failure && !view.display_pending && !suspended && !request_memory_failed(current)) {
+            /* Background NAV_ONLY completion updates chapter byte weights even when
+             * the worker wakes without needing an active resource credit. */
+            document_anchor_t source;
+            if (document_source_position(view.document, view.display->start.record,
+                                         view.display->start.byte, &source)) {
+                document_progress(view.document, &view.progress);
+                unsigned percent = document_source_percent(view.document, &view.progress, &source);
+                if (percent != view.status.percent) {
+                    view.status.percent = percent;
+                    bool wake = false;
+                    rt_enter_critical();
+                    if (mailbox.session == view.session && mailbox.intent == view.intent &&
+                        mailbox.percent != percent) {
+                        mailbox.percent = percent;
+                        wake = true;
+                    }
+                    rt_exit_critical();
+                    if (wake) epd_reader_ui_wake();
+                }
             }
         }
         if (entered) {
@@ -6944,8 +7343,12 @@ static void view_worker(void *unused)
             else { epd_activity_work_close(activity); activity = NULL; settled = true; }
         }
         if (settled && current && !paused && !suspended) core_background_pause(false);
+        /* Compute the idle delay BEFORE closing nearby: ending a credit bumps
+         * capacity_epoch, which must not immediately re-arm blocked speculative
+         * work into a tight 4ms livelock. */
+        rt_tick_t idle_delay = current ? worker_idle_delay(current) : RT_WAITING_FOREVER;
         if (nearby && current && (paused || suspended || view.failure || request_memory_failed(current) ||
-            worker_idle_delay(current) >= rt_tick_from_millisecond(100))) {
+            idle_delay >= rt_tick_from_millisecond(100))) {
             epd_activity_work_close(nearby); nearby = NULL;
         }
         if (!request_denied) worker_trace_wait(false, paused, suspended);
@@ -6955,7 +7358,7 @@ static void view_worker(void *unused)
         if (current && !suspended && !request_denied && !view.init_attempted)
             worker_wait(current, rt_tick_from_millisecond(20));
         else if (idle) worker_wait(current, RT_WAITING_FOREVER);
-        else worker_wait(current, near_denied ? rt_tick_from_millisecond(100) : worker_idle_delay(current));
+        else worker_wait(current, near_denied ? rt_tick_from_millisecond(100) : idle_delay);
     }
     epd_activity_work_close(nearby); epd_activity_work_close(activity);
     state = primary_state = NULL;
@@ -6974,7 +7377,7 @@ static bool worker_start(void)
     mailbox.stopped = rt_sem_create("rdvstop", 0, RT_IPC_FLAG_FIFO);
     if (!mailbox.wake || !mailbox.stopped) goto failed;
     mailbox.stop = false;
-    mailbox.thread = epd_thread_create_psram("rdview", view_worker, NULL, 12288, RT_THREAD_PRIORITY_MIDDLE + 2, 10);
+    mailbox.thread = epd_thread_create_psram("rdview", view_worker, NULL, 12288, RT_THREAD_PRIORITY_MIDDLE + 1, 10);
     if (!mailbox.thread) goto failed;
     if (rt_thread_startup(mailbox.thread) == RT_EOK) return true;
     rt_thread_delete(mailbox.thread); mailbox.thread = NULL;
@@ -7102,7 +7505,7 @@ void epd_reader_close(void)
     if (incoming) state_dispose(incoming);
     if (configuration) state_dispose(configuration);
     frame_release(ready); frame_release(ack); frame_release(origin);
-    ui.session = NULL; ui.save = NULL; ui.user = NULL; ui.pending = false; ui.turn_delta = 0;
+    ui.session = NULL; ui.save = NULL; ui.user = NULL; ui.pending = false; ui.turn_delta = 0; ui.queued_turns = 0;
     ui.info = (reader_view_t){0};
     view_cancel(); wake_view(); epd_reader_collect();
 }
@@ -7176,7 +7579,7 @@ bool epd_reader_settings_changed(void)
         if (ui.settings[i - UI_SETTING_FONT_SIZE] != ui_settings_index(i)) return true;
     return false;
 }
-static void ui_configuration_rejected(void)
+static void ui_configuration_rejected(reader_error_t error)
 {
     ui.font_id = epd_app_reading_font_id(); ui.font_revision = epd_app_reading_font_revision();
     ui.area = reader_geometry();
@@ -7184,7 +7587,7 @@ static void ui_configuration_rejected(void)
     for (unsigned i = UI_SETTING_FONT_SIZE; i <= UI_SETTING_ENCODING; ++i)
         ui.settings[i - UI_SETTING_FONT_SIZE] = ui_settings_index(i);
     ui.configuration_failed = true;
-    epd_reader_set_error_code(READER_ERROR_FONT_MEMORY);
+    epd_reader_set_error_code(error ? error : READER_ERROR_FONT_MEMORY);
 }
 bool epd_reader_reflow(void)
 {
@@ -7198,13 +7601,13 @@ bool epd_reader_reflow(void)
     epd_reader_note_close();
     ui.requested_at = rt_tick_get();
     view_state_t *configuration = view_allocate(sizeof(*configuration), EPD_APP_PSRAM);
-    if (!configuration) { ui_configuration_rejected(); return false; }
+    if (!configuration) { ui_configuration_rejected(READER_ERROR_LAYOUT_MEMORY); return false; }
     memset(configuration, 0, sizeof(*configuration));
 #if defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED
     rt_tick_t activity_requested = rt_tick_get();
 #endif
     epd_activity_work_t *activity = view_activity_new();
-    if (!activity) { epd_app_free(configuration); ui_configuration_rejected(); return false; }
+    if (!activity) { epd_app_free(configuration); ui_configuration_rejected(READER_ERROR_LAYOUT_MEMORY); return false; }
     view_command_t command = font_request.command;
     font_request_cancel();
     font_configuration_snapshot(configuration);
@@ -7218,6 +7621,7 @@ bool epd_reader_reflow(void)
     font_request.command = command;
     if (!font_request.command.kind) font_request.command.kind = ui.bound ? INTENT_REFLOW : INTENT_NONE;
     frame_release(ui.ready); ui.ready = NULL;
+    ui.queued_turns = 0;
     ui.configuration_failed = false; ui.pending = true;
     ui.info.error_code = READER_ERROR_NONE; ui.info.error[0] = 0;
     view_cancel(); wake_view();
@@ -7238,7 +7642,26 @@ static bool font_request_process(void)
     if (admission > 0) { font_trace_probe(false); font_trace_ready(); }
 #endif
     if (!admission) return false;
-    if (admission < 0) { font_request_cancel(); ui.pending = false; ui_configuration_rejected(); return false; }
+    if (admission < 0) {
+        if (!font_request.admission_retried) {
+            epd_activity_work_t *retry = view_activity_new();
+            if (retry) {
+                epd_activity_work_close(font_request.activity);
+                font_request.activity = retry;
+                font_request.admission_retried = true;
+#if defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED
+                font_trace_arm(retry, ui.requested_at);
+#endif
+                epd_reader_ui_wake();
+                return false;
+            }
+        }
+        bool opening = font_request.opening;
+        font_request_cancel(); ui.pending = false;
+        if (opening) first_font_cancel();
+        ui_configuration_rejected(READER_ERROR_LAYOUT_MEMORY);
+        return false;
+    }
     if (!epd_app_reading_font_can_create(6)) {
 #if defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED
         font_trace_once(FONT_TRACE_SLOTS_WAIT, "font_slots_wait", 0);
@@ -7246,7 +7669,7 @@ static bool font_request_process(void)
         return false;
     }
     epd_activity_guard_t guard;
-    if (!epd_activity_work_enter(font_request.activity, &guard)) { font_request_cancel(); ui.pending = false; ui_configuration_rejected(); return false; }
+    if (!epd_activity_work_enter(font_request.activity, &guard)) { font_request_cancel(); ui.pending = false; ui_configuration_rejected(READER_ERROR_LAYOUT_MEMORY); return false; }
     bool opening = font_request.opening;
 #if defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED
     font_trace_once(FONT_TRACE_BEGIN, "font_begin", 0);
@@ -7268,7 +7691,7 @@ static bool font_request_process(void)
         }
         font_request_cancel(); ui.pending = false;
         if (opening) first_font_cancel();
-        ui_configuration_rejected();
+        ui_configuration_rejected(begun < 0 ? READER_ERROR_UNAVAILABLE : READER_ERROR_FONT_MEMORY);
         return false;
     }
     ui_configuration(prepared);
@@ -7319,7 +7742,7 @@ static bool ui_command_at(view_intent_t kind, int value, document_cursor_t curso
 {
     if (!ui.session) return false;
     if (font_request.context) {
-        if (kind != INTENT_TURN) ui.turn_delta = 0;
+        if (kind != INTENT_TURN) { ui.turn_delta = 0; ui.queued_turns = 0; }
         font_request.command = (view_command_t){kind, value, cursor, ui.id, 0, NULL, {0}};
         if (source) font_request.command.source = *source;
         return true;
@@ -7331,7 +7754,7 @@ static bool ui_command_at(view_intent_t kind, int value, document_cursor_t curso
     }
     epd_reader_note_close();
     ui.requested_at = rt_tick_get();
-    if (kind != INTENT_TURN) ui.turn_delta = 0;
+    if (kind != INTENT_TURN) { ui.turn_delta = 0; ui.queued_turns = 0; }
     reader_geometry_t geometry = kind == INTENT_RESIZE ? reader_geometry() : (reader_geometry_t){0};
     frame_ref(ui.bound);
     rt_enter_critical();
@@ -7399,6 +7822,31 @@ void epd_reader_seek(unsigned page)
 void epd_reader_turn(int direction)
 {
     if (!direction) return;
+    if (!font_request.context && ui.bound && ui.pending && ui.turn_delta) {
+        if ((direction > 0) == (ui.turn_delta > 0)) {
+            /* Keep the in-flight page render/ready frame alive instead of
+             * cancelling it on rapid taps; step smoothly as each page binds. */
+            int64_t queued = (int64_t)ui.queued_turns + direction;
+            if (queued > 4) queued = 4;
+            if (queued < -4) queued = -4;
+            ui.queued_turns = (int)queued;
+            rt_tick_t now = rt_tick_get();
+            rt_enter_critical();
+            mailbox.burst = true;
+            rt_exit_critical();
+            ui.last_turn = now; ui.last_turn_valid = true;
+            return;
+        }
+        if (ui.queued_turns) {
+            int64_t queued = (int64_t)ui.queued_turns + direction;
+            if ((queued > 0) == (ui.queued_turns > 0) || !queued) {
+                ui.queued_turns = (int)queued;
+                return;
+            }
+            direction = (int)queued;
+            ui.queued_turns = 0;
+        }
+    }
     int64_t turns = (int64_t)ui.turn_delta + direction;
     ui.turn_delta = turns > INT_MAX ? INT_MAX : turns < INT_MIN + 1 ? INT_MIN + 1 : (int)turns;
     ui_command(ui.turn_delta ? INTENT_TURN : INTENT_CANCEL, ui.turn_delta, (document_cursor_t){0,0});
@@ -7477,22 +7925,36 @@ reader_work_t epd_reader_step(uint32_t budget_ms, bool foreground, bool commit)
     if (commit && current_result && rejected) {
         frame_release(ready);
         if (error != ui.info.error_code) epd_reader_set_error_code(error);
-        ui.pending = false; ui.turn_delta = 0;
+        ui.pending = false; ui.turn_delta = 0; ui.queued_turns = 0;
         return READER_WORK_IDLE;
     }
     if (commit && current_result && !ui.configuration_failed && error != ui.info.error_code) epd_reader_set_error_code(error);
-    if (current_result && error) ui.pending = false;
+    if (current_result && error) { ui.pending = false; ui.queued_turns = 0; }
     if (commit && current_result && ui.bound && !ui.pending && ui.bound->owner->document == document &&
         ui.bound->layout == layout && cursor_equal(ui.bound->position.cursor, cursor) &&
         (pages != ui.info.pages || page != ui.info.page || percent != ui.info.percent || indexing != ui.info.indexing)) {
+        bool percent_changed = percent != ui.info.percent;
         ui.info.pages = pages; ui.info.page = page; ui.info.percent = percent;
         ui.info.indexing = indexing; ++ui.info.revision;
+        if (percent_changed) {
+            ui.bound->info.percent = percent;
+            ui.bound->position.percent = percent;
+            epd_reader_save();
+        }
     }
     if (ready) {
         if (ready->owner->session != ui.id || ready->intent != ui.intent) frame_release(ready);
-        else if (ready == ui.bound) { frame_release(ready); ui.pending = false; }
+        else if (ready == ui.bound) { frame_release(ready); ui.pending = false; ui.turn_delta = 0; ui.queued_turns = 0; }
         else if (ready == ui.ready) frame_release(ready);
         else { frame_release(ui.ready); ui.ready = ready; ++ui.info.revision; }
+    }
+    if (foreground && !ui.pending && !ui.ready && ui.bound &&
+        !font_request.context && !ui.info.error_code && ui.queued_turns) {
+        int step = ui.queued_turns > 0 ? 1 : -1;
+        ui.queued_turns -= step;
+        ui.turn_delta = step;
+        ui_command(INTENT_TURN, step, (document_cursor_t){0, 0});
+        return READER_WORK_TARGET;
     }
     return ui.pending && !ui.ready ? READER_WORK_TARGET : work;
 }
@@ -7624,6 +8086,7 @@ bool epd_reader_bind(lv_obj_t *body)
         frame_ref(frame);
         rt_enter_critical(); view_frame_t *previous = mailbox.ack; mailbox.ack = frame; rt_exit_critical();
         frame_release(previous); frame_release(old); wake_view();
+        if (ui.queued_turns) epd_reader_ui_wake();
         epd_reader_save();
         rt_kprintf("reader commit session=%u intent=%u request_to_ready_ms=%u ready_to_ui_ms=%u bind_ms=%u draw_wait_ms=%u total_ms=%u\n",
             (unsigned)ui.id, (unsigned)ui.intent, duration_ms(frame->ready_at - frame->requested_at),
@@ -7633,7 +8096,7 @@ bool epd_reader_bind(lv_obj_t *body)
 bind_failed:
     if (ui.root) lv_obj_delete(ui.root);
     ui.root = previous_root; ui.bitmap = previous_root ? previous_bitmap : NULL;
-    frame_release(ui.ready); ui.ready = NULL; ui.pending = false;
+    frame_release(ui.ready); ui.ready = NULL; ui.pending = false; ui.queued_turns = 0;
     epd_reader_set_error_code(bind_error);
     return false;
 }

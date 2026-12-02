@@ -28,6 +28,9 @@ void epd_refresh_set_animation(bool enabled);
  * screen (e.g. unlock): stops after the current 12 ms subframe while keeping
  * EPD rails/VCOM hot so the incoming screen starts rendering immediately. */
 void epd_refresh_abort_animation(void);
+/* Suppress the black-pulse trail polish on the upcoming grayscale settle frame
+ * after a wide-area drag animation (e.g. Home desktop icon/widget move). */
+void epd_refresh_clear_fast_polish(void);
 /* Request a two-stage fast unlock reveal: renders the incoming screen with
  * zero-DC DU_FAST immediately (overlapping any aborting pipe teardown), then
  * schedules a silent flashless 16-gray crisp settle after brief idle. */
@@ -45,8 +48,8 @@ void epd_refresh_defer_first_frame(lv_obj_t *screen, bool defer);
 
 /* All functions run on the UI thread. Defaults: unlocked, maintenance off.
  * One prepared frame can be held while the preceding LCD frame completes.
- * Updates within an app use the existing waveform policy. Switching apps
- * selects FULL for the first submitted frame of the destination.
+ * Updates within an app and cross-app switches both use the existing partial
+ * waveform policy (flashless AUTO/GL without forcing a cross-app FULL).
  * Lock mode additionally limits ordinary submissions to 60 s after completion.
  * Changing lock mode does not grant an immediate frame or select a waveform. */
 void epd_refresh_set_locked(bool enabled);

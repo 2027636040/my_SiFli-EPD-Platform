@@ -8,7 +8,7 @@
 #include "miniz.h"
 
 #define UI_FONT_BLOCK_SIZE 32768u
-#define UI_FONT_CACHE_BLOCKS 16u
+#define UI_FONT_CACHE_BLOCKS 28u
 
 typedef struct
 {
@@ -30,6 +30,7 @@ typedef struct
     const uint8_t *data;
     size_t size;
     uint32_t length, count, block_bytes;
+    uint32_t glyf_begin_block, glyf_end_block, meta_tail_end_block;
     uint8_t block_shift;
     ui_font_box_t *boxes;
     uint32_t box_count;

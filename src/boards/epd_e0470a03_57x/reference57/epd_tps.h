@@ -13,6 +13,8 @@ extern "C" {
 #endif
 //模组的VCOM电压(2100代表-2.10V)
 rt_err_t tps_init(uint16_t vcom_voltage);
+rt_err_t tps_set_vcom(uint16_t vcom_mv);
+uint16_t tps_get_vcom(void);
 /* Serialized by the panel driver. Complete every started power-up or shut down. */
 rt_err_t tps_start_powerup(void);
 rt_err_t tps_wait_powerup(void);

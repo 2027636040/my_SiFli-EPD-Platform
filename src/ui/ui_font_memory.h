@@ -27,7 +27,9 @@ static inline bool ui_font_memory_begin(epd_memory_recovery_t *state, size_t phy
     epd_memory_backend_t backend;
     if (!physical || physical == SIZE_MAX) return false;
     if (!epd_memory_app_backend(EPD_MEMORY_REGION_HCPU_PSRAM, &backend)) return true;
-    if (state->used && state->owner != epd_memory_owner_current())
+    epd_memory_owner_t current = epd_memory_credit_current();
+    if (current == EPD_MEMORY_OWNER_INVALID) current = epd_memory_owner_current();
+    if (state->used && state->owner != current)
         memset(state, 0, sizeof(*state));
     if (state->used) {
         if (epd_memory_recovery_poll(state, false) != EPD_MEMORY_RECOVERY_READY) return false;

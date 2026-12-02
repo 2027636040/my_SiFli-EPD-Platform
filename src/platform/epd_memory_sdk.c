@@ -322,6 +322,12 @@ epd_memory_result_t epd_memory_sdk_init(void)
         (void)epd_memory_backend_set_name(ids[i], name);
         if (heaps[i] == &app_image_psram_memheap)
             (void)epd_memory_backend_set_headroom(ids[i], 1024u * 1024u);
+#ifndef EPD_MEMORY_HOST
+        else if (configs[i].region == EPD_MEMORY_REGION_SRAM &&
+                 configs[i].parent == EPD_MEMORY_BACKEND_NONE &&
+                 !strcmp(name, "heap") && configs[i].capacity >= 64u * 1024u)
+            (void)epd_memory_backend_set_headroom(ids[i], 16u * 1024u);
+#endif
     }
     for (i = 0; i < count; ++i) {
         size_t nearest = SIZE_MAX;

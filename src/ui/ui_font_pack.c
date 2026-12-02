@@ -42,15 +42,36 @@ bool ui_font_pack_init(ui_font_pack_t *pack, const void *data, size_t size,
     return true;
 }
 
+static bool is_meta_block(const ui_font_pack_t *pack, uint32_t block)
+{
+    if (!pack->boxes_ready || !pack->glyf_end_block) return false;
+    return block < pack->glyf_begin_block ||
+           (block >= pack->glyf_end_block && block < pack->meta_tail_end_block);
+}
+
 size_t ui_font_pack_reclaim(ui_font_pack_t *pack, size_t requested)
 {
     size_t released = 0;
     while (released < requested)
     {
         unsigned selected = UI_FONT_CACHE_BLOCKS;
+        unsigned oldest_meta = UI_FONT_CACHE_BLOCKS;
         for (unsigned i = 0; i < UI_FONT_CACHE_BLOCKS; ++i)
-            if (pack->slots[i].bytes && (selected == UI_FONT_CACHE_BLOCKS ||
-                pack->slots[i].age > pack->slots[selected].age)) selected = i;
+        {
+            if (!pack->slots[i].bytes) continue;
+            if (is_meta_block(pack, pack->slots[i].block))
+            {
+                if (oldest_meta == UI_FONT_CACHE_BLOCKS ||
+                    pack->slots[i].age > pack->slots[oldest_meta].age)
+                    oldest_meta = i;
+            }
+            else if (selected == UI_FONT_CACHE_BLOCKS ||
+                     pack->slots[i].age > pack->slots[selected].age)
+            {
+                selected = i;
+            }
+        }
+        if (selected == UI_FONT_CACHE_BLOCKS) selected = oldest_meta;
         if (selected == UI_FONT_CACHE_BLOCKS) break;
         void *memory = pack->slots[selected].bytes;
         size_t charge = pack->slots[selected].charge;
@@ -65,19 +86,55 @@ size_t ui_font_pack_reclaim(ui_font_pack_t *pack, size_t requested)
     return released;
 }
 
+static unsigned pick_slot(const ui_font_pack_t *pack, uint32_t incoming_block, bool allocated_only)
+{
+    unsigned selected = UI_FONT_CACHE_BLOCKS;
+    bool protect_meta = pack->boxes_ready && pack->glyf_end_block && UI_FONT_CACHE_BLOCKS > 12u;
+    if (!protect_meta)
+    {
+        for (unsigned i = 0; i < UI_FONT_CACHE_BLOCKS; ++i)
+        {
+            if (allocated_only && !pack->slots[i].bytes) continue;
+            if (!allocated_only && pack->slots[i].block == UINT32_MAX) return i;
+            if (selected == UI_FONT_CACHE_BLOCKS || pack->slots[i].age > pack->slots[selected].age)
+                selected = i;
+        }
+        return selected;
+    }
+    unsigned meta_count = 0, oldest_meta = UI_FONT_CACHE_BLOCKS, oldest_outline = UI_FONT_CACHE_BLOCKS;
+    for (unsigned i = 0; i < UI_FONT_CACHE_BLOCKS; ++i)
+    {
+        if (allocated_only && !pack->slots[i].bytes) continue;
+        if (!allocated_only && pack->slots[i].block == UINT32_MAX) return i;
+        if (is_meta_block(pack, pack->slots[i].block))
+        {
+            ++meta_count;
+            if (oldest_meta == UI_FONT_CACHE_BLOCKS || pack->slots[i].age > pack->slots[oldest_meta].age)
+                oldest_meta = i;
+        }
+        else if (oldest_outline == UI_FONT_CACHE_BLOCKS || pack->slots[i].age > pack->slots[oldest_outline].age)
+        {
+            oldest_outline = i;
+        }
+    }
+    unsigned max_meta = UI_FONT_CACHE_BLOCKS - 8u;
+    if (meta_count > max_meta || (meta_count >= max_meta && is_meta_block(pack, incoming_block)))
+        return oldest_meta < UI_FONT_CACHE_BLOCKS ? oldest_meta : oldest_outline;
+    return oldest_outline < UI_FONT_CACHE_BLOCKS ? oldest_outline : oldest_meta;
+}
+
 static const uint8_t *read_block(ui_font_pack_t *pack, uint32_t block)
 {
-    unsigned selected = 0;
+    unsigned selected = UI_FONT_CACHE_BLOCKS;
     bool found = false;
     for (unsigned i = 0; i < UI_FONT_CACHE_BLOCKS; ++i)
     {
         if (pack->slots[i].block == block) { selected = i; found = true; break; }
-        if (pack->slots[selected].block != UINT32_MAX &&
-            (pack->slots[i].block == UINT32_MAX ||
-             pack->slots[i].age > pack->slots[selected].age)) selected = i;
     }
     if (!found)
     {
+        selected = pick_slot(pack, block, false);
+        if (selected == UI_FONT_CACHE_BLOCKS) return NULL;
         if (!pack->slots[selected].bytes)
         {
             size_t charge = 0;
@@ -92,10 +149,7 @@ static const uint8_t *read_block(ui_font_pack_t *pack, uint32_t block)
             {
                 /* Growing the cache is optional when a resident block can be
                  * reused. A fully reclaimed cache needs one successful allocation. */
-                selected = UI_FONT_CACHE_BLOCKS;
-                for (unsigned i = 0; i < UI_FONT_CACHE_BLOCKS; ++i)
-                    if (pack->slots[i].bytes && (selected == UI_FONT_CACHE_BLOCKS ||
-                        pack->slots[i].age > pack->slots[selected].age)) selected = i;
+                selected = pick_slot(pack, block, true);
                 if (selected == UI_FONT_CACHE_BLOCKS) return NULL;
             }
         }
@@ -106,10 +160,10 @@ static const uint8_t *read_block(ui_font_pack_t *pack, uint32_t block)
         size_t input = end - begin, output = expected;
         pack->slots[selected].block = UINT32_MAX;
         tinfl_init(&pack->inflater);
+        uint32_t flags = TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
+        if (!pack->boxes_ready) flags |= TINFL_FLAG_COMPUTE_ADLER32;
         tinfl_status result = tinfl_decompress(&pack->inflater, pack->data + begin,
-            &input, pack->slots[selected].bytes, pack->slots[selected].bytes, &output,
-            TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF |
-            TINFL_FLAG_COMPUTE_ADLER32);
+            &input, pack->slots[selected].bytes, pack->slots[selected].bytes, &output, flags);
         if (result != TINFL_STATUS_DONE || input != end - begin || output != expected)
             return NULL;
         pack->slots[selected].block = block;
@@ -187,6 +241,22 @@ static bool face_boxes(ui_font_pack_t *pack, uint32_t base, uint32_t length,
     }
     if (table[0].length < 54 || table[1].length < 6 || !table[2].length || !table[3].length ||
         !read_exact(pack, base + table[0].offset, header, 54)) return false;
+    if (base == 0 && boxes)
+    {
+        /* Record primary face glyf extent so metadata tables (cmap before glyf,
+         * and head/hhea/hmtx/loca after glyf) stay pinned in the block cache. */
+        uint32_t glyf_start = table[3].offset;
+        uint32_t glyf_end = table[3].offset + table[3].length;
+        uint32_t tail_end = glyf_end;
+        for (unsigned t = 0; t < 3; ++t)
+        {
+            uint32_t end = table[t].offset + table[t].length;
+            if (end > tail_end) tail_end = end;
+        }
+        pack->glyf_begin_block = (glyf_start >> pack->block_shift) + 1u;
+        pack->glyf_end_block = glyf_end >> pack->block_shift;
+        pack->meta_tail_end_block = ((tail_end - 1u) >> pack->block_shift) + 1u;
+    }
     unsigned format = read_be(header + 50, 2);
     if (format > 1 || !read_exact(pack, base + table[1].offset, header, 6)) return false;
     uint32_t glyphs = read_be(header + 4, 2);

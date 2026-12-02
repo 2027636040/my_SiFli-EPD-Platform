@@ -111,7 +111,8 @@ if GetDepend('LVGL_V9'):
     for group in building.Projects:
         selected = [source for source in group['src']
                     if (group['name'] == 'LVGL' and source.name == 'lv_tiny_ttf.c') or
-                       (group['name'] == 'miniz' and source.name == 'miniz.c')]
+                       (group['name'] == 'miniz' and source.name == 'miniz.c') or
+                       (group['name'] == 'launcher' and source.name == 'ui_font_pack.c')]
         speed_sources += selected
         blend_sel = [source for source in group['src']
                      if group['name'] == 'LVGL' and source.name.startswith('lv_draw_sw_blend') and source.name.endswith('.c')]
@@ -119,7 +120,7 @@ if GetDepend('LVGL_V9'):
         removed = set(selected) | set(blend_sel)
         if removed:
             group['src'] = [source for source in group['src'] if source not in removed]
-    if len(speed_sources) != 2:
+    if len(speed_sources) != 3:
         raise ValueError('Expected the UI font rasterizer and font block decoder')
     DefineGroup('ui_font_cpu', speed_sources, depend=[], LOCAL_CCFLAGS=' -O2')
     if sw_blend_sources:

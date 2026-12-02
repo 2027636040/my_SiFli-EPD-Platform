@@ -335,6 +335,10 @@ static bool reader_viewport_matches(void)
 bool reader_session;
 static reader_view_touch_t reader_gesture;
 static unsigned saved_bookshelf_first;
+unsigned bookshelf_saved_first(void)
+{
+    return saved_bookshelf_first;
+}
 static bool reader_page_live;
 static bool reader_resume_pending;
 static bool reader_save_failed_shown;
@@ -388,10 +392,12 @@ void bookshelf_resume(void)
         books_storage_revision = storage_revision();
     }
     unsigned psize = bookshelf_page_size();
-    if (!reader_session && current && current->screen &&
+    if ((!reader_session || !reader_page_live) && current && current->screen &&
         (!ui_bookshelf_storage_ready() ||
          !ui_bookshelf_covers_ready(current->bookshelf_first, psize)))
         epd_app_defer_first_frame(current->screen, true);
+    if (reader_session && !reader_page_live && books_service)
+        epd_service_ui_request(books_service, 0);
     bookshelf_update(false);
 }
 void bookshelf_pause(void)
@@ -399,7 +405,7 @@ void bookshelf_pause(void)
     bookshelf_sheet_close();
     epd_app_defer_first_frame(current->screen, false);
     saved_bookshelf_first = current->bookshelf_first;
-    ui_bookshelf_metadata_cancel();
+    ui_bookshelf_metadata_cancel_reads();
 }
 
 static lv_display_t *entry_display;
@@ -510,13 +516,17 @@ static void bookshelf_sheet_outside(lv_event_t *event)
     if (current && current->bookshelf_sheet &&
         lv_event_get_target_obj(event) == current->bookshelf_sheet &&
         pending_page == NAV_IDLE)
+    {
         pending_page = BOOKSHELF_SHEET_CLOSE;
+        if (books_service) epd_service_ui_request(books_service, 0);
+    }
 }
 
 static void bookshelf_sheet_btn_cb(lv_event_t *event)
 {
     if (!current || !current->foreground || storage_changing() || pending_page != NAV_IDLE) return;
     pending_page = (int)(intptr_t)lv_event_get_user_data(event);
+    if (books_service) epd_service_ui_request(books_service, 0);
 }
 
 static void bookshelf_sheet_close(void)
@@ -587,7 +597,7 @@ static void bookshelf_sheet_open(unsigned book_index)
         }
         else
         {
-            lv_obj_set_style_bg_color(b, lv_color_hex(0xEEEEEE), 0);
+            lv_obj_set_style_bg_color(b, lv_color_white(), 0);
             lv_obj_set_style_border_width(b, 1, 0);
             lv_obj_set_style_border_color(b, lv_color_hex(0x555555), 0);
             lv_obj_set_style_text_color(lv_obj_get_child(b, 0), lv_color_black(), 0);
@@ -907,6 +917,7 @@ void books_process(void)
             }
         }
         reader_update();
+        if (!ui_reader_waiting() && !ui_reader_open_pending()) ui_reader_step(0, true, false);
     }
     ui_reader_cache_idle(reader_page_live && current && current->id == UI_PAGE_READER ? current->reader_body : NULL,
         idle && !modal && pending_page == NAV_IDLE && !books_menu_font_pending());
@@ -954,6 +965,7 @@ static void bookshelf_card_long_cb(lv_event_t *event)
     lv_indev_t *indev = lv_event_get_indev(event);
     if (indev) lv_indev_wait_release(indev);
     pending_page = BOOK_MENU_BASE - (int)slot;
+    if (books_service) epd_service_ui_request(books_service, 0);
 }
 
 static void bookshelf_swipe_cb(lv_event_t *event)
@@ -979,9 +991,15 @@ static void bookshelf_swipe_cb(lv_event_t *event)
         int32_t adx = dx < 0 ? -dx : dx;
         int32_t ady = dy < 0 ? -dy : dy;
         if (adx >= epd_ui_px(64) && adx > ady * 3 / 2)
+        {
             pending_page = dx < 0 ? BOOKSHELF_NEXT : BOOKSHELF_PREVIOUS;
+            if (books_service) epd_service_ui_request(books_service, 0);
+        }
         else if (ady >= epd_ui_px(80) && ady > adx * 3 / 2 && current->shelf_touch_y >= epd_ui_px(140))
+        {
             pending_page = dy < 0 ? BOOKSHELF_NEXT : BOOKSHELF_PREVIOUS;
+            if (books_service) epd_service_ui_request(books_service, 0);
+        }
     }
 }
 
@@ -999,6 +1017,8 @@ static bool bookshelf_update(bool reset_focus)
     bool covers_ready = ui_bookshelf_covers_ready(current->bookshelf_first, psize);
     if (!reader_session) {
         ui_bookshelf_metadata_request(current->bookshelf_first, psize);
+        if (ui_bookshelf_storage_ready() && !covers_ready)
+            ui_bookshelf_reload_visible_covers(current->bookshelf_first, psize);
         if (covers_ready)
             ui_reader_cache_preload(current->bookshelf_first, psize);
     }
@@ -1014,7 +1034,7 @@ static bool bookshelf_update(bool reset_focus)
         object_visible(current->books[slot].card, visible);
         unsigned index = visible ? ui_bookshelf_visual_index(visual) : 0;
         const ui_bookshelf_book_t *book = visible ? ui_bookshelf_book(index) : NULL;
-        bool has_cover = book && covers_ready && book->cover.image.data;
+        bool has_cover = book && book->cover.image.data;
         lv_image_set_src(current->books[slot].cover_image, has_cover ? &book->cover.image : NULL);
         object_visible(current->books[slot].cover_image, has_cover);
         object_visible(current->books[slot].cover_icon, false);
@@ -1157,7 +1177,7 @@ static void bookshelf_create(lv_obj_t *screen)
     current->bookshelf_sort_btn = button_create(screen, WIDTH - MARGIN - 168, BACK_BUTTON_Y, 96, 52,
                                                 books_sort_label(books_prefs_get()->shelf_sort), BOOKSHELF_SORT_CYCLE);
     lv_obj_set_style_radius(current->bookshelf_sort_btn, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(current->bookshelf_sort_btn, lv_color_hex(0xEEEEEE), 0);
+    lv_obj_set_style_bg_color(current->bookshelf_sort_btn, lv_color_white(), 0);
     lv_obj_set_style_border_width(current->bookshelf_sort_btn, 1, 0);
     lv_obj_set_style_border_color(current->bookshelf_sort_btn, lv_color_hex(0x555555), 0);
     {
@@ -1174,7 +1194,7 @@ static void bookshelf_create(lv_obj_t *screen)
     current->bookshelf_view_btn = button_create(screen, WIDTH - MARGIN - 60, BACK_BUTTON_Y, 60, 52,
                                                 NULL, BOOKSHELF_VIEW_TOGGLE);
     lv_obj_set_style_radius(current->bookshelf_view_btn, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(current->bookshelf_view_btn, lv_color_hex(0xEEEEEE), 0);
+    lv_obj_set_style_bg_color(current->bookshelf_view_btn, lv_color_white(), 0);
     lv_obj_set_style_border_width(current->bookshelf_view_btn, 1, 0);
     lv_obj_set_style_border_color(current->bookshelf_view_btn, lv_color_hex(0x555555), 0);
     lv_obj_add_event_cb(current->bookshelf_view_btn, books_draw_view_toggle, LV_EVENT_DRAW_MAIN_END, NULL);
@@ -1194,9 +1214,9 @@ static void bookshelf_create(lv_obj_t *screen)
         lv_obj_t *cover = panel_create(card, 0, 0, 146, 186);
         current->books[slot].cover = cover;
         lv_obj_remove_flag(cover, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_style_bg_color(cover, lv_color_hex(0xEEEEEE), 0);
+        lv_obj_set_style_bg_color(cover, lv_color_white(), 0);
         lv_obj_set_style_border_width(cover, 1, 0);
-        lv_obj_set_style_border_color(cover, lv_color_hex(0xCCCCCC), 0);
+        lv_obj_set_style_border_color(cover, lv_color_hex(0x666666), 0);
         lv_obj_set_style_radius(cover, epd_ui_px(10), 0);
         lv_obj_set_style_clip_corner(cover, true, 0);
 
@@ -1246,7 +1266,7 @@ static void bookshelf_create(lv_obj_t *screen)
     for (unsigned i = 0; i < 2; ++i)
     {
         lv_obj_set_style_radius(buttons[i], LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(buttons[i], lv_color_hex(0xEEEEEE), 0);
+        lv_obj_set_style_bg_color(buttons[i], lv_color_white(), 0);
         lv_obj_set_style_border_width(buttons[i], 1, 0);
         lv_obj_set_style_border_color(buttons[i], lv_color_hex(0x555555), 0);
         lv_obj_set_style_border_color(buttons[i], lv_color_hex(0xCCCCCC), LV_STATE_DISABLED);

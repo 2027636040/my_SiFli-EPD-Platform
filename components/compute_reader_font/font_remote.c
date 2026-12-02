@@ -177,6 +177,12 @@ static int valid_command(font_remote *s)
     return 1;
 }
 
+static int ftz_is_metadata(void *user, uint32_t offset, size_t length)
+{
+    font_remote *s = (font_remote *)user;
+    return s && s->engine ? crf_read_is_metadata(s->engine, offset, length) : 0;
+}
+
 static int32_t run(epd_compute_fiber_t *fiber, void *user)
 {
     font_remote *s = (font_remote *)user;
@@ -199,6 +205,7 @@ static int32_t run(epd_compute_fiber_t *fiber, void *user)
                                          provider_read, interrupted, s) : CRF_OK;
     if (result.status == CRF_OK) result.status = crf_create(&config, &s->engine);
     if (result.status == CRF_OK) crf_open(s->engine, &s->open.font, &result);
+    if (result.status == CRF_OK && s->ftz) crf_ftz_set_metadata(s->ftz, ftz_is_metadata, s);
     if (s->protocol_fault) goto failed;
     if (epd_compute_fiber_cancelled(fiber)) goto cancelled;
     if (!publish(s, &result, 0, EPD_FONT_OUTPUT_OPEN | EPD_FONT_OUTPUT_FINAL, 0)) goto failed;
@@ -267,7 +274,17 @@ static int32_t open_remote(void **state, const epd_compute_wire_t *request)
     memcpy(&config, pipe.data, sizeof(config));
     crf_config_init(&defaults);
     if (!config.memory_bytes) config.memory_bytes = EPD_FONT_MEMORY_DEFAULT;
-    if (!config.cache_bytes) config.cache_bytes = defaults.cache_bytes;
+    if (!config.cache_bytes) {
+        config.cache_bytes = defaults.cache_bytes;
+        if (config.flags & EPD_FONT_SOURCE_FTZ1) {
+            size_t fixed = sizeof(*s) + EPD_FONT_STACK_BYTES + FIBER_CONTROL_RESERVE +
+                crf_context_bytes() + crf_ftz_bytes();
+            if (config.memory_bytes >= fixed + 96u * 1024u)
+                config.cache_bytes = 48u * 1024u;
+            else if (config.memory_bytes >= fixed + 80u * 1024u)
+                config.cache_bytes = 32u * 1024u;
+        }
+    }
     if (!config.operation_limit) config.operation_limit = defaults.operation_limit;
     if (!config.source_bytes && !config.flags) config.source_bytes = config.font.file_size;
     if (config.source_address) {

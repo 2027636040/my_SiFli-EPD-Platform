@@ -1762,6 +1762,15 @@ epd_memory_recovery_result_t epd_memory_recovery_admit(epd_memory_recovery_t *s,
         s->result = EPD_MEMORY_OVERFLOW; s->reason = EPD_MEMORY_REJECT_OVERFLOW; goto done;
     }
     s->min_available = reserved + addition + floor;
+    if (addition && !room(committed(&heap->usage), addition, capacity)) {
+        size_t used = committed(&heap->usage);
+        size_t deficit = used > capacity - addition ? used - (capacity - addition) : 0;
+        if (heap->available_known && deficit) {
+            size_t need = heap->available <= SIZE_MAX - deficit ? heap->available + deficit : SIZE_MAX;
+            if (need > heap->config.capacity) need = heap->config.capacity;
+            if (need > s->min_available) s->min_available = need;
+        }
+    }
     if ((addition && !room(committed(&heap->usage), addition, capacity)) ||
         (heap->available_known && s->min_available > heap->available)) {
         s->result = EPD_MEMORY_NO_CAPACITY;

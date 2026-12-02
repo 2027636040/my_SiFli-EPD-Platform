@@ -902,8 +902,10 @@ int epd_resource_provider_cache_update(epd_resource_provider_t id, uint32_t back
         unlock_state(); return EPD_RESOURCE_CAPACITY;
     }
     /* A bank refill is aggregate evidence, not a claim of an identical page hit. */
-    if (total > r->view.physical_bytes && !r->reclaim_pending)
+    if (total > r->view.physical_bytes && !r->reclaim_pending) {
         epd_resource_feedback_rebuilt(&g.feedback->history, id, feedback_of(r)->key, g.clock);
+        r->age = ++g.age;
+    }
     g.stats.physical_bytes -= r->view.physical_bytes;
     r->view.physical_bytes = total; g.stats.physical_bytes += total;
     r->view.descriptor.estimated_bytes = reclaimable;

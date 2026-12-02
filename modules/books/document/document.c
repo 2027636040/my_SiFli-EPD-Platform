@@ -173,6 +173,10 @@ struct document {
     document_navigation_t *title_node;
     unsigned title_index;
     bool title_valid;
+    document_navigation_t *toc_cursor_head, *toc_cursor_node;
+    uint32_t toc_cursor_nav_rev, toc_cursor_toc_rev;
+    unsigned toc_cursor_index, toc_cursor_explicit;
+    bool toc_cursor_complete;
     document_location_t *locations, *locations_tail;
     document_part_t *parts, *parts_tail;
     document_anchor_t requested, source_current;
@@ -216,7 +220,7 @@ struct document {
     unsigned open_backoff;
     unsigned finish_stage;
     epd_compute_wait_t compute_wait;
-    bool cancelled, claimed, stopped, released, cleanup_done, terminal_logged;
+    bool cancelled, preempted, claimed, stopped, released, cleanup_done, terminal_logged;
     unsigned cleanup_reported;
     reader_error_t failure_code;
     document_status_t status;
@@ -283,6 +287,8 @@ static bool image_pending(document_t *d);
 static bool image_referenced(document_t *d);
 static void image_collect(void);
 static void readers_close(document_t *d);
+static void document_input_close(document_t *d);
+static void record_idle_inputs_release(void);
 static unsigned cache_inputs_release(void);
 static bool cancelled(void *user);
 
@@ -571,6 +577,24 @@ static void document_activity_wake(void *unused)
     (void)unused;
     if (worker_service) epd_service_wake(worker_service);
 }
+static void trim_other_activities(document_t *active)
+{
+    epd_activity_work_t *idle[16];
+    unsigned count = 0;
+    rt_base_t key = rt_hw_interrupt_disable();
+    for (document_t *p = documents; p && count < 16u; p = p->next) {
+        if (p == active) continue;
+        if (p->work && count < 16u && epd_activity_work_retain(p->work))
+            idle[count++] = p->work;
+        if (p->nearby_pending && count < 16u && epd_activity_work_retain(p->nearby_pending))
+            idle[count++] = p->nearby_pending;
+    }
+    rt_hw_interrupt_enable(key);
+    for (unsigned i = 0; i < count; ++i) {
+        epd_activity_work_trim(idle[i]);
+        epd_activity_work_close(idle[i]);
+    }
+}
 static epd_activity_work_t *document_activity_queue(bool foreground, size_t peak, size_t io_peak)
 {
     epd_activity_work_t *work = foreground ? epd_activity_work_queue(EPD_RESOURCE_INTERACTIVE,
@@ -710,6 +734,7 @@ static void document_work_handoff(document_t *d, bool foreground, bool cleanup)
         d->work_foreground = false; d->work_nearby = true;
     }
     rt_hw_interrupt_enable(key);
+    if (old) document_input_close(d);
     epd_activity_work_close(old); epd_activity_work_close(pending);
 }
 static void wake_worker(void)
@@ -971,7 +996,7 @@ static int cache_publish(document_t *d, bool force)
     /* Only complete, synced records are visible to cooperative pixel jobs. */
     if (worker_document == d)
     {
-        record_work();
+        if (record_work()) record_idle_inputs_release();
         bool computed = reader_compute_worker_step(worker_service);
         image_work(d);
         if (!computed) content_work(d);
@@ -1089,6 +1114,8 @@ static document_navigation_t *navigation_append(document_t *d, uint32_t offset, 
                 !strcmp(p->text + p->title_at, data + title_at)) return p;
             if (!p->text[p->title_at] && title_record == UINT32_MAX) title_record = p->record;
         }
+        if (title_record == UINT32_MAX && !strncmp(data, "mobi:", 5))
+            title_record = offset;
     }
     size_t bytes = sizeof(document_navigation_t) + length;
     if (bytes > DOCUMENT_NAVIGATION_BUDGET - d->navigation_bytes) return NULL;
@@ -1835,22 +1862,35 @@ static int convert_remote_open(document_t *d)
     snprintf(initial->path, sizeof(initial->path), "%s", d->file.path);
     epd_compute_pipe_host_t pipe = NULL;
     epd_compute_wait_t wait = NULL;
+    trim_other_activities(d);
     admitted = rt_tick_get();
-    int status = epd_compute_wait_create(&wait);
-    if (status == EPD_COMPUTE_OK)
+    int status = EPD_COMPUTE_NO_MEMORY;
+    for (unsigned attempt = 0; attempt < 2u; ++attempt)
     {
-        rt_base_t key = rt_hw_interrupt_disable();
-        d->compute_wait = wait;
-        if (cancelled(d)) epd_compute_wait_cancel(wait);
-        rt_hw_interrupt_enable(key);
-        status = epd_compute_pipe_open_wait(BOOK_DOCUMENT_COMPONENT, BOOK_DOCUMENT_VERSION,
-            d->owners && !d->metadata_only && d->nav_state != DOCUMENT_NAV_ACTIVE ? EPD_COMPUTE_FOREGROUND : EPD_COMPUTE_BACKGROUND, initial, d->note ? d->note->target : entry,
-            d->note ? strlen(d->note->target) + 1 : entry_bytes, wait, &pipe);
-        key = rt_hw_interrupt_disable();
-        d->compute_wait = NULL; d->pipe = pipe;
-        if (cancelled(d) && pipe) epd_compute_pipe_cancel(pipe);
-        rt_hw_interrupt_enable(key);
-        epd_compute_wait_destroy(wait);
+        wait = NULL;
+        pipe = NULL;
+        status = epd_compute_wait_create(&wait);
+        if (status == EPD_COMPUTE_OK)
+        {
+            rt_base_t key = rt_hw_interrupt_disable();
+            d->compute_wait = wait;
+            if (cancelled(d)) epd_compute_wait_cancel(wait);
+            rt_hw_interrupt_enable(key);
+            status = epd_compute_pipe_open_wait(BOOK_DOCUMENT_COMPONENT, BOOK_DOCUMENT_VERSION,
+                d->owners && !d->metadata_only && d->nav_state != DOCUMENT_NAV_ACTIVE ? EPD_COMPUTE_FOREGROUND : EPD_COMPUTE_BACKGROUND, initial, d->note ? d->note->target : entry,
+                d->note ? strlen(d->note->target) + 1 : entry_bytes, wait, &pipe);
+            key = rt_hw_interrupt_disable();
+            d->compute_wait = NULL; d->pipe = pipe;
+            if (cancelled(d) && pipe) epd_compute_pipe_cancel(pipe);
+            rt_hw_interrupt_enable(key);
+            epd_compute_wait_destroy(wait);
+        }
+        if (status != EPD_COMPUTE_NO_MEMORY || pipe || attempt > 0 || cancelled(d) || !d->owners)
+            break;
+        storage_lock();
+        (void)cache_inputs_release();
+        storage_unlock();
+        trim_other_activities(d);
     }
     epd_app_free(initial);
     if (status == EPD_COMPUTE_OK) {
@@ -1926,9 +1966,10 @@ static bool convert_finish(document_t *d, int result)
             if (r->directory) closedir(r->directory);
             storage_unlock();
         }
-        rt_kprintf("[document] convert_done id=%lu result=%d steps=%lu slices=%lu read_bytes=%lu output_bytes=%lu elapsed_ms=%u\n",
+        rt_kprintf("[document] convert_done id=%lu result=%d steps=%lu slices=%lu read_bytes=%lu output_bytes=%lu elapsed_ms=%u err=%s\n",
             (unsigned long)d->serial, result, (unsigned long)host->steps, (unsigned long)host->slices,
-            (unsigned long)host->read_bytes, (unsigned long)host->write_bytes, elapsed_ms(d->opened_at));
+            (unsigned long)host->read_bytes, (unsigned long)host->write_bytes, elapsed_ms(d->opened_at),
+            result != BOOK_OK && d->work_error[0] ? d->work_error : "");
         /* Preserve scalar diagnostics through the final spool flush without
          * retaining the pipe, resources, or remote allocation. */
         source_profile_snapshot(host);
@@ -2349,7 +2390,8 @@ static void conversion_preempt_locked(document_t *target)
         (int32_t)(target->demand - old->demand) <= 0) return;
     if (old->nav_state == DOCUMENT_NAV_ACTIVE) { navigation_pause_locked(old); return; }
     old->cancelled = true; old->retained = false;
-    if (!old->owners) old->released = true;
+    if (old->owners) old->preempted = true;
+    else old->released = true;
     compute_cancel(old);
 }
 
@@ -2484,7 +2526,7 @@ bool document_worker_step(epd_service_t *service)
             rt_base_t note_key = rt_hw_interrupt_disable();
             p->cancelled = true; compute_cancel(p); rt_hw_interrupt_enable(note_key);
         }
-    if (record_work_priority(true)) return true;
+    if (record_work_priority(true)) { record_idle_inputs_release(); return true; }
     rt_base_t key = rt_hw_interrupt_disable();
     document_t *d = NULL;
     bool persist = persistence_allowed();
@@ -2510,7 +2552,12 @@ bool document_worker_step(epd_service_t *service)
      * slices. Foreground reads, cancellation and notes retain precedence. */
     if (!d && (!navigation || background_rounds < 8u)) {
         rt_hw_interrupt_enable(key);
-        if (record_work() || index_work()) {
+        if (record_work()) {
+            record_idle_inputs_release();
+            if (background_rounds < 8u) ++background_rounds;
+            return true;
+        }
+        if (index_work()) {
             if (background_rounds < 8u) ++background_rounds;
             return true;
         }
@@ -2587,12 +2634,22 @@ bool document_worker_step(epd_service_t *service)
         /* Only the worker replaces an activity: callers can promote a document
          * while a previous slice still has its guard entered. Keep required
          * admission until this operation stops, even if target demand ends. */
+        trim_other_activities(d);
         bool started = document_work_start(d, required);
         key = rt_hw_interrupt_disable(); activity = d->work; work_revision = d->work_revision; rt_hw_interrupt_enable(key);
         int admission = -1;
         if (started) {
-            admission = epd_activity_work_prepare(activity, 65536u,
-                epd_resource_file_io_peak(STORAGE_PATH_MAX));
+            size_t psram_need = (!d->claimed && !d->status.complete && !d->metadata_only) ? 80u * 1024u : 65536u;
+            size_t sram_need = epd_resource_file_io_peak(STORAGE_PATH_MAX) +
+                ((!d->claimed && !d->status.complete) ? 2048u : 0u);
+            admission = epd_activity_work_prepare(activity, psram_need, sram_need);
+            if (admission <= 0) {
+                storage_lock();
+                unsigned released = cache_inputs_release();
+                storage_unlock();
+                if (released && !cancelled(d))
+                    admission = epd_activity_work_prepare(activity, psram_need, sram_need);
+            }
             if (admission > 0)
                 activity_entered = epd_activity_work_enter(activity, &activity_guard);
 #if defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED
@@ -2621,6 +2678,7 @@ bool document_worker_step(epd_service_t *service)
 #endif
             if (!superseded_request && !rebind_optional)
                 document_work_rejected(d, required, work_revision, failed);
+            if (failed) document_input_close(d);
             epd_activity_work_close(failed);
         }
     }
@@ -2715,6 +2773,7 @@ bool document_worker_step(epd_service_t *service)
     worker_document = NULL;
     rt_hw_interrupt_enable(key);
     if (activity_entered) epd_activity_work_leave(&activity_guard);
+    if (finished || nearby_idle) document_input_close(d);
     if (nearby_idle) epd_activity_work_trim(activity);
     epd_activity_work_close(finished);
     return true;
@@ -3028,7 +3087,14 @@ document_t *document_open_at(const bookshelf_item_t *file, const document_anchor
 
 document_t *document_reopen_at(document_t *d, const document_anchor_t *anchor)
 {
-    if (!d || d->source.external || cancelled(d)) return NULL;
+    if (!d || d->source.external) return NULL;
+    if (cancelled(d)) {
+        /* Allow transparently reopening a chapter whose conversion was preempted
+         * by navigation, provided storage and the service are still valid. */
+        if (!d->preempted || (worker_service && epd_service_cancelled(worker_service)) ||
+            !source_unchanged(d) || !media_valid(d->file.path, d->generation))
+            return NULL;
+    }
     char error[96];
     return document_open_at(&d->file, anchor, error, sizeof(error));
 }
@@ -3067,7 +3133,16 @@ unsigned document_source_percent(const document_t *d, const document_progress_t 
 
     uint64_t total, before = 0;
     const document_part_t *part = progress_parts(d, &total);
-    if (!part) return (unsigned)(((uint64_t)anchor->chapter * 100u + fraction) / progress->chapters);
+    if (!part) {
+        /* First open skips front matter to land on Chapter 1. Before NAV_ONLY
+         * supplies per-chapter byte weights, unweighted spine-index ratio
+         * (e.g. 6/21 = 28%) overestimates progress on unread books. */
+        if (d->first_body && anchor->chapter == d->chapter) {
+            unsigned remaining = progress->chapters > d->chapter ? progress->chapters - d->chapter : 1u;
+            return fraction / remaining;
+        }
+        return (unsigned)(((uint64_t)anchor->chapter * 100u + fraction) / progress->chapters);
+    }
     for (; part; part = part->next) {
         if (part->number == anchor->chapter)
             return (unsigned)((before * 100u + (uint64_t)part->source_bytes * fraction) / total);
@@ -3130,6 +3205,22 @@ document_t *document_pagination_open(document_t *d, uint32_t chapter)
     return document_open_at_internal(&file, &anchor, error, sizeof(error), false, file.format == BOOK_FORMAT_TXT);
 }
 
+static bool document_retained_adjacent_locked(const document_t *p)
+{
+    if (!p->retained) return false;
+    for (const document_t *o = documents; o; o = o->next)
+    {
+        if (o == p || !o->owners || o->released || strcmp(o->file.path, p->file.path))
+            continue;
+        if (o->previous == p || o->following == p) return true;
+        if (chapter_format((document_t *)o) && chapter_format((document_t *)p) &&
+            o->chapter != UINT32_MAX && p->chapter != UINT32_MAX &&
+            (p->chapter + 1u == o->chapter || o->chapter + 1u == p->chapter))
+            return true;
+    }
+    return false;
+}
+
 void document_close(document_t *d)
 {
     if (!d) return;
@@ -3140,9 +3231,12 @@ void document_close(document_t *d)
     for (document_t *p = documents; p; p = p->next)
         if (p->owners && !p->released && !strcmp(p->file.path, d->file.path)) owned = true;
     for (document_t *p = documents; p; p = p->next)
-        if ((p == d && !p->owners && (!p->retained || !p->status.complete)) ||
+        if ((p == d && !p->owners && (!p->status.complete || !document_retained_adjacent_locked(p))) ||
+            (p != d && !p->owners && p->retained && !p->released &&
+             !strcmp(p->file.path, d->file.path) && !document_retained_adjacent_locked(p)) ||
             (!owned && !strcmp(p->file.path, d->file.path)))
         {
+            p->retained = false;
             p->cancelled = p->released = true;
             compute_cancel(p);
             for (document_image_request_t *j = image_requests; j; j = j->next)
@@ -3575,9 +3669,31 @@ bool document_toc_entry(document_t *d, unsigned index, char *title, size_t title
                         char *target, size_t target_size, unsigned *level)
 {
     if (!d || cancelled(d)) return false;
-    for (document_navigation_t *n = toc_head(d); n; n = n->next)
-        if (navigation_is_toc(d, n) && !index--)
+    document_navigation_t *head = toc_head(d);
+    uint32_t nav_rev = d->navigation_revision;
+    uint32_t toc_rev = d->toc_context ? d->toc_context->revision : 0u;
+    unsigned explicit_cnt = d->toc_context ? d->toc_context->count : d->explicit_toc_count;
+    bool complete = toc_complete(d) && !d->chapter_restore;
+    document_navigation_t *n = head;
+    unsigned rem = index;
+    if (d->toc_cursor_node && d->toc_cursor_head == head &&
+        d->toc_cursor_nav_rev == nav_rev && d->toc_cursor_toc_rev == toc_rev &&
+        d->toc_cursor_explicit == explicit_cnt && d->toc_cursor_complete == complete &&
+        index >= d->toc_cursor_index)
+    {
+        n = d->toc_cursor_node;
+        rem = index - d->toc_cursor_index;
+    }
+    for (; n; n = n->next)
+        if (navigation_is_toc(d, n) && !rem--)
         {
+            d->toc_cursor_head = head;
+            d->toc_cursor_node = n;
+            d->toc_cursor_nav_rev = nav_rev;
+            d->toc_cursor_toc_rev = toc_rev;
+            d->toc_cursor_explicit = explicit_cnt;
+            d->toc_cursor_complete = complete;
+            d->toc_cursor_index = index;
             if (title && title_size) snprintf(title, title_size, "%s", n->text + n->title_at);
             if (target && target_size) snprintf(target, target_size, "%s", n->text);
             if (level) *level = n->level;
@@ -3588,10 +3704,16 @@ bool document_toc_entry(document_t *d, unsigned index, char *title, size_t title
 bool document_anchor_find(document_t *d, const char *target, uint32_t *record)
 {
     if (!d || !target || !record || cancelled(d)) return false;
+    const char *name = target[0] == '#' ? target + 1 : target;
     for (document_navigation_t *n = d->navigation; n; n = n->next)
         if (n->kind == DOCUMENT_ANCHOR && !n->text[n->title_at] && n->record < d->status.end &&
-            (!strcmp(n->text, target) || (target[0] == '#' && !strcmp(n->text, target + 1))))
+            (!strcmp(n->text, target) || !strcmp(n->text, name)))
         { *record = n->record; return true; }
+    if (!strncmp(name, "mobi:", 5))
+        for (document_navigation_t *n = d->navigation; n; n = n->next)
+            if (n->kind == DOCUMENT_ANCHOR && n->record < d->status.end &&
+                (!strcmp(n->text, target) || !strcmp(n->text, name)))
+            { *record = n->record; return true; }
     return false;
 }
 bool document_link_target(document_t *d, uint32_t record, char *target, size_t capacity)
@@ -3682,7 +3804,9 @@ bool document_current_title(document_t *d, uint32_t record, char *title, size_t 
         for (document_navigation_t *n = d->navigation; n; n = n->next) {
             if (n->kind != DOCUMENT_ANCHOR) continue;
             if (!n->text[n->title_at]) {
-                if (n->record <= record && n->record < end && !strchr(n->text, '#')) root = n->text;
+                if (n->record <= record && n->record < end && !strchr(n->text, '#') &&
+                    strncmp(n->text, "mobi:", 5) && strncmp(n->text, "mobi-id:", 8) &&
+                    strncmp(n->text, "md-byte-", 8)) root = n->text;
                 continue;
             }
             if (!navigation_is_toc(d, n)) continue;
@@ -3871,6 +3995,38 @@ static void readers_close(document_t *d)
 }
 
 /* Memory windows remain valid; a later miss reopens the shared cursor. */
+static void document_input_close(document_t *d)
+{
+    if (!d) return;
+    storage_lock();
+    if (d->input >= 0) {
+        close(d->input);
+        d->input = -1;
+        d->input_position = d->input_visible = 0;
+    }
+    storage_unlock();
+}
+
+static void record_idle_inputs_release(void)
+{
+    for (;;) {
+        rt_base_t key = rt_hw_interrupt_disable();
+        document_t *d = NULL;
+        for (document_t *p = documents; p; p = p->next) {
+            if (p->input < 0 || p == prefetch_document || p->chapter_reader)
+                continue;
+            bool active_seek = false;
+            for (document_record_request_t *j = record_requests; j; j = j->next)
+                if (j->document == p && !j->released && !j->done && j->seek_end && j->work)
+                    { active_seek = true; break; }
+            if (!active_seek) { d = p; break; }
+        }
+        rt_hw_interrupt_enable(key);
+        if (!d) break;
+        document_input_close(d);
+    }
+}
+
 static unsigned cache_inputs_release(void)
 {
     unsigned released = 0;
@@ -4101,7 +4257,7 @@ static void document_resource_publish(void)
         bytes += prefetch_document->prefetch_scratch ? DOCUMENT_IO_WINDOW : 0;
         bytes += prefetch_document->prefetch_reader ? sizeof(document_reader_t) : 0;
     }
-    epd_resource_cache_update_region(&document_resource, EPD_MEMORY_REGION_HCPU_PSRAM, bytes, bytes, 3, 0);
+    epd_resource_cache_update_region(&document_resource, EPD_MEMORY_REGION_HCPU_PSRAM, bytes, bytes, 5, 0);
 }
 static bool document_resource_step(void)
 {
@@ -4493,7 +4649,7 @@ bool document_reader_read(document_reader_t *r, uint32_t offset, void *data, siz
         r->window_used = 0;
         if (!reader_fill(r, start, r->window, n)) goto done;
         r->window_start = start; r->window_used = n;
-        content_store(d, start, r->window, n, false);
+        content_store(d, start, r->window, n, true);
         memcpy(data, r->window + offset - start, length); ok = true;
     }
     else ok = reader_fill(r, offset, data, length);
@@ -4652,13 +4808,18 @@ static document_record_request_t *record_request(document_t *d, uint32_t offset,
         /* The worker has relinquished this record; UI collection may lag. */
         document_record_request_t *next = job->next;
         old_work = job->work;
-        memset(job, 0, sizeof(*job)); job->next = next;
+        memset(job, 0, offsetof(document_record_request_t, data) + offsetof(document_record_data_t, text));
+        job->data.text[0] = 0;
+        job->next = next;
     } else {
         if (count >= 16) { reason = "queue_full"; goto rejected_locked; }
         ++record_allocating;
         rt_hw_interrupt_enable(key);
         job = allocate(sizeof(*job));
-        if (job) memset(job, 0, sizeof(*job));
+        if (job) {
+            memset(job, 0, offsetof(document_record_request_t, data) + offsetof(document_record_data_t, text));
+            job->data.text[0] = 0;
+        }
         key = rt_hw_interrupt_disable();
         --record_allocating;
         if (cancelled(d) || worker_stopping || !job) {
@@ -4717,7 +4878,17 @@ int document_record_take(document_record_request_t *job, document_record_data_t 
     rt_base_t key = rt_hw_interrupt_disable();
     int status = job->done ? (job->result == BOOK_OK ? 1 : -1) : 0;
     rt_hw_interrupt_enable(key);
-    if (status == 1) *out = job->data;
+    if (status == 1) {
+        out->record = job->data.record;
+        if (out->record.kind == DOCUMENT_IMAGE) {
+            out->image = job->data.image;
+            out->text[0] = 0;
+        } else if (out->record.kind != DOCUMENT_METADATA && out->record.length <= DOCUMENT_TEXT_LIMIT) {
+            memcpy(out->text, job->data.text, out->record.length + 1u);
+        } else {
+            out->text[0] = 0;
+        }
+    }
     return status;
 }
 
@@ -4959,11 +5130,9 @@ document_image_request_t *document_image_request(document_t *d, uint32_t offset,
     if (!job) return NULL;
     memset(job, 0, sizeof(*job));
     job->document = d; job->offset = offset; job->bytes = bytes;
-    job->work = document_activity_new(true, bytes + 32768u);
-    if (!job->work) { epd_app_free(job); return NULL; }
     rt_base_t key = rt_hw_interrupt_disable();
     if (cancelled(d) || worker_stopping)
-    { rt_hw_interrupt_enable(key); epd_activity_work_close(job->work); epd_app_free(job); return NULL; }
+    { rt_hw_interrupt_enable(key); epd_app_free(job); return NULL; }
     document_image_request_t **tail = &image_requests;
     while (*tail) tail = &(*tail)->next;
     *tail = job;
@@ -5042,7 +5211,13 @@ static void image_work(document_t *only)
     if (!cancelled(only) && !flow_allows(only)) return;
     for (;;)
     {
+        epd_activity_work_t *stale = NULL;
         rt_base_t key = rt_hw_interrupt_disable();
+        for (document_image_request_t *j = image_requests; j; j = j->next)
+            if (j->released && !j->active && j->work) { stale = j->work; j->work = NULL; break; }
+        rt_hw_interrupt_enable(key);
+        if (stale) { epd_activity_work_close(stale); continue; }
+        key = rt_hw_interrupt_disable();
         document_image_request_t *job = image_requests;
         while (job && (job->document != only || job->released || job->done || job->active)) job = job->next;
         if (job) job->active = true;
@@ -5055,8 +5230,15 @@ static void image_work(document_t *only)
             (job->offset >= progress.end || sizeof(document_record_t) > progress.end - job->offset);
         epd_activity_guard_t guard;
         bool entered = false;
-        int admission = epd_activity_work_ready(job->work);
-        if (!admission) waiting = true;
+        int admission = 1;
+        if (!waiting && progress.result == BOOK_OK)
+        {
+            /* Acquire activity admission lazily for the single active job so
+             * queued comic images do not reserve HCPU SRAM simultaneously. */
+            if (!job->work) job->work = document_activity_new(true, job->bytes + 32768u);
+            admission = job->work ? epd_activity_work_ready(job->work) : -1;
+            if (!admission) waiting = true;
+        }
         int result = admission < 0 ? BOOK_NO_MEMORY : progress.result;
         if (!waiting && result == BOOK_OK) {
             entered = epd_activity_work_enter(job->work, &guard);
@@ -5067,6 +5249,7 @@ static void image_work(document_t *only)
             document_reader_t *reader = document_reader_create(only);
             result = reader ? image_load(reader, job) : BOOK_NO_MEMORY;
             document_reader_destroy(reader);
+            document_input_close(only);
         }
         if (entered) epd_activity_work_leave(&guard);
         if (!waiting) { epd_activity_work_close(job->work); job->work = NULL; }
@@ -5129,15 +5312,13 @@ bool document_save_async(const char *path, const void *header, size_t header_siz
     memcpy(job->path, path, strlen(path) + 1);
     job->generation = storage_card_session(); job->length = header_size + size;
     job->references = 1;
-    job->work = document_activity_new(false, 16384u);
-    if (!job->work) { epd_app_free(job); return false; }
     if (header_size) memcpy(job->data, header, header_size);
     if (size) memcpy(job->data + header_size, data, size);
     rt_base_t key = rt_hw_interrupt_disable();
     if (worker_stopping)
     {
         rt_hw_interrupt_enable(key);
-        epd_activity_work_close(job->work); epd_app_free(job);
+        epd_app_free(job);
         return false;
     }
     document_save_t **tail = &saves;
@@ -5160,8 +5341,9 @@ static bool save_work(void)
     if (job) { job->active = true; ++job->references; }
     rt_hw_interrupt_enable(key);
     if (!job) return false;
+    if (!job->work && !worker_stopping) job->work = document_activity_new(false, 16384u);
     epd_activity_guard_t guard;
-    int admission = worker_stopping ? -1 : epd_activity_work_ready(job->work);
+    int admission = (worker_stopping || !job->work) ? -1 : epd_activity_work_ready(job->work);
     if (!admission) { key = rt_hw_interrupt_disable(); job->active = false; rt_hw_interrupt_enable(key); save_release(job); return false; }
     bool entered = admission > 0 && epd_activity_work_enter(job->work, &guard);
     rt_tick_t started = rt_tick_get();

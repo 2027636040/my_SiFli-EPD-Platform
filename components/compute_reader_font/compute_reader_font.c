@@ -30,6 +30,12 @@ static void font_free(void *pointer, void *user);
 #define STBTT_USERDATA_ERROR(u) failed((crf_context *)(u))
 #define STBTT_malloc(x, u) font_alloc((x), (u))
 #define STBTT_free(x, u) font_free((x), (u))
+#define STBTT_ifloor(x) ((int)floorf((float)(x)))
+#define STBTT_iceil(x) ((int)ceilf((float)(x)))
+#define STBTT_sqrt(x) sqrtf((float)(x))
+#define STBTT_pow(x, y) powf((float)(x), (float)(y))
+#define STBTT_fmod(x, y) fmodf((float)(x), (float)(y))
+#define STBTT_fabs(x) fabsf((float)(x))
 /* Use the repository's SDK implementation directly, without an LVGL build. */
 #include "../../SiFli-SDK/external/lvgl_v9/src/libs/tiny_ttf/stb_truetype_htcw.h"
 
@@ -64,6 +70,8 @@ struct crf_context {
     unsigned units_per_em;
     int ready, busy;
     crf_status error;
+    crf_read_box_fn read_box;
+    void *read_box_user;
 };
 
 static void fail(crf_context *c, crf_status error)
@@ -100,7 +108,8 @@ static void stream_seek(crf_context *c, size_t offset)
 static uint32_t cache_victim(crf_context *c, uint32_t offset, uint32_t oldest)
 {
     uint32_t i, tables = 0, table = c->slots, outline = c->slots;
-    if (!c->ready || !c->identity.source_id || c->slots <= 8u) return oldest;
+    if (!c->ready || c->slots <= 8u) return oldest;
+    uint32_t outline_min = c->slots > 16u ? 8u : 4u;
     for (i = 0; i < c->slots; ++i) {
         if (c->tags[i] == UINT32_MAX) return i;
         if (crf_read_is_metadata(c, c->tags[i] * CRF_CACHE_BLOCK_BYTES,
@@ -109,7 +118,7 @@ static uint32_t cache_victim(crf_context *c, uint32_t offset, uint32_t oldest)
             if (table == c->slots || c->ages[i] < c->ages[table]) table = i;
         } else if (outline == c->slots || c->ages[i] < c->ages[outline]) outline = i;
     }
-    if (tables > c->slots - 8u || (tables >= c->slots - 8u &&
+    if (tables > c->slots - outline_min || (tables >= c->slots - outline_min &&
         crf_read_is_metadata(c, offset, CRF_CACHE_BLOCK_BYTES))) return table;
     return outline < c->slots ? outline : oldest;
 }
@@ -122,6 +131,12 @@ static void stream_read(crf_context *c, void *dst, size_t bytes)
     if (c->position > c->identity.file_size || bytes > c->identity.file_size - c->position) {
         fail(c, CRF_INVALID_FONT);
         memset(dst, 0, bytes);
+        return;
+    }
+    if (c->read_box && remaining && remaining <= 8u &&
+        c->read_box(c->read_box_user, c->position, out, remaining)) {
+        ++c->stats.cache_hits;
+        c->position += (uint32_t)remaining;
         return;
     }
     /* operation() already polled before the bounds check. Keep a poll at
@@ -153,7 +168,8 @@ static void stream_read(crf_context *c, void *dst, size_t bytes)
             status = c->config.read_at(c->config.read_user, &c->identity,
                                       offset, data, length, &got);
             if (status != CRF_OK && status != CRF_NEED_DATA && status != CRF_IO_ERROR &&
-                status != CRF_SHORT_READ && status != CRF_STALE_SOURCE && status != CRF_CANCELLED)
+                status != CRF_SHORT_READ && status != CRF_STALE_SOURCE &&
+                status != CRF_CANCELLED && status != CRF_NO_MEMORY)
                 status = CRF_IO_ERROR;
             if (status == CRF_OK && got != length) status = CRF_SHORT_READ;
             if (status == CRF_NEED_DATA) { c->wait_offset = offset; c->wait_length = length; }
@@ -270,12 +286,17 @@ static int identity_equal(const crf_font_identity *a, const crf_font_identity *b
 int crf_read_is_metadata(const crf_context *c, uint32_t offset, size_t length)
 {
     unsigned i;
-    if (!c || !c->ready || !c->identity.source_id || !length ||
+    if (!c || !c->ready || !length ||
         offset > c->identity.file_size || length > c->identity.file_size - offset) return 0;
     for (i = 0; i < 7; ++i)
         if (c->metadata[i].length && c->metadata[i].offset < offset + length &&
             offset < c->metadata[i].offset + c->metadata[i].length) return 1;
     return 0;
+}
+
+void crf_set_box_reader(crf_context *c, crf_read_box_fn fn, void *user)
+{
+    if (c) { c->read_box = fn; c->read_box_user = user; }
 }
 
 static crf_status finish(crf_context *c, crf_result *r)

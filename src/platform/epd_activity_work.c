@@ -212,7 +212,7 @@ epd_activity_work_t *epd_activity_work_queue(epd_resource_kind_t kind,
     sem_ready = true;
     if (epd_resource_runtime_task_state(owner, owner, true) != EPD_RESOURCE_OK) goto restore;
     epd_resource_context_request_t request = {kind, backend, psram, psram,
-        epd_memory_now_ms64() + 500u, parent, {0}};
+        epd_memory_now_ms64() + (kind == EPD_RESOURCE_INTERACTIVE ? 2000u : 500u), parent, {0}};
     if (sram) request.companion_bytes[internal] = sram;
     epd_resource_observer_t observer = {notice, work, EPD_RESOURCE_WORKER};
     if (epd_resource_context_begin(&request, &observer, &work->activity) != EPD_RESOURCE_ACCEPTED) goto restore;

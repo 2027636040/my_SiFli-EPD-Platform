@@ -13,10 +13,20 @@ src = Glob('*.c') + Glob('icons/*.c') + Glob('apps/*.c') + Glob('platform/*.c')
 lcd_completion = (GetDepend('LCD_USING_EPD_E0470A03_V10_57') and
                   not GetDepend('BSP_USING_LCD_FRAMEBUFFER') and
                   GetDepend('RT_USING_SYSTEM_WORKQUEUE'))
-objs = list(DefineGroup('launcher', src, depend=['EPD_USE_LVGL'], CPPPATH=[cwd],
-                        LOCAL_CPPDEFINES=['EPD_LCD_COMPLETION_EVENT'] if lcd_completion else [],
+local_defines = ['UI_READER_FONT_LOCAL_BUILTIN']
+if lcd_completion:
+    local_defines.append('EPD_LCD_COMPLETION_EVENT')
+crf_dir = os.path.abspath(os.path.join(cwd, '../../components/compute_reader_font'))
+objs = list(DefineGroup('launcher', src, depend=['EPD_USE_LVGL'],
+                        CPPPATH=[cwd, os.path.join(crf_dir, 'include'), crf_dir],
+                        LOCAL_CPPDEFINES=local_defines,
                         LINKFLAGS=['-Wl,--wrap=rt_device_set_tx_complete'] if lcd_completion else [],
                         LOCAL_CCFLAGS='-Wformat -Werror=format'))
+if GetDepend('EPD_USE_LVGL'):
+    crf_env = GetCurrentEnv().Clone()
+    crf_env.Append(CPPPATH=[os.path.join(crf_dir, 'include'), crf_dir], CCFLAGS=' -O2')
+    objs += crf_env.Object('local_compute_reader_font.o',
+                           os.path.join(crf_dir, 'compute_reader_font.c'))
 for name in sorted(os.listdir(os.path.join(cwd, 'apps'))):
     script = os.path.join(cwd, 'apps', name, 'SConscript')
     if os.path.isfile(script):

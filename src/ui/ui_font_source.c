@@ -16,13 +16,22 @@ static bool font_lock_ready;
 static epd_resource_cache_t source_resource;
 static size_t source_physical, source_published = SIZE_MAX, source_published_free = SIZE_MAX;
 
+static size_t source_reclaimable(void)
+{
+    if (!font_pack || !font_pack->cache_bytes) return 0;
+    /* Always retain at least one 16 KiB block so concurrent reads during memory
+     * pressure can reuse a resident slot instead of failing with 0 blocks. */
+    size_t keep = epd_app_allocation_peak(font_pack->block_bytes);
+    return font_pack->cache_bytes > keep ? font_pack->cache_bytes - keep : 0;
+}
+
 static void source_publish(void)
 {
-    size_t reclaimable = font_pack ? font_pack->cache_bytes : 0;
+    size_t reclaimable = source_reclaimable();
     if (!source_resource.provider || (source_published == source_physical &&
         source_published_free == reclaimable)) return;
     if (epd_resource_cache_update_region(&source_resource, EPD_MEMORY_REGION_HCPU_PSRAM,
-            source_physical, reclaimable, 1, 0) == EPD_RESOURCE_OK)
+            source_physical, reclaimable, 4, 0) == EPD_RESOURCE_OK)
     {
         source_published = source_physical;
         source_published_free = reclaimable;
@@ -43,7 +52,11 @@ static int source_shrink(void *context, uint32_t backend, size_t requested, size
     if (!epd_memory_app_backend(EPD_MEMORY_REGION_HCPU_PSRAM, &expected) || backend != expected)
         return EPD_RESOURCE_INVALID;
     rt_mutex_take(&font_lock, RT_WAITING_FOREVER);
-    if (font_pack) *released = ui_font_pack_reclaim(font_pack, requested);
+    if (font_pack) {
+        size_t limit = source_reclaimable();
+        if (requested > limit) requested = limit;
+        *released = requested ? ui_font_pack_reclaim(font_pack, requested) : 0;
+    }
     source_unlock();
     return EPD_RESOURCE_OK;
 }
@@ -204,4 +217,45 @@ bool ui_font_source_init(void)
     lv_fs_drv_register(&font_driver);
     source_unlock();
     return true;
+}
+
+bool ui_font_source_builtin_ready(void)
+{
+    return font_pack != NULL && font_lock_ready && ui_builtin_font_size > 0;
+}
+
+bool ui_font_source_read_builtin_box(uint32_t offset, void *output, uint32_t count)
+{
+    ui_font_pack_t *pack = font_pack;
+    if (!pack || !pack->boxes_ready || !pack->box_count || !count || count > 8u || !output ||
+        offset > ui_builtin_font_size || count > ui_builtin_font_size - offset)
+        return false;
+    if (offset < pack->boxes[0].position ||
+        offset >= pack->boxes[pack->box_count - 1u].position + sizeof(pack->boxes[0].bytes))
+        return false;
+    uint32_t low = 0, high = pack->box_count;
+    while (low < high)
+    {
+        uint32_t mid = low + (high - low) / 2u;
+        if (pack->boxes[mid].position <= offset) low = mid + 1u;
+        else high = mid;
+    }
+    if (!low) return false;
+    const ui_font_box_t *box = &pack->boxes[low - 1u];
+    uint32_t delta = offset - box->position;
+    if (delta >= sizeof(box->bytes) || count > sizeof(box->bytes) - delta) return false;
+    memcpy(output, box->bytes + delta, count);
+    return true;
+}
+
+bool ui_font_source_read_builtin(uint32_t offset, void *output, uint32_t count)
+{
+    if (!font_pack || !font_lock_ready || !output ||
+        offset > ui_builtin_font_size || count > ui_builtin_font_size - offset)
+        return false;
+    uint32_t got = 0;
+    rt_mutex_take(&font_lock, RT_WAITING_FOREVER);
+    bool ok = font_pack && ui_font_pack_read(font_pack, offset, output, count, &got);
+    source_unlock();
+    return ok && got == count;
 }

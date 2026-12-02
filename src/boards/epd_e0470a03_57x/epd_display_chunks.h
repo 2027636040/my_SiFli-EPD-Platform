@@ -58,6 +58,7 @@ void epd_display_pipe_commit(void);
 void epd_display_pipe_request_stop(bool polish_after);
 void epd_display_pipe_abort(void);
 void epd_display_pipe_end(bool polish_after);
+void epd_display_clear_fast_polish(void);
 #endif
 
 #endif

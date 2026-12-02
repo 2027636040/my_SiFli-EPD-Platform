@@ -129,6 +129,7 @@ static rt_device_t prepared_lcd;
 ALIGN(4) static uint16_t prepared_token;
 static volatile bool prepared_busy, prepared_in_flight, bench_active;
 static bool pairs_ready, fast_polish_pending;
+static volatile bool clear_polish_req;
 static bool fast_polish_enabled = true;
 static uint8_t polish_slot;
 static uint8_t polish_half_phases = EPD_POLISH_HALF_DEFAULT;
@@ -281,6 +282,8 @@ static void epd_stats(int argc, char **argv)
 }
 MSH_CMD_EXPORT(epd_stats, read or reset panel completion statistics);
 
+static void power_off(void);
+
 static void epd_wave_tune(int argc, char **argv)
 {
     uint8_t du_b = 0, du_w = 0, du_pre = 0, a2_b = 0, a2_w = 0, a2_pre = 0;
@@ -326,6 +329,26 @@ static void epd_wave_tune(int argc, char **argv)
     {
         if (argc == 3) { temp_manual_override = true; epd_wave_set_temperature(atoi(argv[2])); }
     }
+    else if (argc >= 2 && !strcmp(argv[1], "vcom"))
+    {
+        if (argc == 3)
+        {
+            int mv = atoi(argv[2]);
+            if (mv < 1500 || mv > 2500) goto usage;
+            if (drawing || pipe_active || collecting || finishing ||
+                prepared_busy || prepared_in_flight)
+            {
+                rt_kprintf("epd_wave: panel busy, retry when idle\n");
+                return;
+            }
+            power_off();
+            if (tps_set_vcom((uint16_t)mv) != RT_EOK)
+            {
+                rt_kprintf("epd_wave: set vcom=%d mV failed\n", mv);
+                return;
+            }
+        }
+    }
     else if (argc >= 2 && !strcmp(argv[1], "mode"))
     {
         if (argc == 3) epd_wave_set_mode(atoi(argv[2]));
@@ -361,19 +384,19 @@ static void epd_wave_tune(int argc, char **argv)
     }
     ref57_wave_get_fast_profile(&du_b, &du_w, &du_pre, &a2_b, &a2_w, &a2_pre, &bw_preshake);
     unsigned eff_pol = polish_half_phases ? polish_half_phases : ref57_wave_polish_half_phases();
-    rt_kprintf("epd_wave du=%u/%u+%u a2=%u/%u+%u gl_bw_preshake=%u polish=%u(%uB%uW%s) depol=%lu/%lu mode_override=%d temp_c=%d zone=%d tsen_raw=%d standby_hot=%u vcom_ka_ms=%lu skipped=%lu\n",
+    rt_kprintf("epd_wave du=%u/%u+%u a2=%u/%u+%u gl_bw_preshake=%u polish=%u(%uB%uW%s) depol=%lu/%lu mode_override=%d temp_c=%d zone=%d tsen_raw=%d vcom_mv=%u standby_hot=%u vcom_ka_ms=%lu skipped=%lu\n",
                (unsigned)du_b, (unsigned)du_w, (unsigned)du_pre,
                (unsigned)a2_b, (unsigned)a2_w, (unsigned)a2_pre,
                (unsigned)bw_preshake, (unsigned)fast_polish_enabled,
                eff_pol, eff_pol, polish_half_phases ? "" : ":auto",
                (unsigned long)fast_depol_budget, (unsigned long)fast_depol_threshold,
                epd_wave_get_mode(), epd_wave_get_temperature(), epd_wave_get_tempzone(),
-               tsen_last_raw_c, (unsigned)standby_hot_enabled,
+               tsen_last_raw_c, (unsigned)tps_get_vcom(), (unsigned)standby_hot_enabled,
                (unsigned long)vcom_keepalive_ms, (unsigned long)panel_stats.skipped_frames);
     return;
 usage:
     rt_kprintf("usage: epd_wave_tune [du <b> <w> [pre] | a2 <b> <w> [pre] | preshake <0|1> | polish <0|1> | polish_half <0|3..36> | depol <0..500>]\n");
-    rt_kprintf("       epd_wave_tune [temp <C> | auto_temp | standby <0|1> | mode <-1|0|1|4|5|17|18>]\n");
+    rt_kprintf("       epd_wave_tune [temp <C> | auto_temp | vcom <1500..2500> | standby <0|1> | mode <-1|0|1|4|5|17|18>]\n");
 }
 MSH_CMD_EXPORT(epd_wave_tune, inspect or tune fast EPD waveform and standby settings);
 #endif
@@ -1551,6 +1574,7 @@ static void LCD_Init(LCDC_HandleTypeDef *lcdc)
     pipe_subframe = pipe_active_until = pipe_last_commit_sf = pipe_retire_cursor = pipe_last_retire_sf = 0u;
     if (fast_erased_mask) memset(fast_erased_mask, 0, EPD_GRAY_COVERAGE_BYTES);
     fast_polish_pending = false;
+    clear_polish_req = false;
     fast_polish_enabled = true;
     polish_slot = 0u;
     polish_half_phases = EPD_POLISH_HALF_DEFAULT;
@@ -1656,6 +1680,11 @@ static void LCD_WriteMultiplePixels(LCDC_HandleTypeDef *lcdc, const uint8_t *pix
             request_input_pixels += length;
         }
         pairs_ready = true;
+    }
+    if (clear_polish_req && !epd_wave_binary_target())
+    {
+        clear_polish_req = false;
+        clear_fast_polish();
     }
     bool will_polish = fast_polish_enabled && fast_polish_pending && shadow_known &&
                        !epd_wave_binary_target();
@@ -2002,6 +2031,11 @@ bool epd_display_pipe_begin(uint8_t drive_b, uint8_t drive_w, uint8_t pre_b)
     }
     rt_hw_interrupt_enable(level);
     if (busy) return false;
+    if (clear_polish_req)
+    {
+        clear_polish_req = false;
+        clear_fast_polish();
+    }
 
     pipe_drive_b = pipe_scale_drive(drive_b, temp_c);
     pipe_drive_w = pipe_scale_drive(drive_w, temp_c);
@@ -2486,6 +2520,11 @@ void epd_display_pipe_end(bool polish_after)
     if (!pipe_active) return;
     epd_display_pipe_request_stop(polish_after);
     while (pipe_active) rt_thread_mdelay(2);
+}
+
+void epd_display_clear_fast_polish(void)
+{
+    clear_polish_req = true;
 }
 
 static uint32_t LCD_ReadID(LCDC_HandleTypeDef *lcdc) { (void)lcdc; return THE_LCD_ID; }

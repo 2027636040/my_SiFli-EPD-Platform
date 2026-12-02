@@ -429,7 +429,19 @@ static int image_read(void *u, const char *key, size_t offset, void *dst, size_t
 }
 static void *image_alloc(void *u, size_t bytes)
 {
-    (void)u;
+    document_remote *d = ((image_context *)u)->document;
+    /* Embedded body images are isolated when their codec working set exceeds
+     * the per-session budget (e.g., large progressive JPEGs without an EXIF
+     * thumbnail). Return NULL without poisoning d->status so decode_image()
+     * can emit a placeholder and continue converting the chapter; genuine
+     * ACPU heap exhaustion still sets BOOK_NO_MEMORY inside document_alloc. */
+    if (d && !(d->selection.flags & BOOK_COMPUTE_METADATA) &&
+        d->budget >= 256u * 1024u) {
+        size_t total = bytes <= SIZE_MAX - sizeof(document_memory) ? bytes + sizeof(document_memory) : SIZE_MAX;
+        if (total > d->budget - d->used ||
+            (d->parent && d->used + total > d->parent->budget - d->parent->used))
+            return NULL;
+    }
     return document_alloc(bytes);
 }
 static void image_free(void *u, void *p) { (void)u; document_free(p); }
@@ -529,10 +541,10 @@ static int decode_image(image_context *c, const char *id, bool svg)
     }
     else if (finished == BOOK_OK && c->document->status == BOOK_OK &&
              !(c->document->selection.flags & BOOK_COMPUTE_METADATA) &&
-             (rc == RI_INVALID || rc == RI_UNSUPPORTED || rc == RI_IO))
+             (rc == RI_INVALID || rc == RI_UNSUPPORTED || rc == RI_IO || rc == RI_NOMEM))
     {
-        /* The container is intact; isolate missing or unsupported images with a
-         * small, deterministic missing-image mark and continue the document. */
+        /* The container is intact; isolate missing, unsupported, or over-budget
+         * images with a small, deterministic missing-image mark and continue. */
         ri_bitmap_release(&bitmap);
         uint8_t mark[16 * 16];
         for (unsigned y = 0; y < 16; ++y)

@@ -76,7 +76,9 @@ static RR_HOT void render_l8_a8_row(const rr_kernel *k, uint8_t *row, uint32_t y
                 unsigned a = (a4 >> (i * 8u)) & 0xffu;
                 if (!a) continue;
                 if (a == 255u) { dst[x + i] = 0; continue; }
-                unsigned t = dst[x + i] * (255u - a) + 128u;
+                unsigned d = dst[x + i];
+                if (d == 255u) { dst[x + i] = (uint8_t)(255u - a); continue; }
+                unsigned t = d * (255u - a) + 128u;
                 dst[x + i] = (uint8_t)((t + (t >> 8)) >> 8);
             }
             x += 4u;
@@ -85,7 +87,9 @@ static RR_HOT void render_l8_a8_row(const rr_kernel *k, uint8_t *row, uint32_t y
             unsigned a = src[x];
             if (!a) continue;
             if (a == 255u) { dst[x] = 0; continue; }
-            unsigned t = dst[x] * (255u - a) + 128u;
+            unsigned d = dst[x];
+            if (d == 255u) { dst[x] = (uint8_t)(255u - a); continue; }
+            unsigned t = d * (255u - a) + 128u;
             dst[x] = (uint8_t)((t + (t >> 8)) >> 8);
         }
     } else {
@@ -170,7 +174,7 @@ static int result_status(rr_kernel *k, rr_result *r, int status)
     return status;
 }
 
-int rr_kernel_step(rr_kernel *k, const rr_command *c, const void *source, size_t bytes,
+RR_HOT int rr_kernel_step(rr_kernel *k, const rr_command *c, const void *source, size_t bytes,
                    rr_cancel_fn cancelled, void *user, rr_result *r)
 {
     size_t expected;

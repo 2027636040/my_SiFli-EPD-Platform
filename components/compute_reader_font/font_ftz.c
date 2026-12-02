@@ -19,6 +19,8 @@ struct crf_ftz {
     crf_ftz_read_fn read;
     crf_ftz_cancel_fn cancelled;
     void *user;
+    crf_ftz_meta_fn is_metadata;
+    void *meta_user;
     uint32_t packed, length, font_bytes, count, block_bytes;
     uint16_t cached[MAX_SLOTS];
     uint8_t recent[MAX_SLOTS], block_shift, active;
@@ -80,14 +82,37 @@ static void promote(crf_ftz *s, unsigned slot)
     }
     s->active = (uint8_t)slot;
 }
+static unsigned select_victim(const crf_ftz *s, uint32_t incoming_index)
+{
+    unsigned count = slots(s);
+    for (unsigned i = 0; i < count; ++i)
+        if (s->cached[i] == UINT16_MAX) return i;
+    if (!s->is_metadata || count <= 12u) return s->recent[count - 1];
+    unsigned meta_count = 0, oldest_meta = count, oldest_outline = count;
+    for (unsigned i = count; i-- > 0; ) {
+        unsigned slot = s->recent[i];
+        uint32_t blk = s->cached[slot];
+        if (s->is_metadata(s->meta_user, blk << s->block_shift, s->block_bytes)) {
+            ++meta_count;
+            if (oldest_meta == count) oldest_meta = slot;
+        } else if (oldest_outline == count) {
+            oldest_outline = slot;
+        }
+    }
+    unsigned max_meta = count - 8u;
+    if (meta_count > max_meta ||
+        (meta_count >= max_meta &&
+         s->is_metadata(s->meta_user, incoming_index << s->block_shift, s->block_bytes)))
+        return oldest_meta < count ? oldest_meta : s->recent[count - 1];
+    return oldest_outline < count ? oldest_outline : s->recent[count - 1];
+}
 static crf_status block(crf_ftz *s, uint32_t index)
 {
     for (unsigned i = 0; i < slots(s); ++i) if (s->cached[i] == index) {
         promote(s, i); ++s->stats.block_hits; return CRF_OK;
     }
     ++s->stats.block_misses;
-    unsigned slot = s->recent[slots(s) - 1];
-    for (unsigned i = 0; i < slots(s); ++i) if (s->cached[i] == UINT16_MAX) { slot = i; break; }
+    unsigned slot = select_victim(s, index);
     /* A cancelled or corrupt replacement must not publish partial output or
      * invalidate the other complete blocks. */
     s->cached[slot] = UINT16_MAX;
@@ -141,5 +166,7 @@ crf_status crf_ftz_read(crf_ftz *s, uint32_t offset, void *out, size_t bytes)
     return CRF_OK;
 }
 
+void crf_ftz_set_metadata(crf_ftz *s, crf_ftz_meta_fn fn, void *user)
+{ if (s) { s->is_metadata = fn; s->meta_user = user; } }
 void crf_ftz_get_stats(const crf_ftz *s, crf_ftz_stats *out)
 { if (out) { if (s) *out = s->stats; else memset(out, 0, sizeof(*out)); } }

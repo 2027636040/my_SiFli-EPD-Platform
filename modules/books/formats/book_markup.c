@@ -467,8 +467,16 @@ static int markup_event(void *user, int event, const char *name, const char *ns,
         }
         if (f->block) {
             epd_paragraph_style_t outer = parent ? parent->paragraph : (epd_paragraph_style_t){0};
-            f->paragraph.left = css_length_add(outer.left, css_box_length(css_length_add(f->box.values[CSS_ML], f->box.values[CSS_PL]), outer));
-            f->paragraph.right = css_length_add(outer.right, css_box_length(css_length_add(f->box.values[CSS_MR], f->box.values[CSS_PR]), outer));
+            /* Page-level horizontal margins belong to the reader's margin setting;
+             * desktop EPUB body styles (e.g. body { margin: 0 20%; }) otherwise
+             * squeeze portrait e-ink lines into a narrow column. */
+            if (!strcmp(name, "body") || !strcmp(name, "html")) {
+                f->paragraph.left = outer.left;
+                f->paragraph.right = outer.right;
+            } else {
+                f->paragraph.left = css_length_add(outer.left, css_box_length(css_length_add(f->box.values[CSS_ML], f->box.values[CSS_PL]), outer));
+                f->paragraph.right = css_length_add(outer.right, css_box_length(css_length_add(f->box.values[CSS_MR], f->box.values[CSS_PR]), outer));
+            }
             f->paragraph.indent = f->box.values[CSS_INDENT];
             f->paragraph.line_height = f->box.values[CSS_LINE_HEIGHT];
             f->paragraph.align = (unsigned)f->box.values[CSS_ALIGN].px;

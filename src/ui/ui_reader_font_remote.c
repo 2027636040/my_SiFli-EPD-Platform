@@ -14,6 +14,13 @@
 #include "epd_shared_service.h"
 #include "epd_compute_pipe.h"
 #include "../../components/compute_reader_font/include/font_wire.h"
+#if defined(UI_READER_FONT_LOCAL_BUILTIN) && !defined(UNIT_TEST)
+#define LOCAL_BUILTIN_ENABLED 1
+#include "ui_font_source.h"
+#include "../../components/compute_reader_font/font_metadata.h"
+#else
+#define LOCAL_BUILTIN_ENABLED 0
+#endif
 #include <rthw.h>
 #include <rtm.h>
 #include <fcntl.h>
@@ -30,11 +37,19 @@
 #define DESC_BUDGET (512u * 1024u)
 /* Conservative local source-cache charge, including header and alignment. */
 #define ALLOCATION_HEADROOM 64u
+#if LOCAL_BUILTIN_ENABLED
+#define RETRY_TICKS ((RT_TICK_PER_SECOND + 49u) / 50u)
+#else
 #define RETRY_TICKS ((RT_TICK_PER_SECOND + 9u) / 10u)
+#endif
 #define REMOTE_MEMORY_TIMEOUT_TICKS (5u * RT_TICK_PER_SECOND)
-#define WORKER_STACK_BYTES 8192u
-/* Page preparation waits on this worker; keep it ahead of document I/O. */
+#define WORKER_STACK_BYTES 12288u
+/* Page preparation waits on this worker; match rdview priority on target for zero-wait handoff. */
+#if LOCAL_BUILTIN_ENABLED
+#define WORKER_PRIORITY (RT_THREAD_PRIORITY_MIDDLE + 1u)
+#else
 #define WORKER_PRIORITY 20u
+#endif
 /* Two aligned common-pipe buffers, with heap header/alignment headroom. */
 #define SOURCE_PIPE_BYTES (EPD_COMPUTE_PIPE_BYTES + \
     ((sizeof(epd_compute_pipe_message_t) + 31u) & ~(size_t)31u) + 128u)
@@ -51,7 +66,7 @@
 #ifndef UI_READER_FONT_EAGER
 #define UI_READER_FONT_EAGER 1
 #endif
-#define EAGER_TEXT_MAX 1024u
+#define EAGER_TEXT_MAX 4096u
 enum { EAGER_NONE, EAGER_RENDER, EAGER_MEASURE };
 /* Requested private allocation bytes, including the remote's stack/control
  * reserve. The target heap's block headers/alignment need separate headroom. */
@@ -76,12 +91,26 @@ typedef struct {
     size_t bytes, peak;
 } source_cache_stats_t;
 enum { SOURCE_IO_OPEN, SOURCE_IO_FSTAT, SOURCE_IO_SEEK, SOURCE_IO_CLOSE, SOURCE_IO_COUNT };
+#if LOCAL_BUILTIN_ENABLED
+#define LOCAL_BUILTIN_CACHE_BYTES (64u * 1024u)
+#define LOCAL_BUILTIN_MEMORY_LIMIT (512u * 1024u)
+typedef struct {
+    remote_font_t *active_font;
+    crf_codepoint letters[EPD_FONT_BATCH_MAX];
+    crf_glyph glyphs[EPD_FONT_BATCH_MAX];
+    uint8_t pixels[EPD_FONT_PACKET_BYTES];
+} local_builtin_scratch_t;
+#endif
 typedef struct face {
     struct face *next;
     reading_font_lease_t key;
     crf_font_identity identity;
     epd_compute_pipe_host_t pipe;
     epd_compute_pipe_host_t closing;
+#if LOCAL_BUILTIN_ENABLED
+    crf_context *local_engine;
+    local_builtin_scratch_t *local_scratch;
+#endif
     remote_font_t *owner;
     uint64_t last_use;
     uint32_t handle, references;
@@ -123,7 +152,12 @@ struct remote_font {
     bool pixel_waiting, pixel_wait_reported, deferred, sleep_parked, memory_reported;
     bool remote_memory_waiting, remote_memory_opening, remote_memory_metrics, remote_memory_denied;
 };
-typedef struct page_pin { struct page_pin *next; glyph_t *glyph; } page_pin_t;
+#define PAGE_PIN_CHUNK 32u
+typedef struct page_pin {
+    struct page_pin *next;
+    uint32_t count;
+    glyph_t *glyphs[PAGE_PIN_CHUNK];
+} page_pin_t;
 struct epd_app_font_page { page_pin_t *pins; epd_memory_recovery_t recovery; };
 
 static struct rt_mutex cache_lock;
@@ -185,6 +219,12 @@ static void resource_block_refresh(source_block_t *b)
     b->resource_free = !b->busy;
     if (b->resource_free) remote_reclaimable += SOURCE_BLOCK_CHARGE;
 }
+#if LOCAL_BUILTIN_ENABLED
+#define HOT_GLYPH_FLOOR_BYTES (768u * 1024u)
+#else
+#define HOT_GLYPH_FLOOR_BYTES 0u
+#endif
+static uint32_t remote_published_cost = UINT32_MAX;
 static void remote_resource_publish(void)
 {
     if (!initialized) return;
@@ -195,9 +235,12 @@ static void remote_resource_publish(void)
         epd_memory_owner_leave_trusted(previous);
     }
     size_t total = pixel_bytes + descriptor_bytes + source_cache_totals.bytes;
-    if (total == remote_published_total && remote_reclaimable == remote_published_free) return;
-    if (epd_resource_cache_update(&remote_resource, &app_image_psram_memheap, total, remote_reclaimable, 3, 0) == EPD_RESOURCE_OK) {
+    uint32_t cost = (font_count && HOT_GLYPH_FLOOR_BYTES && pixel_bytes <= HOT_GLYPH_FLOOR_BYTES) ? 16u : 6u;
+    if (total == remote_published_total && remote_reclaimable == remote_published_free &&
+        cost == remote_published_cost) return;
+    if (epd_resource_cache_update(&remote_resource, &app_image_psram_memheap, total, remote_reclaimable, cost, 0) == EPD_RESOURCE_OK) {
         remote_published_total = total; remote_published_free = remote_reclaimable;
+        remote_published_cost = cost;
     }
 }
 static void unlock(void) { remote_resource_publish(); rt_mutex_release(&cache_lock); }
@@ -412,25 +455,109 @@ static bool room(size_t bytes, bool pixels)
     }
     return true;
 }
+static size_t self_reclaim(size_t target, bool allow_descriptors, size_t pixel_floor)
+{
+    size_t released = 0;
+    unsigned count = 0;
+    while (count < 64 && released < target) {
+        size_t bytes = source_cache_evict();
+        if (!bytes) break;
+        released += bytes; ++count;
+    }
+    for (glyph_t *g = oldest; g && count < 64 && released < target && pixel_bytes > pixel_floor; g = g->newer) {
+        if (!evictable(g) || !g->allocation) continue;
+        released += g->charge; ++diagnostics.pixel_evictions; drop_pixels(g); ++count;
+    }
+    if (allow_descriptors) {
+        for (glyph_t *g = oldest, *next; g && count < 64 && released < target; g = next) {
+            next = g->newer;
+            if (!evictable(g)) continue;
+            released += sizeof(*g); ++diagnostics.descriptor_evictions; drop_glyph(g); ++count;
+        }
+    }
+    return released;
+}
+static bool has_inflight_glyphs(bool pixels)
+{
+    for (glyph_t *g = oldest; g; g = g->newer) {
+        if (pixels && !g->allocation) continue;
+        if (!g->pins && !g->draws && (g->busy || g->wanted)) return true;
+    }
+    return false;
+}
 static void *cache_allocate_recovery(size_t bytes, bool pixels, epd_memory_recovery_t *recovery)
 {
+    size_t budget = pixels ? PIXEL_BUDGET : DESC_BUDGET;
     if (!room(bytes, pixels)) {
+        if (bytes <= budget && has_inflight_glyphs(pixels)) {
+            rt_tick_t now = rt_tick_get();
+            if (!recovery->used || recovery->result != EPD_MEMORY_WAITING ||
+                recovery->reason != EPD_MEMORY_REJECT_LIMIT) {
+                memset(recovery, 0, sizeof(*recovery));
+                recovery->used = true; recovery->state = EPD_MEMORY_RECOVERY_PENDING;
+                recovery->owner = epd_memory_owner_current();
+                recovery->physical = epd_app_allocation_peak(bytes);
+                recovery->result = EPD_MEMORY_WAITING; recovery->reason = EPD_MEMORY_REJECT_LIMIT;
+                recovery->started = (uint32_t)now;
+                return NULL;
+            }
+            if ((rt_tick_t)(now - recovery->started) < REMOTE_MEMORY_TIMEOUT_TICKS)
+                return NULL;
+        }
         memset(recovery, 0, sizeof(*recovery));
         recovery->used = true; recovery->state = EPD_MEMORY_RECOVERY_DENIED;
         recovery->owner = epd_memory_owner_current(); recovery->physical = epd_app_allocation_peak(bytes);
         recovery->result = EPD_MEMORY_LIMIT; recovery->reason = EPD_MEMORY_REJECT_LIMIT;
-        recovery->started = rt_tick_get();
+        recovery->started = (uint32_t)rt_tick_get();
         return NULL;
     }
-    if (!ui_font_memory_begin(recovery, epd_app_allocation_peak(bytes))) {
+    if (recovery->used && recovery->result == EPD_MEMORY_WAITING &&
+        recovery->reason == EPD_MEMORY_REJECT_LIMIT)
+        memset(recovery, 0, sizeof(*recovery));
+    /* When called inside a caller credit (such as a reader NEARBY/INTERACTIVE
+     * reservation), allocate shared font cache entries directly under the
+     * shared cache owner so the caller's credit is neither drained nor blocked
+     * by speculative headroom floors. Ordinary callers keep their own owner
+     * identity for admission and settle into remote_resource via cache_adopt. */
+    remote_resource_publish();
+    epd_memory_owner_t previous = EPD_MEMORY_OWNER_INVALID;
+    if (epd_memory_credit_current() != EPD_MEMORY_OWNER_INVALID &&
+        remote_resource.provider && remote_resource.owner != EPD_MEMORY_OWNER_INVALID)
+        previous = epd_memory_owner_enter_trusted(remote_resource.owner);
+    size_t peak = epd_app_allocation_peak(bytes);
+    bool admitted = ui_font_memory_begin(recovery, peak);
+    if (!admitted) {
+        bool pressure_inflight = recovery->used &&
+            recovery->state == EPD_MEMORY_RECOVERY_PENDING &&
+            recovery->pressure_requested && recovery->generation != 0;
+        size_t floor = (pressure_inflight && font_count) ? HOT_GLYPH_FLOOR_BYTES : 0u;
+        size_t step = peak < 16384u ? 16384u : peak * 2u;
+        for (unsigned tries = 0; !admitted && tries < 4u; ++tries) {
+            if (!self_reclaim(step, !pixels, floor)) break;
+            /* Self-reclaiming our own idle cache freed real PSRAM; retry
+             * admission immediately rather than sticking on a stale denial. */
+            memset(recovery, 0, sizeof(*recovery));
+            admitted = ui_font_memory_begin(recovery, peak);
+            step *= 2u;
+        }
+    }
+    if (!admitted) {
+        if (previous != EPD_MEMORY_OWNER_INVALID) epd_memory_owner_leave_trusted(previous);
         ++diagnostics.oom_reserve; return NULL;
     }
-    void *out = cache_adopt(epd_app_alloc(bytes, EPD_APP_PSRAM));
+    void *raw = epd_app_alloc(bytes, EPD_APP_PSRAM);
+    if (!raw) {
+        size_t target = peak < 32768u ? 32768u : peak * 4u;
+        if (self_reclaim(target, !pixels, 0u) > 0)
+            raw = epd_app_alloc(bytes, EPD_APP_PSRAM);
+    }
+    void *out = cache_adopt(raw);
     ui_font_memory_result(recovery, out != NULL);
+    if (previous != EPD_MEMORY_OWNER_INVALID) epd_memory_owner_leave_trusted(previous);
     if (!out) { ++diagnostics.oom_alloc; return NULL; }
     uint32_t used = (uint32_t)(bytes + (pixels ? pixel_bytes : descriptor_bytes));
-    uint32_t *peak = pixels ? &diagnostics.pixel_peak : &diagnostics.descriptor_peak;
-    if (used > *peak) *peak = used;
+    uint32_t *peak_stat = pixels ? &diagnostics.pixel_peak : &diagnostics.descriptor_peak;
+    if (used > *peak_stat) *peak_stat = used;
     return out;
 }
 static epd_memory_recovery_t create_recovery;
@@ -784,7 +911,11 @@ static int prepare_text(const lv_font_t *font, const char *text, size_t length, 
 #if UI_READER_FONT_EAGER
         if (!pixels && length <= EAGER_TEXT_MAX &&
             (preview || f->purpose == EPD_COMPUTE_FOREGROUND) && g && !g->descriptor && !g->busy &&
-            g->eager == EAGER_NONE) g->eager = EAGER_RENDER;
+            g->eager == EAGER_NONE
+#if LOCAL_BUILTIN_ENABLED
+            && !(f->primary && !f->primary->identity.source_id && ui_font_source_builtin_ready())
+#endif
+        ) g->eager = EAGER_RENDER;
 #endif
         if (!ready) { result = 0; if (!pending) pending = g; }
     }
@@ -879,17 +1010,26 @@ int ui_reader_font_remote_page_pin(epd_app_font_page_t page, const lv_font_t *fo
             EPD_APP_FONT_PIN_PENDING : (memory_denied(&page->recovery) ? EPD_APP_FONT_NO_MEMORY : -1);
         unlock(); return result;
     }
-    for (page_pin_t *p = page->pins; p; p = p->next)
-        if (p->glyph == g) { int result = request_glyph(f, g, pixels); unlock(); return result; }
-    ++g->pins; resource_glyph_refresh(g); /* Protect this descriptor while making room for the pin. */
-    page_pin_t *pin = cache_allocate_recovery(sizeof(*pin), false, &page->recovery);
-    if (!pin || f->references == UINT32_MAX) {
-        int result = !pin && page->recovery.used && page->recovery.state == EPD_MEMORY_RECOVERY_PENDING ?
-            EPD_APP_FONT_PIN_PENDING : (!pin && memory_denied(&page->recovery) ? EPD_APP_FONT_NO_MEMORY : -1);
-        epd_app_free(pin); --g->pins; resource_glyph_refresh(g); unlock(); return result;
+    for (page_pin_t *p = page->pins; p; p = p->next) {
+        for (uint32_t i = 0; i < p->count; ++i)
+            if (p->glyphs[i] == g) { int result = request_glyph(f, g, pixels); unlock(); return result; }
     }
-    pin->glyph = g; pin->next = page->pins; page->pins = pin;
-    ++f->references; descriptor_bytes += sizeof(*pin); ++diagnostics.pins;
+    if (f->references == UINT32_MAX) { unlock(); return -1; }
+    ++g->pins; resource_glyph_refresh(g); /* Protect this descriptor while making room for the pin. */
+    page_pin_t *chunk = page->pins;
+    if (!chunk || chunk->count >= PAGE_PIN_CHUNK) {
+        page_pin_t *pin = cache_allocate_recovery(sizeof(*pin), false, &page->recovery);
+        if (!pin) {
+            int result = page->recovery.used && page->recovery.state == EPD_MEMORY_RECOVERY_PENDING ?
+                EPD_APP_FONT_PIN_PENDING : (memory_denied(&page->recovery) ? EPD_APP_FONT_NO_MEMORY : -1);
+            --g->pins; resource_glyph_refresh(g); unlock(); return result;
+        }
+        pin->next = page->pins; pin->count = 0; page->pins = pin;
+        descriptor_bytes += sizeof(*pin);
+        chunk = pin;
+    }
+    chunk->glyphs[chunk->count++] = g;
+    ++f->references; ++diagnostics.pins;
     int result = request_glyph(f, g, pixels); unlock(); return result;
 }
 void ui_reader_font_remote_page_release(epd_app_font_page_t page)
@@ -898,7 +1038,10 @@ void ui_reader_font_remote_page_release(epd_app_font_page_t page)
     lock();
     while (page->pins) {
         page_pin_t *p = page->pins; page->pins = p->next;
-        --p->glyph->pins; resource_glyph_refresh(p->glyph); --diagnostics.pins; unref(p->glyph->font);
+        for (uint32_t i = 0; i < p->count; ++i) {
+            glyph_t *g = p->glyphs[i];
+            --g->pins; resource_glyph_refresh(g); --diagnostics.pins; unref(g->font);
+        }
         descriptor_bytes -= sizeof(*p); epd_app_free(p);
     }
     descriptor_bytes -= sizeof(*page); epd_app_free(page); unlock();
@@ -1338,7 +1481,8 @@ static int supply_read(batch_t *batch, epd_compute_pipe_message_t *m, uint8_t *d
     return status == CRF_OK ? EPD_COMPUTE_OK : EPD_COMPUTE_COMPONENT_ERROR;
 }
 
-static bool store_glyph(glyph_t *g, const crf_glyph *record, const uint8_t *pixels, bool render, bool eager)
+static bool store_glyph(glyph_t *g, const crf_glyph *record, const uint8_t *pixels,
+                        bool render, bool eager, unsigned purpose)
 {
     bool missing = (record->flags & CRF_GLYPH_MISSING) != 0;
     crf_glyph square;
@@ -1381,17 +1525,39 @@ static bool store_glyph(glyph_t *g, const crf_glyph *record, const uint8_t *pixe
         if (record->stride < record->box_w || (record->stride & 3u) ||
             bytes != record->stride * record->box_h || (!missing && !pixels)) return false;
         size_t charge = (size_t)bytes + 31u;
-        /* Optional pixels must not evict cached pages merely to retain the
-         * unused tail of a record. Explicit pixel demand keeps normal reclaim. */
+        /* Optional eager or speculative background prewarm pixels must never
+         * poison the shared font's foreground recovery state or evict cached
+         * pages. Explicit foreground or pinned pixel demand keeps full reclaim. */
+        bool background = purpose == EPD_COMPUTE_BACKGROUND && !g->pins && !g->draws;
         bool room_now = charge <= PIXEL_BUDGET - pixel_bytes;
-        void *allocation = (!eager || g->render) ?
-            cache_allocate_recovery(charge, true, &g->font->memory_recovery) :
-            (room_now ? cache_adopt(epd_app_alloc(charge, EPD_APP_PSRAM)) : NULL);
+        void *allocation = NULL;
+        if (!eager && !background) {
+            allocation = cache_allocate_recovery(charge, true, &g->font->memory_recovery);
+        } else if (!background && g->render) {
+            allocation = cache_allocate_recovery(charge, true, &g->font->memory_recovery);
+        } else if (room_now) {
+            size_t peak = epd_app_allocation_peak(charge);
+            if (!background || epd_app_psram_available() >= peak + (512u * 1024u)) {
+                remote_resource_publish();
+                epd_memory_owner_t previous = EPD_MEMORY_OWNER_INVALID;
+                if (remote_resource.provider && remote_resource.owner != EPD_MEMORY_OWNER_INVALID)
+                    previous = epd_memory_owner_enter_trusted(remote_resource.owner);
+                allocation = cache_adopt(epd_app_alloc(charge, EPD_APP_PSRAM));
+                if (previous != EPD_MEMORY_OWNER_INVALID) epd_memory_owner_leave_trusted(previous);
+            }
+        }
         if (!allocation) {
             /* The measured descriptor remains valid even when pixels cannot
-             * be retained. In particular, background pagination can use it. */
-            g->dsc = d; g->descriptor = true; g->eager = EAGER_NONE; g->wanted = g->render; resource_glyph_refresh(g);
-            if (g->render) defer_font(g->font);
+             * be retained. Background prewarm degrades to descriptor-only;
+             * foreground/pinned demand retries once space is available. */
+            g->dsc = d; g->descriptor = true; g->eager = EAGER_NONE;
+            if (background) {
+                g->render = false; g->wanted = false;
+            } else {
+                g->wanted = g->render;
+                if (g->render) defer_font(g->font);
+            }
+            resource_glyph_refresh(g);
             return true;
         }
         uint8_t *aligned = (uint8_t *)(((uintptr_t)allocation + 31u) & ~(uintptr_t)31u);
@@ -1464,7 +1630,7 @@ static int consume_output(batch_t *batch, epd_compute_pipe_message_t *m, const u
             pixel = bitmaps + record.bitmap_offset;
         }
         glyph_t *g = batch->glyphs[batch->completed + i];
-        if (!store_glyph(g, &record, pixel, batch->render, batch->eager)) {
+        if (!store_glyph(g, &record, pixel, batch->render, batch->eager, batch->purpose)) {
             unlock(); return EPD_COMPUTE_INVALID;
         }
         g->remote_memory = false;
@@ -1492,17 +1658,32 @@ static int consume_output(batch_t *batch, epd_compute_pipe_message_t *m, const u
             }
         }
         else if (header.status == CRF_NO_MEMORY) {
-            batch->retry = true;
             batch->evict_idle = true;
-            if (!batch->font->remote_memory_waiting) {
-                batch->font->remote_memory_waiting = true;
-                batch->font->remote_memory_since = rt_tick_get();
-            }
-            if (batch->opening) batch->font->remote_memory_opening = true;
-            else if (!batch->count) batch->font->remote_memory_metrics = true;
+            bool foreground_need = batch->opening || !batch->count;
             for (uint32_t i = batch->completed; i < batch->count; ++i) {
-                batch->glyphs[i]->remote_memory = true;
-                batch->glyphs[i]->wanted = true; resource_glyph_refresh(batch->glyphs[i]);
+                glyph_t *g = batch->glyphs[i];
+                bool bg_only = batch->purpose == EPD_COMPUTE_BACKGROUND &&
+                    g->purpose == EPD_COMPUTE_BACKGROUND && !g->pins && !g->draws;
+                if (bg_only) {
+                    /* Yield ACPU immediately instead of poisoning foreground font state. */
+                    if (batch->render) g->render = false;
+                    g->wanted = false;
+                    resource_glyph_refresh(g);
+                } else {
+                    foreground_need = true;
+                    g->remote_memory = true;
+                    g->wanted = true;
+                    resource_glyph_refresh(g);
+                }
+            }
+            if (foreground_need) {
+                batch->retry = true;
+                if (!batch->font->remote_memory_waiting) {
+                    batch->font->remote_memory_waiting = true;
+                    batch->font->remote_memory_since = rt_tick_get();
+                }
+                if (batch->opening) batch->font->remote_memory_opening = true;
+                else if (!batch->count) batch->font->remote_memory_metrics = true;
             }
         }
         else {
@@ -1581,6 +1762,219 @@ static bool drive(batch_t *batch)
     }
 }
 
+#if LOCAL_BUILTIN_ENABLED
+static void *local_alloc(void *user, size_t bytes)
+{
+    (void)user;
+    epd_memory_owner_t previous = epd_memory_owner_enter_trusted(EPD_MEMORY_OWNER_SYSTEM);
+    if (previous == EPD_MEMORY_OWNER_INVALID) return NULL;
+    void *memory = epd_app_alloc(bytes, EPD_APP_PSRAM);
+    epd_memory_owner_leave_trusted(previous);
+    return memory;
+}
+static void local_free(void *user, void *pointer)
+{
+    (void)user;
+    epd_app_free(pointer);
+}
+static int local_cancelled(void *user)
+{
+    const local_builtin_scratch_t *scratch = (const local_builtin_scratch_t *)user;
+    const remote_font_t *f = scratch ? scratch->active_font : NULL;
+    if (!f || f->error || !f->references) return 1;
+    if (f->parent && (f->parent->error || !f->parent->references)) return 1;
+    return 0;
+}
+static int local_read_box(void *user, uint32_t offset, void *dst, size_t length)
+{
+    (void)user;
+    return ui_font_source_read_builtin_box(offset, dst, (uint32_t)length) ? 1 : 0;
+}
+static crf_status local_read_at(void *user, const crf_font_identity *font, uint32_t offset,
+                                void *dst, size_t length, size_t *bytes_read)
+{
+    face_t *face = (face_t *)user;
+    *bytes_read = 0;
+    if (!face || !font || memcmp(font, &face->identity, sizeof(*font))) return CRF_STALE_SOURCE;
+    if (face->local_scratch && local_cancelled(face->local_scratch)) return CRF_CANCELLED;
+    if (!ui_font_source_read_builtin(offset, dst, (uint32_t)length))
+        return (offset <= face->identity.file_size && length <= face->identity.file_size - offset) ?
+            CRF_NO_MEMORY : CRF_IO_ERROR;
+    *bytes_read = length;
+    return CRF_OK;
+}
+static bool open_local_builtin(batch_t *request)
+{
+    remote_font_t *f = request->font;
+    face_t *face = request->face;
+    local_builtin_scratch_t *scratch = local_alloc(NULL, sizeof(*scratch));
+    if (!scratch) { request->retry = true; return false; }
+    memset(scratch, 0, sizeof(*scratch));
+    scratch->active_font = f;
+    lock(); face->local_scratch = scratch; unlock();
+    crf_config cfg;
+    crf_config_init(&cfg);
+    cfg.read_at = local_read_at;
+    cfg.read_user = face;
+    cfg.alloc = local_alloc;
+    cfg.free = local_free;
+    cfg.cancelled = local_cancelled;
+    cfg.cancel_user = scratch;
+    cfg.memory_limit = LOCAL_BUILTIN_MEMORY_LIMIT;
+    cfg.cache_bytes = LOCAL_BUILTIN_CACHE_BYTES;
+    crf_context *engine = NULL;
+    crf_status st = crf_create(&cfg, &engine);
+    if (st == CRF_OK) {
+        crf_set_box_reader(engine, local_read_box, NULL);
+        crf_result res;
+        st = crf_open(engine, &face->identity, &res);
+    }
+    if (st != CRF_OK) {
+        crf_destroy(engine);
+        lock(); face->local_scratch = NULL; unlock();
+        local_free(NULL, scratch);
+        if (st == CRF_NO_MEMORY) request->retry = true;
+        else if (st != CRF_CANCELLED) request->failed = true;
+        return false;
+    }
+    lock();
+    face->local_engine = engine;
+    face->opened = true;
+    f->remote_memory_opening = false;
+    remote_memory_progress(f);
+    bool ok = valid(f);
+    unlock();
+    return ok;
+}
+static bool run_local_batch(batch_t *batch)
+{
+    remote_font_t *f = batch->font;
+    face_t *face = batch->face;
+    local_builtin_scratch_t *s = face->local_scratch;
+    if (!face->local_engine || !s) return false;
+    s->active_font = f;
+    if (!batch->count) {
+        crf_result res;
+        crf_batch(face->local_engine, &face->identity, f->style, NULL, 0, 0,
+                  NULL, 0, NULL, 0, &res);
+        lock();
+        bool ok = valid(f) && res.status == CRF_OK &&
+            res.metrics.line_height > 0 && res.metrics.line_height <= 2048 &&
+            res.metrics.base_line >= 0 && res.metrics.base_line <= res.metrics.line_height;
+        if (ok) {
+            f->metrics = res.metrics;
+            f->metrics_ready = true;
+            f->remote_memory_metrics = false;
+            remote_memory_progress(f);
+        } else if (res.status == CRF_NO_MEMORY) {
+            batch->retry = true;
+        } else if (res.status != CRF_CANCELLED) {
+            batch->failed = true;
+        }
+        unlock();
+        return ok;
+    }
+    for (uint32_t i = 1; i < batch->count; ++i) {
+        glyph_t *g = batch->glyphs[i]; uint32_t j = i;
+        while (j && batch->glyphs[j - 1]->letter > g->letter) {
+            batch->glyphs[j] = batch->glyphs[j - 1]; --j;
+        }
+        batch->glyphs[j] = g;
+    }
+    for (uint32_t i = 0; i < batch->count; ++i) {
+        s->letters[i].codepoint = batch->glyphs[i]->letter;
+        s->letters[i].next_codepoint = 0;
+    }
+    uint32_t first = 0;
+    bool lowered = false;
+    rt_uint8_t bg_prio = (rt_uint8_t)(WORKER_PRIORITY + 2u);
+    rt_uint8_t fg_prio = (rt_uint8_t)WORKER_PRIORITY;
+    if (batch->render && batch->purpose == EPD_COMPUTE_BACKGROUND) {
+        rt_thread_control(rt_thread_self(), RT_THREAD_CTRL_CHANGE_PRIORITY, &bg_prio);
+        lowered = true;
+    }
+    bool done_ok = true;
+    while (first < batch->count) {
+        if (!source_valid(f)) { done_ok = false; break; }
+        uint32_t remaining = batch->count - first;
+        uint32_t chunk = (batch->render && remaining > 16u) ? 16u : remaining;
+        crf_result res;
+        crf_batch(face->local_engine, &face->identity, f->style,
+                  s->letters + first, chunk, batch->render ? 1 : 0,
+                  s->glyphs, chunk, s->pixels, EPD_FONT_PACKET_BYTES, &res);
+        if (res.status == CRF_OUTPUT_FULL && !res.completed && chunk > 1u) {
+            crf_batch(face->local_engine, &face->identity, f->style,
+                      s->letters + first, 1u, batch->render ? 1 : 0,
+                      s->glyphs, 1u, s->pixels, EPD_FONT_PACKET_BYTES, &res);
+        }
+        if (res.status == CRF_OUTPUT_FULL && res.completed) res.status = CRF_OK;
+        lock();
+        if (!valid(f)) { unlock(); done_ok = false; break; }
+        for (uint32_t i = 0; i < res.completed; ++i) {
+            const crf_glyph *rec = &s->glyphs[i];
+            const uint8_t *pixel = rec->bitmap_size ? s->pixels + rec->bitmap_offset : NULL;
+            glyph_t *g = batch->glyphs[first + i];
+            if (!store_glyph(g, rec, pixel, batch->render, batch->eager, batch->purpose)) {
+                batch->failed = true; unlock(); done_ok = false; goto local_done;
+            }
+            g->remote_memory = false;
+            if (batch->eager && g->descriptor && !g->pixels) ++batch->fallbacks;
+        }
+        first += res.completed;
+        batch->completed = first;
+        active_profile.completed = first;
+        if (res.status != CRF_OK) {
+            if (res.status == CRF_CANCELLED) { unlock(); done_ok = false; break; }
+            if (batch->eager && (res.status == CRF_NO_MEMORY || res.status == CRF_OUTPUT_FULL)) {
+                for (uint32_t i = first; i < batch->count; ++i) {
+                    batch->glyphs[i]->eager = EAGER_MEASURE;
+                    batch->glyphs[i]->wanted = true;
+                    resource_glyph_refresh(batch->glyphs[i]);
+                    ++batch->fallbacks;
+                }
+                remote_memory_progress(f);
+                unlock();
+                break;
+            }
+            if (res.status == CRF_NO_MEMORY) {
+                bool foreground_need = false;
+                for (uint32_t i = first; i < batch->count; ++i) {
+                    glyph_t *g = batch->glyphs[i];
+                    bool bg_only = batch->purpose == EPD_COMPUTE_BACKGROUND &&
+                        g->purpose == EPD_COMPUTE_BACKGROUND && !g->pins && !g->draws;
+                    if (bg_only) {
+                        if (batch->render) g->render = false;
+                        g->wanted = false;
+                    } else {
+                        foreground_need = true;
+                        g->wanted = true;
+                    }
+                    resource_glyph_refresh(g);
+                }
+                if (foreground_need) batch->retry = true;
+                remote_memory_progress(f);
+                unlock();
+                done_ok = !foreground_need;
+                break;
+            }
+            if (res.status != CRF_OUTPUT_FULL) batch->failed = true;
+            for (uint32_t i = first; i < batch->count; ++i) batch->glyphs[i]->error = true;
+            remote_memory_progress(f);
+            unlock();
+            done_ok = !batch->failed;
+            break;
+        }
+        remote_memory_progress(f);
+        unlock();
+        if (first < batch->count && batch->render) rt_thread_yield();
+    }
+local_done:
+    if (lowered)
+        rt_thread_control(rt_thread_self(), RT_THREAD_CTRL_CHANGE_PRIORITY, &fg_prio);
+    return done_ok;
+}
+#endif
+
 /* Only the font worker opens/closes a source pipe. Publish closing ownership
  * before waiting, and keep it visible until shutdown actually releases it. */
 static bool close_source(face_t *face)
@@ -1588,10 +1982,20 @@ static bool close_source(face_t *face)
     bool had_fd = !fd_released(face);
     bool fd_done = fd_drain(face);
     lock(); epd_compute_pipe_host_t pipe = face->pipe ? face->pipe : face->closing;
+#if LOCAL_BUILTIN_ENABLED
+    crf_context *local_engine = face->local_engine;
+    local_builtin_scratch_t *local_scratch = face->local_scratch;
+    face->local_engine = NULL;
+    face->local_scratch = NULL;
+#endif
     source_cache_clear(face);
     face->closing = pipe;
     face->pipe = NULL; face->opened = false; face->owner = NULL;
     unlock();
+#if LOCAL_BUILTIN_ENABLED
+    if (local_engine) crf_destroy(local_engine);
+    if (local_scratch) local_free(NULL, local_scratch);
+#endif
     if (pipe) {
         sleep_guard_owner_t awake = { .id = "reader_font.close" };
         if (!sleep_guard_acquire_drain(&awake)) return false;
@@ -1625,7 +2029,11 @@ static void reap_sources(void)
         unlock();
         if (closing) close_source(s);
         lock();
-        if (!s->references && !s->pipe && !s->closing && fd_released(s)) {
+        if (!s->references && !s->pipe && !s->closing &&
+#if LOCAL_BUILTIN_ENABLED
+            !s->local_engine && !s->local_scratch &&
+#endif
+            fd_released(s)) {
             face_t **p = &sources; while (*p != s) p = &(*p)->next; *p = s->next;
             descriptor_bytes -= sizeof(*s); epd_app_free(s);
         }
@@ -1679,9 +2087,18 @@ static bool open_face(batch_t *request)
     if (purpose < request->purpose) request->purpose = purpose;
     face->owner = f; face->purpose = request->purpose; face->last_use = ++source_clock;
     if (face->opened) {
+#if LOCAL_BUILTIN_ENABLED
+        if (face->local_engine) { bool ok = valid(f); unlock(); return ok; }
+#endif
         bool ok = valid(f) && epd_compute_pipe_purpose(face->pipe, (epd_compute_purpose_t)face->purpose) == EPD_COMPUTE_OK;
         unlock(); return ok;
     }
+#if LOCAL_BUILTIN_ENABLED
+    if (!face->identity.source_id && ui_font_source_builtin_ready()) {
+        unlock();
+        return open_local_builtin(request);
+    }
+#endif
     face_t *victim = NULL;
     if (resident_sources >= SOURCE_SESSION_LIMIT)
         for (face_t *s = sources; s; s = s->next)
@@ -1716,7 +2133,17 @@ static bool open_face(batch_t *request)
     message.values[6] = EPD_FONT_STEP_PROFILE_MAGIC;
     epd_compute_pipe_host_t pipe = NULL;
     lock(); purpose = face->purpose;
-    bool enough = ui_font_memory_begin(&f->memory_recovery, epd_app_allocation_peak(SOURCE_PIPE_BYTES));
+    size_t pipe_peak = epd_app_allocation_peak(SOURCE_PIPE_BYTES);
+    bool enough = ui_font_memory_begin(&f->memory_recovery, pipe_peak);
+    if (!enough) {
+        size_t step = pipe_peak * 2u;
+        for (unsigned tries = 0; !enough && tries < 4u; ++tries) {
+            if (!self_reclaim(step, false, 0u)) break;
+            memset(&f->memory_recovery, 0, sizeof(f->memory_recovery));
+            enough = ui_font_memory_begin(&f->memory_recovery, pipe_peak);
+            step *= 2u;
+        }
+    }
     unlock();
     if (!enough) { request->retry = true; return false; }
     int opened = epd_compute_pipe_open(EPD_FONT_COMPONENT, EPD_FONT_VERSION, (epd_compute_purpose_t)purpose,
@@ -1726,6 +2153,7 @@ static bool open_face(batch_t *request)
     lock();
     if (pipe) ui_font_memory_result(&f->memory_recovery, true);
     else if (opened != EPD_COMPUTE_NO_MEMORY) memset(&f->memory_recovery, 0, sizeof(f->memory_recovery));
+    else (void)self_reclaim(pipe_peak * 2u, false, 0u);
     unlock();
     if (transient_status(opened)) request->retry = true;
     if (!pipe) {
@@ -1754,6 +2182,9 @@ static bool run_batch(batch_t *batch)
 {
     remote_font_t *f = batch->font;
     if (!open_face(batch)) return false;
+#if LOCAL_BUILTIN_ENABLED
+    if (batch->face->local_engine) return run_local_batch(batch);
+#endif
     struct { epd_font_command_t header; crf_codepoint letters[EPD_FONT_BATCH_MAX]; } command;
     memset(&command, 0, sizeof(command));
     command.header.version = EPD_FONT_VERSION;
@@ -1863,7 +2294,11 @@ static void process_font(remote_font_t *f)
     batch_account(&f->batches[batch.render], &batch, elapsed, ok);
     batch_account(&batch_totals[batch.render], &batch, elapsed, ok);
     memset(&active_profile, 0, sizeof(active_profile));
-    bool discard = !ok || f->error;
+    bool discard = (!ok
+#if LOCAL_BUILTIN_ENABLED
+        && !(batch.retry && !batch.failed && batch.face->local_engine)
+#endif
+        ) || f->error;
     batch.face->owner = NULL;
     for (uint32_t i = 0; i < batch.count; ++i) {
         glyph_t *g = batch.glyphs[i]; g->busy = false;
@@ -2001,24 +2436,46 @@ bool ui_reader_font_remote_glyph_fallback(const lv_font_t *font, uint32_t letter
     unlock(); return found;
 }
 
+static bool shrink_satisfied(size_t before, size_t released, size_t requested)
+{
+    if (released >= requested) return true;
+    size_t now = epd_app_psram_available();
+    return now > before && now - before >= requested;
+}
+
 static int remote_resource_shrink(void *context, uint32_t backend, size_t requested, size_t *released)
 {
     (void)context; (void)backend; *released = 0;
     lock();
+    size_t before = epd_app_psram_available();
     unsigned count = 0;
-    while (count < 16 && *released < requested) {
+    while (count < 64 && !shrink_satisfied(before, *released, requested)) {
         size_t bytes = source_cache_evict();
         if (!bytes) break;
         *released += bytes; ++count;
     }
-    for (glyph_t *g = oldest; g && count < 16 && *released < requested; g = g->newer) {
+    size_t pixel_floor = font_count ? HOT_GLYPH_FLOOR_BYTES : 0u;
+    for (glyph_t *g = oldest; g && count < 64 && pixel_bytes > pixel_floor &&
+         !shrink_satisfied(before, *released, requested); g = g->newer) {
         if (!evictable(g) || !g->allocation) continue;
         *released += g->charge; ++diagnostics.pixel_evictions; drop_pixels(g); ++count;
     }
-    for (glyph_t *g = oldest, *next; g && count < 16 && *released < requested; g = next) {
-        next = g->newer;
-        if (!evictable(g)) continue;
-        *released += sizeof(*g); drop_glyph(g); ++count;
+    /* Never return 0 bytes while advertising reclaimable cache: if excess
+     * pixels above the hot floor did not satisfy pressure (e.g. contiguous
+     * fragmentation or true exhaustion), evict hot pixels and then descriptors
+     * so pressure always makes forward progress and fragmented heaps coalesce. */
+    if (!*released) {
+        for (glyph_t *g = oldest; g && count < 128 &&
+             !shrink_satisfied(before, *released, requested); g = g->newer) {
+            if (!evictable(g) || !g->allocation) continue;
+            *released += g->charge; ++diagnostics.pixel_evictions; drop_pixels(g); ++count;
+        }
+        for (glyph_t *g = oldest, *next; g && count < 128 &&
+             !shrink_satisfied(before, *released, requested); g = next) {
+            next = g->newer;
+            if (!evictable(g)) continue;
+            *released += sizeof(*g); ++diagnostics.descriptor_evictions; drop_glyph(g); ++count;
+        }
     }
     unlock(); return EPD_RESOURCE_OK;
 }
