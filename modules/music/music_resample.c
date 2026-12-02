@@ -90,3 +90,40 @@ size_t music_resample_finish(music_resample_t *state, int16_t *pcm)
     state->has_pending = false;
     return 1;
 }
+
+size_t music_resample_by2_stereo(music_resample_t state[2], int16_t *pcm, size_t frames)
+{
+    size_t input = 0, output = 0;
+    if (state[0].has_pending && frames) {
+        int16_t first_l = state[0].pending, second_l = pcm[0];
+        int16_t first_r = state[1].pending, second_r = pcm[1];
+        input = 1;
+        pcm[0] = downsample_pair(&state[0], first_l, second_l);
+        pcm[1] = downsample_pair(&state[1], first_r, second_r);
+        output = 1;
+        state[0].has_pending = state[1].has_pending = false;
+    }
+    while (frames - input >= 2) {
+        int16_t first_l = pcm[input * 2], first_r = pcm[input * 2 + 1];
+        int16_t second_l = pcm[(input + 1) * 2], second_r = pcm[(input + 1) * 2 + 1];
+        input += 2;
+        pcm[output * 2] = downsample_pair(&state[0], first_l, second_l);
+        pcm[output * 2 + 1] = downsample_pair(&state[1], first_r, second_r);
+        ++output;
+    }
+    if (input < frames) {
+        state[0].pending = pcm[input * 2];
+        state[1].pending = pcm[input * 2 + 1];
+        state[0].has_pending = state[1].has_pending = true;
+    }
+    return output;
+}
+
+size_t music_resample_finish_stereo(music_resample_t state[2], int16_t *pcm)
+{
+    if (!state[0].has_pending) return 0;
+    pcm[0] = downsample_pair(&state[0], state[0].pending, state[0].pending);
+    pcm[1] = downsample_pair(&state[1], state[1].pending, state[1].pending);
+    state[0].has_pending = state[1].has_pending = false;
+    return 1;
+}

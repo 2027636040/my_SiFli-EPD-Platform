@@ -27,10 +27,14 @@ typedef struct epd_pcm_output epd_pcm_output_t;
 epd_pcm_output_t *epd_pcm_output_open(audio_type_t type, uint32_t rate,
     audio_server_callback_func callback, void *data);
 
+/* Input is signed 16-bit PCM with 1 (mono) or 2 (interleaved L/R stereo) channels. */
+epd_pcm_output_t *epd_pcm_output_open_channels(audio_type_t type, uint32_t rate,
+    uint8_t channels, audio_server_callback_func callback, void *data);
+
 /* Returns accepted input bytes (possibly a prefix), 0 for a full cache,
  * -1 for suspension, or -2 for invalid input/output state. On 0, retry the same input;
  * the converted block is retained. Negative results do not accept input. */
-int epd_pcm_output_write(epd_pcm_output_t *output, const void *mono_pcm,
+int epd_pcm_output_write(epd_pcm_output_t *output, const void *pcm,
     uint32_t bytes);
 
 /* Estimated duration of PCM accepted into the SDK cache; excludes pending input. */

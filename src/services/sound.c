@@ -2,6 +2,7 @@
 #include "platform/epd_sound_internal.h"
 #include "../ui/platform/epd_sound.h"
 #include "sound_tone.h"
+#include "bt_audio.h"
 #include "storage_file.h"
 #include "system_reset_guard.h"
 #include "sleep_guard.h"
@@ -211,7 +212,7 @@ static bool write_mute(bool target)
     return ok;
 }
 
-static bool apply_output(const preference_t *value)
+static bool apply_output_ex(const preference_t *value, bool from_remote)
 {
     bool mute = value->muted || value->volume[EPD_SOUND_MASTER] == 0;
     bool ok = true;
@@ -240,8 +241,11 @@ static bool apply_output(const preference_t *value)
     if (!mute && ok) ok = write_mute(false);
     state.output_ready = ok;
     if (ok)
+    {
         for (unsigned i = 0; i < EPD_SOUND_CHANNEL_COUNT; ++i)
             state.effective[i] = mute ? 0 : level_for(value, i);
+        bt_audio_sync_volume(level_for(value, EPD_SOUND_MEDIA), state.max_level, mute, from_remote);
+    }
     else
     {
         /* A failed setter can mean that the SDK lost its initialized state.
@@ -251,8 +255,15 @@ static bool apply_output(const preference_t *value)
     }
     return ok;
 }
+
+static bool apply_output(const preference_t *value)
+{
+    return apply_output_ex(value, false);
+}
 #else
 static bool backend_ready(void) { return false; }
+static bool apply_output_ex(const preference_t *value, bool from_remote)
+{ (void)value; (void)from_remote; return false; }
 static bool apply_output(const preference_t *value) { (void)value; return false; }
 #endif
 
@@ -498,8 +509,77 @@ epd_sound_reload_result_t epd_sound_reload(void)
     return result;
 }
 
+#ifdef AUDIO_USING_MANAGER
+static void apply_remote_volume(uint8_t remote_level)
+{
+    epd_sound_snapshot_t before = state;
+    if (!started || !preference_ready || reload_pending || reload_barrier ||
+        system_reset_blocks_apps() || storage_changing() || !backend_ready())
+        return;
+    if (remote_level > state.max_level) remote_level = state.max_level;
+    uint8_t current_media = (preference.muted || preference.volume[EPD_SOUND_MASTER] == 0) ?
+        0u : level_for(&preference, EPD_SOUND_MEDIA);
+    if (remote_level == current_media) return;
+
+    preference_t candidate = preference;
+    if (remote_level == 0u)
+    {
+        candidate.volume[EPD_SOUND_MEDIA] = 0u;
+    }
+    else
+    {
+        candidate.muted = false;
+        uint8_t target_pct = (uint8_t)(((uint32_t)remote_level * 100u + state.max_level / 2u) / state.max_level);
+        if (target_pct > 100u) target_pct = 100u;
+        uint8_t max_with_master = (uint8_t)(((uint32_t)candidate.volume[EPD_SOUND_MASTER] *
+                                             state.max_level * 100u + 5000u) / 10000u);
+        if (candidate.volume[EPD_SOUND_MASTER] == 0u || max_with_master < remote_level)
+        {
+            candidate.volume[EPD_SOUND_MASTER] = target_pct;
+            candidate.volume[EPD_SOUND_MEDIA] = 100u;
+        }
+        else
+        {
+            uint32_t denom = (uint32_t)candidate.volume[EPD_SOUND_MASTER] * state.max_level;
+            uint32_t media_pct = ((uint32_t)remote_level * 10000u + denom / 2u) / denom;
+            if (media_pct > 100u) media_pct = 100u;
+            candidate.volume[EPD_SOUND_MEDIA] = (uint8_t)media_pct;
+        }
+    }
+
+    if (equal_preference(&candidate, &preference)) return;
+    bool can_save = start_worker() && sleep_guard_acquire(&storage_hold);
+    if (apply_output_ex(&candidate, true))
+    {
+        preference = candidate;
+        if (can_save)
+        {
+            state.persisted = false;
+            bool wake = !save_queued && !writing;
+            save_queued = true;
+            if (wake) rt_sem_release(&jobs_wake);
+        }
+    }
+    else
+    {
+        apply_output_ex(&preference, true);
+        if (can_save && !save_queued && !writing) sleep_guard_release(&storage_hold);
+    }
+    publish(&before);
+}
+#endif
+
 void epd_sound_process(void)
 {
+    bt_audio_poll_volume();
+#ifdef AUDIO_USING_MANAGER
+    uint8_t remote_level = 0;
+    if (bt_audio_take_remote_volume(&remote_level) && take_lock())
+    {
+        apply_remote_volume(remote_level);
+        rt_mutex_release(&sound_lock);
+    }
+#endif
     if (!take_lock()) return;
     rt_tick_t now = rt_tick_get();
     if (started && (!process_scheduled ||

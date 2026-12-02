@@ -12,6 +12,7 @@ struct music_library_scan {
     char *path;
     uint32_t session;
     bool card, complete;
+    uint32_t seen[128];
 };
 
 bool music_path_available(const char *path)
@@ -180,19 +181,33 @@ static int entry_compare(const void *a, const void *b)
     return rc ? rc : strcmp(left->path, right->path);
 }
 
-static music_model_result_t add_entry(music_library_t *list, char *path, bool directory)
+static music_model_result_t add_entry(music_library_t *list, uint32_t *seen, char *path, bool directory)
 {
-    for (size_t i = 0; i < list->count; ++i) if (!strcmp(list->entries[i].path, path)) return MUSIC_MODEL_END;
+    const char *base = basename_of(path);
+    uint32_t h1 = 2166136261u, h2 = 0x811c9dc5u ^ 0x9e3779b9u;
+    for (const unsigned char *p = (const unsigned char *)path; *p; ++p)
+    {
+        h1 = (h1 ^ *p) * 16777619u;
+        h2 = (h2 * 33u) ^ *p;
+    }
+    uint32_t b1 = h1 & 4095u, b2 = h2 & 4095u;
+    uint32_t m1 = 1u << (b1 & 31u), m2 = 1u << (b2 & 31u);
+    if ((seen[b1 >> 5] & m1) && (seen[b2 >> 5] & m2))
+    {
+        for (size_t i = 0; i < list->count; ++i)
+            if (!strcmp(list->entries[i].name, base) && !strcmp(list->entries[i].path, path))
+                return MUSIC_MODEL_END;
+    }
     if (list->count >= MUSIC_LIBRARY_ENTRY_LIMIT) return MUSIC_MODEL_LIMIT;
     size_t capacity = list->capacity;
     if (list->count == capacity) capacity = capacity ? capacity * 2 : 16;
     if (capacity > MUSIC_LIBRARY_ENTRY_LIMIT) capacity = MUSIC_LIBRARY_ENTRY_LIMIT;
-    size_t strings = strlen(path) + strlen(basename_of(path)) + 2;
+    size_t strings = strlen(path) + strlen(base) + 2;
     size_t array_bytes = capacity * sizeof(*list->entries);
     if (strings > MUSIC_LIBRARY_BYTE_LIMIT - array_bytes ||
         list->string_bytes > MUSIC_LIBRARY_BYTE_LIMIT - array_bytes - strings)
         return MUSIC_MODEL_LIMIT;
-    char *name = music_model_strdup(basename_of(path));
+    char *name = music_model_strdup(base);
     if (!name) return MUSIC_MODEL_MEMORY;
     if (list->count == list->capacity)
     {
@@ -200,9 +215,11 @@ static music_model_result_t add_entry(music_library_t *list, char *path, bool di
         if (!copy) { music_model_free(name); return MUSIC_MODEL_MEMORY; }
         list->entries = copy; list->capacity = capacity;
     }
-    music_library_entry_t entry = {path, name, directory, music_library_extension(path)};
+    music_library_entry_t entry = {path, name, directory, music_library_extension(base)};
     list->entries[list->count++] = entry;
     list->string_bytes += strings;
+    seen[b1 >> 5] |= m1;
+    seen[b2 >> 5] |= m2;
     return MUSIC_MODEL_OK;
 }
 
@@ -241,15 +258,32 @@ music_model_result_t music_library_scan_step(music_library_scan_t *scan, music_l
             return MUSIC_MODEL_END;
         }
         if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+        bool known_type = false, directory = false;
+#if defined(DT_DIR) && defined(DT_REG)
+        if (entry->d_type == DT_REG)
+        {
+            if (music_library_extension(entry->d_name) == MUSIC_FORMAT_UNKNOWN) continue;
+            known_type = true;
+            directory = false;
+        }
+        else if (entry->d_type == DT_DIR)
+        {
+            known_type = true;
+            directory = true;
+        }
+#endif
         char *path = NULL;
         music_model_result_t rc = music_library_resolve(scan->path, entry->d_name, &path);
         if (rc != MUSIC_MODEL_OK) return rc;
-        struct stat st;
-        if (stat(path, &st) != 0) { music_model_free(path); return MUSIC_MODEL_IO; }
-        bool directory = S_ISDIR(st.st_mode);
-        if (!directory && (!S_ISREG(st.st_mode) || music_library_extension(path) == MUSIC_FORMAT_UNKNOWN))
-        { music_model_free(path); continue; }
-        rc = add_entry(out, path, directory);
+        if (!known_type)
+        {
+            struct stat st;
+            if (stat(path, &st) != 0) { music_model_free(path); return MUSIC_MODEL_IO; }
+            directory = S_ISDIR(st.st_mode);
+            if (!directory && (!S_ISREG(st.st_mode) || music_library_extension(path) == MUSIC_FORMAT_UNKNOWN))
+            { music_model_free(path); continue; }
+        }
+        rc = add_entry(out, scan->seen, path, directory);
         if (rc != MUSIC_MODEL_OK) music_model_free(path);
         if (rc < 0) return rc;
     }

@@ -18,4 +18,9 @@ size_t music_resample_by2(music_resample_t *state, int16_t *pcm, size_t count);
  * Padding is not included in the decoder's source-sample progress. */
 size_t music_resample_finish(music_resample_t *state, int16_t *pcm);
 
+/* Interleaved stereo (L, R) equivalents using independent L/R filter states.
+ * frames is the number of stereo frames (2 * frames int16 samples). */
+size_t music_resample_by2_stereo(music_resample_t state[2], int16_t *pcm, size_t frames);
+size_t music_resample_finish_stereo(music_resample_t state[2], int16_t *pcm);
+
 #endif

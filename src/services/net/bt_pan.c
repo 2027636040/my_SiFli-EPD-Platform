@@ -86,6 +86,7 @@ typedef struct
     rt_thread_t worker;
     char local_name[PAN_LOCAL_NAME_MAX];
     btpan_state_t last_state;
+    bool last_any_connected;
 } btpan_service_t;
 
 static btpan_service_t g_pan;
@@ -271,14 +272,28 @@ static btpan_state_t btpan_current_state(void)
     return BTPAN_STATE_READY;
 }
 
+static void btpan_notify_any_link(void)
+{
+    bool now = btpan_has_any_connection();
+    rt_base_t level = rt_hw_interrupt_disable();
+    bool changed = now != g_pan.last_any_connected;
+    g_pan.last_any_connected = now;
+    rt_hw_interrupt_enable(level);
+    if (changed) ui_app_status_changed();
+}
+
 static void btpan_notify_state(void)
 {
     btpan_state_t state = btpan_current_state();
 
     if (state == g_pan.last_state)
+    {
+        btpan_notify_any_link();
         return;
+    }
 
     g_pan.last_state = state;
+    g_pan.last_any_connected = btpan_has_any_connection();
     network_changed();
     ui_app_status_changed();
 }
@@ -1172,6 +1187,46 @@ bool btpan_is_connected(void)
     return state == BTPAN_STATE_CONNECTED || state == BTPAN_STATE_NETWORK_READY;
 }
 
+bool btpan_has_any_connection(void)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    bool allowed = g_pan.initialized && btpan_bluetooth_allowed();
+    bool connected = allowed && (g_pan.bt_connected || g_pan.pan_connected);
+#ifdef BSP_BT_CONNECTION_MANAGER
+    if (allowed && !connected)
+    {
+        bt_cm_device_manager_t *cm = bt_cm_get_env();
+        if (cm)
+        {
+            for (unsigned i = 0; i < BT_CM_DEVICE_MAX_CONN; ++i)
+            {
+                if (cm->bt_devices[i].is_use &&
+                    cm->bt_devices[i].state == BT_CM_ACL_STATE_CONNECTED)
+                {
+                    connected = true;
+                    break;
+                }
+            }
+        }
+    }
+#endif
+#ifdef BSP_BLE_CONNECTION_MANAGER
+    if (allowed && !connected)
+    {
+        for (unsigned index = 0; index < CM_CONN_INDEX_EMPTY; ++index)
+        {
+            if (connection_manager_get_connection_state((uint8_t)index) == CONNECTION_STATE_CONNECTED)
+            {
+                connected = true;
+                break;
+            }
+        }
+    }
+#endif
+    rt_hw_interrupt_enable(level);
+    return connected;
+}
+
 bool btpan_is_network_ready(void)
 {
     return btpan_get_state() == BTPAN_STATE_NETWORK_READY;
@@ -1268,6 +1323,7 @@ static void btpan_devices_refresh(void)
         if (device) { device->connected = true; device->pan_connected = g_pan.pan_connected; }
     }
     ++g_devices.snapshot.revision;
+    btpan_notify_any_link();
 }
 
 static void btpan_devices_finish(rt_err_t error)
@@ -2387,6 +2443,8 @@ static int network_reset_ble_event(uint16_t event, uint8_t *data, uint16_t lengt
         if (g_pan.initialized) btpan_post(PAN_MSG_RESET);
     }
     network_reset_unlock(level);
+    if (event == BLE_GAP_CONNECTED_IND || event == BLE_GAP_DISCONNECTED_IND)
+        btpan_notify_any_link();
     return 0;
 }
 /* Run after the SDK connection manager initializes and updates link state. */

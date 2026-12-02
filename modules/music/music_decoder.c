@@ -36,7 +36,7 @@ struct music_decoder {
     uint64_t resume_sample;
     unsigned max_blocksize;
     uint32_t output_rate;
-    music_resample_t resample;
+    music_resample_t resample[2];
     bool metadata_seen;
     bool eof;
     bool draining;
@@ -89,10 +89,12 @@ static uint64_t samples_to_ms(uint64_t samples, uint32_t rate)
     return samples / rate * 1000 + samples % rate * 1000 / rate;
 }
 
-static bool pcm_size(size_t samples, size_t *bytes)
+static bool pcm_size(size_t frames, unsigned channels, size_t *bytes)
 {
-    if (samples > SIZE_MAX / sizeof(int16_t)) return false;
-    *bytes = samples * sizeof(int16_t);
+    if (!channels || channels > 2u) return false;
+    size_t frame_bytes = (size_t)channels * sizeof(int16_t);
+    if (frames > SIZE_MAX / frame_bytes) return false;
+    *bytes = frames * frame_bytes;
     return true;
 }
 
@@ -236,19 +238,14 @@ static FLAC__bool flac_eof(const FLAC__StreamDecoder *decoder, void *userdata)
     return ((music_decoder_t *)userdata)->file_eof;
 }
 
-/* Average channels before quantization, round ties away from zero, and clamp.
+/* Quantize one channel to signed 16-bit PCM, rounding ties away from zero and clamping.
  * The wide intermediate also handles the positive 24-bit full-scale round-up. */
-static int16_t pcm_sample(const FLAC__int32 *const input[], unsigned index,
-                          unsigned channels, unsigned bits)
+static int16_t quantize_sample(FLAC__int32 sample, unsigned bits)
 {
-    int64_t value = input[0][index];
-    int64_t divisor = bits == 24 ? 256 : 1;
-    if (channels == 2) {
-        value += input[1][index];
-        divisor *= 2;
+    int64_t value = sample;
+    if (bits == 24) {
+        value = value < 0 ? -((-value + 128) / 256) : (value + 128) / 256;
     }
-    value = value < 0 ? -((-value + divisor / 2) / divisor) :
-                        (value + divisor / 2) / divisor;
     if (value > INT16_MAX) value = INT16_MAX;
     if (value < INT16_MIN) value = INT16_MIN;
     return (int16_t)value;
@@ -259,6 +256,7 @@ static FLAC__StreamDecoderWriteStatus flac_write(const FLAC__StreamDecoder *deco
 {
     music_decoder_t *b = userdata;
     size_t bytes;
+    size_t frame_bytes;
     unsigned i;
     (void)decoder;
     if (cancelled(b)) return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
@@ -271,7 +269,8 @@ static FLAC__StreamDecoderWriteStatus flac_write(const FLAC__StreamDecoder *deco
         fail(b, MUSIC_BACKEND_DECODE, 0);
         return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
     }
-    if (!pcm_size(frame->header.blocksize, &bytes)) {
+    frame_bytes = (size_t)frame->header.channels * sizeof(int16_t);
+    if (!pcm_size(frame->header.blocksize, frame->header.channels, &bytes)) {
         fail(b, MUSIC_BACKEND_NO_MEMORY, EOVERFLOW);
         return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
     }
@@ -284,12 +283,24 @@ static FLAC__StreamDecoderWriteStatus flac_write(const FLAC__StreamDecoder *deco
         b->pcm = pcm;
         b->pcm_capacity = bytes;
     }
-    for (i = 0; i < frame->header.blocksize; ++i)
-        b->pcm[i] = pcm_sample(input, i, frame->header.channels,
-                              frame->header.bits_per_sample);
+    if (frame->header.channels == 2) {
+        for (i = 0; i < frame->header.blocksize; ++i) {
+            b->pcm[i * 2] = quantize_sample(input[0][i], frame->header.bits_per_sample);
+            b->pcm[i * 2 + 1] = quantize_sample(input[1][i], frame->header.bits_per_sample);
+        }
+    } else {
+        for (i = 0; i < frame->header.blocksize; ++i)
+            b->pcm[i] = quantize_sample(input[0][i], frame->header.bits_per_sample);
+    }
     b->pcm_offset = 0;
-    b->pcm_bytes = b->snapshot.sample_rate == 96000 ?
-        music_resample_by2(&b->resample, b->pcm, frame->header.blocksize) * sizeof(int16_t) : bytes;
+    if (b->snapshot.sample_rate == 96000) {
+        size_t out_frames = frame->header.channels == 2 ?
+            music_resample_by2_stereo(b->resample, b->pcm, frame->header.blocksize) :
+            music_resample_by2(&b->resample[0], b->pcm, frame->header.blocksize);
+        b->pcm_bytes = out_frames * frame_bytes;
+    } else {
+        b->pcm_bytes = bytes;
+    }
     b->snapshot.decoded_samples += frame->header.blocksize;
     b->snapshot.pending_samples = b->snapshot.decoded_samples - b->snapshot.submitted_samples;
     return FLAC__STREAM_DECODER_WRITE_STATUS_CONTINUE;
@@ -346,8 +357,8 @@ static int close_output(music_decoder_t *b)
 static int open_output(music_decoder_t *b)
 {
     callback_gate(b, true);
-    b->output = epd_pcm_output_open(AUDIO_TYPE_LOCAL_MUSIC, b->output_rate,
-                                   audio_callback, b);
+    b->output = epd_pcm_output_open_channels(AUDIO_TYPE_LOCAL_MUSIC, b->output_rate,
+                                             b->snapshot.channels, audio_callback, b);
     if (!b->output) {
         callback_gate(b, false);
         return fail(b, MUSIC_BACKEND_OUTPUT, 0);
@@ -359,11 +370,13 @@ static int update_flac_position(music_decoder_t *b)
 {
     uint32_t cached_ms = 0;
     uint64_t cached_samples;
+    uint32_t frame_bytes;
     if (!b->output || b->snapshot.state == MUSIC_BACKEND_ENDED ||
         b->snapshot.state == MUSIC_BACKEND_ERROR) return 0;
     cached_ms = epd_pcm_output_cached_ms(b->output);
-    uint32_t silence_ms = (uint64_t)b->tail_bytes * 1000 /
-                         (b->output_rate * sizeof(int16_t));
+    frame_bytes = (uint32_t)b->snapshot.channels * sizeof(int16_t);
+    uint32_t silence_ms = (uint32_t)((uint64_t)b->tail_bytes * 1000 /
+                         ((uint64_t)b->output_rate * frame_bytes));
     cached_ms = cached_ms > silence_ms ? cached_ms - silence_ms : 0;
     cached_samples = (uint64_t)cached_ms * b->snapshot.sample_rate / 1000;
     if (cached_samples > b->snapshot.submitted_samples)
@@ -383,7 +396,7 @@ static int seek_flac_samples(music_decoder_t *b, uint64_t sample)
     b->snapshot.pending_samples = 0;
     b->snapshot.decoded_samples = b->snapshot.submitted_samples = 0;
     /* seek_absolute may deliver target PCM synchronously. */
-    memset(&b->resample, 0, sizeof(b->resample));
+    memset(b->resample, 0, sizeof(b->resample));
     b->eof = false;
     b->resume_seek = false;
     if (cancelled(b)) return fail(b, MUSIC_BACKEND_CANCELLED, 0);
@@ -591,11 +604,13 @@ int music_decoder_pump(music_decoder_t *b)
         b->snapshot.want_play = false;
         return 0;
     }
+    size_t frame_bytes = (size_t)b->snapshot.channels * sizeof(int16_t);
     if (b->pcm_offset < b->pcm_bytes) {
+        size_t max_chunk = 320u * b->snapshot.channels;
         bytes = b->pcm_bytes - b->pcm_offset;
         /* SDK FLAC example feeds small PCM blocks and retries when full. */
-        if (bytes > 320) bytes = 320;
-        bytes -= bytes % sizeof(int16_t);
+        if (bytes > max_chunk) bytes = max_chunk;
+        bytes -= bytes % frame_bytes;
         if (!bytes) return 0;
         if (cancelled(b)) return fail(b, MUSIC_BACKEND_CANCELLED, 0);
         rc = epd_pcm_output_write(b->output, (uint8_t *)b->pcm + b->pcm_offset, (uint32_t)bytes);
@@ -605,10 +620,10 @@ int music_decoder_pump(music_decoder_t *b)
             return 0;
         }
         if (rc < 0) return fail(b, MUSIC_BACKEND_OUTPUT, rc);
-        if ((size_t)rc > bytes || (unsigned)rc % sizeof(int16_t))
+        if ((size_t)rc > bytes || (size_t)rc % frame_bytes)
             return fail(b, MUSIC_BACKEND_OUTPUT, EINVAL);
         b->pcm_offset += (size_t)rc;
-        b->snapshot.submitted_samples += (unsigned)rc / sizeof(int16_t) *
+        b->snapshot.submitted_samples += ((size_t)rc / frame_bytes) *
             (b->snapshot.sample_rate / b->output_rate);
         /* The last downsampled output can contain one repeated padding input. */
         if (b->snapshot.submitted_samples > b->snapshot.decoded_samples)
@@ -619,14 +634,14 @@ int music_decoder_pump(music_decoder_t *b)
     if (b->eof) {
         /* Push the last short block through the SDK cache with silence. This
          * is not media data and does not advance the saved playback position. */
-        uint32_t tail = b->output_rate / 10 * sizeof(int16_t);
+        uint32_t tail = (b->output_rate / 10u) * (uint32_t)frame_bytes;
         if (b->tail_bytes < tail) {
-            int16_t silence[160] = {0};
+            int16_t silence[320] = {0};
             uint32_t count = tail - b->tail_bytes;
             if (count > sizeof(silence)) count = sizeof(silence);
             rc = epd_pcm_output_write(b->output, silence, count);
             if (rc == -1) { b->suspended = true; update_state(b); return 0; }
-            if (rc < 0 || (uint32_t)rc > count || rc % 2)
+            if (rc < 0 || (uint32_t)rc > count || ((uint32_t)rc % frame_bytes))
                 return fail(b, MUSIC_BACKEND_OUTPUT, rc);
             b->tail_bytes += (uint32_t)rc;
             return rc ? 1 : 0;
@@ -656,8 +671,12 @@ int music_decoder_pump(music_decoder_t *b)
         if (b->snapshot.duration_known &&
             b->base_sample + b->snapshot.decoded_samples != b->total_samples)
             return fail(b, MUSIC_BACKEND_IO, 0);
-        if (b->snapshot.sample_rate == 96000)
-            b->pcm_bytes = music_resample_finish(&b->resample, b->pcm) * sizeof(int16_t);
+        if (b->snapshot.sample_rate == 96000) {
+            size_t out_frames = b->snapshot.channels == 2 ?
+                music_resample_finish_stereo(b->resample, b->pcm) :
+                music_resample_finish(&b->resample[0], b->pcm);
+            b->pcm_bytes = out_frames * frame_bytes;
+        }
         b->eof = true;
         b->snapshot.state = MUSIC_BACKEND_DRAINING;
     }

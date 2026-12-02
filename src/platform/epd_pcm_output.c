@@ -11,6 +11,12 @@
 #ifndef SOFTWARE_TX_MIX_ENABLE
 #define SOFTWARE_TX_MIX_ENABLE 0
 #endif
+#ifndef TWS_MIX_ENABLE
+#define TWS_MIX_ENABLE 0
+#endif
+/* audio_server.c only resamples/mixes A2DP when both flags are enabled;
+ * otherwise A2DP writes jump to put_raw expecting 44.1 kHz stereo PCM. */
+#define SDK_A2DP_MIX_ENABLE (SOFTWARE_TX_MIX_ENABLE && TWS_MIX_ENABLE)
 
 #define PCM_BLOCK_SAMPLES 512u
 #define A2DP_RATE 44100u
@@ -25,6 +31,7 @@ struct epd_pcm_output
 #endif
     audio_type_t type;
     uint32_t rate;
+    uint8_t channels;
     audio_server_callback_func callback;
     void *callback_data;
     volatile bool reopening;
@@ -43,7 +50,7 @@ struct epd_pcm_output
 
 static void cache_format(epd_pcm_output_t *output)
 {
-#if !SOFTWARE_TX_MIX_ENABLE
+#if !SDK_A2DP_MIX_ENABLE
     audio_ioctl(output->client, AUDIO_IOCTL_SET_CACHE_SAMPLERATE,
         (void *)(uintptr_t)(output->convert_a2dp ? A2DP_RATE : output->rate));
     audio_ioctl(output->client, AUDIO_IOCTL_SET_CACHE_CH,
@@ -74,28 +81,28 @@ static int client_callback(audio_server_callback_cmt_t command, void *data,
 static int open_client(epd_pcm_output_t *output)
 {
     audio_parameter_t parameters = {0};
-    parameters.write_samplerate = output->rate;
+    bool a2dp = get_server_current_device() == AUDIO_DEVICE_A2DP_SINK;
+    bool convert_a2dp = a2dp && !SDK_A2DP_MIX_ENABLE && audio_device_is_a2dp_sink();
+    parameters.write_samplerate = convert_a2dp ? A2DP_RATE : output->rate;
     parameters.write_bits_per_sample = 16;
-    parameters.write_channnel_num = 1;
+    parameters.write_channnel_num = convert_a2dp ? 2 : (a2dp ? output->channels : 1);
     parameters.write_cache_size = output->controlled ? 2048u : PCM_CACHE_BYTES;
-    output->a2dp = get_server_current_device() == AUDIO_DEVICE_A2DP_SINK;
     output->client = output->controlled ?
         audio_open2(output->type, AUDIO_TX, &parameters, client_callback, output,
-                    output->a2dp ? AUDIO_DEVICE_A2DP_SINK : AUDIO_DEVICE_SPEAKER) :
+                    a2dp ? AUDIO_DEVICE_A2DP_SINK : AUDIO_DEVICE_SPEAKER) :
         audio_open(output->type, AUDIO_TX, &parameters, client_callback, output);
     if (!output->client) return -2;
-    if (!output->controlled)
-        output->a2dp = get_server_current_device() == AUDIO_DEVICE_A2DP_SINK;
-    /* The SDK owns conversion when software mixing is enabled. */
-    output->convert_a2dp = output->a2dp && !SOFTWARE_TX_MIX_ENABLE && audio_device_is_a2dp_sink();
+    output->a2dp = a2dp;
+    output->convert_a2dp = convert_a2dp;
     cache_format(output);
     return 0;
 }
 
 static epd_pcm_output_t *create_output(audio_type_t type, uint32_t rate,
-    audio_server_callback_func callback, void *data, bool controlled)
+    uint8_t channels, audio_server_callback_func callback, void *data, bool controlled)
 {
-    if ((unsigned)type >= AUDIO_TYPE_NUMBER || rate < 8000 || rate > 48000)
+    if ((unsigned)type >= AUDIO_TYPE_NUMBER || rate < 8000 || rate > 48000 ||
+        (channels != 1u && channels != 2u))
         return NULL;
 #ifdef RT_USING_THREAD_MEM_CONTEXT
     rt_uint32_t callback_context = 0;
@@ -117,6 +124,7 @@ static epd_pcm_output_t *create_output(audio_type_t type, uint32_t rate,
     output->callback_context = callback_context;
 #endif
     output->rate = rate;
+    output->channels = channels;
     output->type = type;
     output->callback = callback;
     output->callback_data = data;
@@ -138,11 +146,15 @@ release_callback:
 
 epd_pcm_output_t *epd_pcm_output_open(audio_type_t type, uint32_t rate,
     audio_server_callback_func callback, void *data)
-{ return create_output(type, rate, callback, data, false); }
+{ return create_output(type, rate, 1u, callback, data, false); }
+
+epd_pcm_output_t *epd_pcm_output_open_channels(audio_type_t type, uint32_t rate,
+    uint8_t channels, audio_server_callback_func callback, void *data)
+{ return create_output(type, rate, channels, callback, data, false); }
 
 epd_pcm_output_t *epd_pcm_output_open_controlled(audio_type_t type, uint32_t rate,
     audio_server_callback_func callback, void *data)
-{ return create_output(type, rate, callback, data, true); }
+{ return create_output(type, rate, 1u, callback, data, true); }
 
 bool epd_pcm_output_route_changed(epd_pcm_output_t *output)
 { return output && output->a2dp != (get_server_current_device() == AUDIO_DEVICE_A2DP_SINK); }
@@ -153,24 +165,8 @@ static bool route_lost(epd_pcm_output_t *output)
         (output->a2dp ? AUDIO_DEVICE_A2DP_SINK : AUDIO_DEVICE_SPEAKER);
 }
 
-static void bluetooth_volume(epd_pcm_output_t *output, uint32_t bytes)
-{
-#if !SOFTWARE_TX_MIX_ENABLE
-    if (get_server_current_device() != AUDIO_DEVICE_A2DP_SINK) return;
-    uint32_t volume = audio_server_get_private_volume(output->type);
-    if (volume > AUDIO_MAX_VOLUME) volume = AUDIO_MAX_VOLUME;
-    audio_set_tws_volume_type(1);
-    audio_set_tws_volume((uint8_t)volume);
-    if (!volume || audio_server_get_public_speaker_mute())
-        memset(output->pcm, 0, bytes);
-#else
-    (void)output;
-    (void)bytes;
-#endif
-}
-
 static void record_drain_padding(epd_pcm_output_t *output, const void *pcm,
-    uint32_t bytes)
+    uint32_t bytes, uint32_t out_scale)
 {
     if (!output->draining_write) return;
     const uint8_t *data = pcm;
@@ -179,24 +175,26 @@ static void record_drain_padding(epd_pcm_output_t *output, const void *pcm,
      * Count only its zero suffix, using PCM that audio_write cannot mutate. */
     while (end && !data[end - 1]) --end;
     if (end) output->padding_bytes = 0;
-    output->padding_bytes += bytes - end;
+    output->padding_bytes += (bytes - end) * out_scale;
 }
 
-static int write_output(epd_pcm_output_t *output, const void *mono_pcm,
+static int write_output(epd_pcm_output_t *output, const void *pcm_in,
     uint32_t bytes)
 {
-    if (!output || !output->client || !mono_pcm || !bytes || bytes % sizeof(int16_t)) return -2;
+    if (!output || !output->client || !pcm_in || !bytes) return -2;
+    uint32_t frame_bytes = (uint32_t)output->channels * sizeof(int16_t);
+    if (bytes % frame_bytes) return -2;
     if (output->controlled)
     {
         if (route_lost(output)) return -4;
-        if (output->pending_source && (mono_pcm != output->pending_source || bytes != output->pending_length))
+        if (output->pending_source && (pcm_in != output->pending_source || bytes != output->pending_length))
             return -2;
         if (!output->draining_write && output->drain_phase && output->drain_phase != 4) return -2;
         if (!output->draining_write && !output->pending_source && epd_pcm_output_route_changed(output)) return -3;
         if (!output->draining_write) output->drain_phase = 0;
     }
     bool a2dp = get_server_current_device() == AUDIO_DEVICE_A2DP_SINK;
-    bool convert_a2dp = a2dp && !SOFTWARE_TX_MIX_ENABLE && audio_device_is_a2dp_sink();
+    bool convert_a2dp = a2dp && !SDK_A2DP_MIX_ENABLE && audio_device_is_a2dp_sink();
     if (output->controlled) convert_a2dp = output->convert_a2dp;
     else if (a2dp != output->a2dp || convert_a2dp != output->convert_a2dp)
     {
@@ -217,22 +215,85 @@ static int write_output(epd_pcm_output_t *output, const void *mono_pcm,
     }
     if (output->controlled)
     {
-        output->pending_source = mono_pcm;
+        output->pending_source = pcm_in;
         output->pending_length = bytes;
     }
     if (!convert_a2dp)
     {
-        if (bytes > PCM_BLOCK_SAMPLES * sizeof(int16_t))
-            bytes = PCM_BLOCK_SAMPLES * sizeof(int16_t);
-        memcpy(output->pcm, mono_pcm, bytes);
-        bluetooth_volume(output, bytes);
+        if (!output->a2dp && output->channels == 2u)
+        {
+            /* Downmix stereo to mono for the board's single speaker with symmetric rounding. */
+            uint32_t frames = bytes / 4u;
+            if (frames > PCM_BLOCK_SAMPLES) frames = PCM_BLOCK_SAMPLES;
+            for (uint32_t i = 0; i < frames; ++i)
+            {
+                int16_t lr[2];
+                memcpy(lr, (const uint8_t *)pcm_in + i * 4u, sizeof(lr));
+                int32_t sum = (int32_t)lr[0] + (int32_t)lr[1];
+                output->pcm[i] = (int16_t)(sum >= 0 ? (sum + 1) / 2 : (sum - 1) / 2);
+            }
+            uint32_t out_bytes = frames * sizeof(int16_t);
+            int written = audio_write(output->client, (uint8_t *)output->pcm, out_bytes);
+            if (written > 0)
+            {
+                if ((uint32_t)written > out_bytes || (written % 2)) return -2;
+                if (output->draining_write) output->padding_bytes += (uint32_t)written;
+                output->wrote = true;
+                output->pending_source = NULL;
+                return (int)((uint32_t)written * 2u);
+            }
+            return written;
+        }
+        uint32_t max_bytes = PCM_BLOCK_SAMPLES * frame_bytes;
+        if (bytes > max_bytes) bytes = max_bytes;
+        memcpy(output->pcm, pcm_in, bytes);
         int written = audio_write(output->client, (uint8_t *)output->pcm, bytes);
         if (written > 0)
         {
-            if ((uint32_t)written > bytes || written % 2) return -2;
-            record_drain_padding(output, mono_pcm, (uint32_t)written);
+            if ((uint32_t)written > bytes || ((uint32_t)written % frame_bytes)) return -2;
+            record_drain_padding(output, pcm_in, (uint32_t)written, 1u);
             output->wrote = true;
             output->pending_source = NULL;
+        }
+        return written;
+    }
+
+    /* Direct 44.1 kHz A2DP fast path: no resampling needed. */
+    if (output->rate == A2DP_RATE)
+    {
+        if (output->channels == 2u)
+        {
+            uint32_t max_bytes = PCM_BLOCK_SAMPLES * 4u;
+            if (bytes > max_bytes) bytes = max_bytes;
+            memcpy(output->pcm, pcm_in, bytes);
+            int written = audio_write(output->client, (uint8_t *)output->pcm, bytes);
+            if (written > 0)
+            {
+                if ((uint32_t)written > bytes || (written % 4)) return -2;
+                record_drain_padding(output, pcm_in, (uint32_t)written, 1u);
+                output->wrote = true;
+                output->pending_source = NULL;
+            }
+            return written;
+        }
+        uint32_t frames = bytes / sizeof(int16_t);
+        if (frames > PCM_BLOCK_SAMPLES) frames = PCM_BLOCK_SAMPLES;
+        for (uint32_t i = 0; i < frames; ++i)
+        {
+            int16_t sample;
+            memcpy(&sample, (const uint8_t *)pcm_in + i * sizeof(sample), sizeof(sample));
+            output->pcm[i * 2u] = output->pcm[i * 2u + 1u] = sample;
+        }
+        uint32_t out_bytes = frames * 4u;
+        int written = audio_write(output->client, (uint8_t *)output->pcm, out_bytes);
+        if (written > 0)
+        {
+            if ((uint32_t)written > out_bytes || (written % 4)) return -2;
+            uint32_t accepted = (uint32_t)written / 2u;
+            record_drain_padding(output, pcm_in, accepted, 2u);
+            output->wrote = true;
+            output->pending_source = NULL;
+            return (int)accepted;
         }
         return written;
     }
@@ -241,37 +302,57 @@ static int write_output(epd_pcm_output_t *output, const void *mono_pcm,
     {
         if (!output->resample)
         {
-            output->resample = sifli_resample_open(2, output->rate, A2DP_RATE);
+            output->resample = sifli_resample_open(output->channels, output->rate, A2DP_RATE);
             if (!output->resample) return -2;
         }
-        /* Leave room for the resampler's interpolation across block boundaries. */
-        uint32_t samples = (PCM_BLOCK_SAMPLES - 2) * output->rate / A2DP_RATE;
-        if (samples > PCM_BLOCK_SAMPLES) samples = PCM_BLOCK_SAMPLES;
-        if (samples > bytes / sizeof(int16_t)) samples = bytes / sizeof(int16_t);
-        for (uint32_t i = 0; i < samples; ++i)
-        {
-            int16_t sample;
-            memcpy(&sample, (const uint8_t *)mono_pcm + i * sizeof(sample), sizeof(sample));
-            output->pcm[i * 2] = output->pcm[i * 2 + 1] = sample;
-        }
-        output->input_bytes = samples * sizeof(int16_t);
-        output->output_bytes = sifli_resample_process(output->resample, output->pcm,
-            samples * 2 * sizeof(int16_t), 0);
+        /* Leave room for polyphase FIR fractional frame rounding across block boundaries. */
+        uint32_t max_frames = (uint32_t)(((uint64_t)(PCM_BLOCK_SAMPLES - 4u) * output->rate) / A2DP_RATE);
+        if (max_frames == 0u) max_frames = 1u;
+        if (max_frames > PCM_BLOCK_SAMPLES) max_frames = PCM_BLOCK_SAMPLES;
+        uint32_t frames = bytes / frame_bytes;
+        if (frames > max_frames) frames = max_frames;
+        output->input_bytes = frames * frame_bytes;
+        memcpy(output->pcm, pcm_in, output->input_bytes);
+        uint32_t res_bytes = sifli_resample_process(output->resample, output->pcm,
+            output->input_bytes, 0);
+        output->output_bytes = (output->channels == 1u) ? (res_bytes * 2u) : res_bytes;
+        output->output_offset = 0;
     }
     if (bytes < output->input_bytes) return -2;
     if (output->output_bytes)
     {
         if (output->output_bytes > sizeof(output->pcm)) return -2;
         uint32_t remaining = output->output_bytes - output->output_offset;
-        memcpy(output->pcm, (uint8_t *)sifli_resample_get_output(output->resample) + output->output_offset, remaining);
+        if (output->channels == 1u)
+        {
+            uint32_t frames = remaining / 4u;
+            const int16_t *src_mono = sifli_resample_get_output(output->resample) +
+                                      (output->output_offset / 4u);
+            for (uint32_t i = 0; i < frames; ++i)
+                output->pcm[i * 2u] = output->pcm[i * 2u + 1u] = src_mono[i];
+        }
+        else
+        {
+            memcpy(output->pcm,
+                (const uint8_t *)sifli_resample_get_output(output->resample) + output->output_offset,
+                remaining);
+        }
         /* audio_write may modify its buffer; retain the unscaled conversion. */
-        bluetooth_volume(output, remaining);
         int written = audio_write(output->client, (uint8_t *)output->pcm, remaining);
         if (written <= 0) return written;
-        if ((uint32_t)written > remaining || written % 4) return -2;
-        record_drain_padding(output,
-            (uint8_t *)sifli_resample_get_output(output->resample) + output->output_offset,
-            (uint32_t)written);
+        if ((uint32_t)written > remaining || (written % 4)) return -2;
+        if (output->channels == 1u)
+        {
+            const uint8_t *src_mono = (const uint8_t *)(sifli_resample_get_output(output->resample) +
+                                      (output->output_offset / 4u));
+            record_drain_padding(output, src_mono, (uint32_t)written / 2u, 2u);
+        }
+        else
+        {
+            record_drain_padding(output,
+                (const uint8_t *)sifli_resample_get_output(output->resample) + output->output_offset,
+                (uint32_t)written, 1u);
+        }
         output->output_offset += (uint32_t)written;
         output->wrote = true;
         if (output->output_offset != output->output_bytes) return 0;
@@ -283,12 +364,12 @@ static int write_output(epd_pcm_output_t *output, const void *mono_pcm,
     return accepted;
 }
 
-int epd_pcm_output_write(epd_pcm_output_t *output, const void *mono_pcm, uint32_t bytes)
+int epd_pcm_output_write(epd_pcm_output_t *output, const void *pcm, uint32_t bytes)
 {
     if (!output) return -2;
     epd_activity_guard_t guard;
     if (!epd_activity_work_enter(output->memory_work, &guard)) return -4;
-    int result = write_output(output, mono_pcm, bytes);
+    int result = write_output(output, pcm, bytes);
     epd_activity_work_leave(&guard);
     return result;
 }
@@ -303,7 +384,8 @@ int epd_pcm_output_drain_step(epd_pcm_output_t *output, uint32_t now_ms)
     if (!output->drain_phase)
     {
         if (output->pending_source || output->input_bytes) return -2;
-        output->silence_bytes = ((output->rate * EPD_PCM_TAIL_SILENCE_MS + 999u) / 1000u) * 2u;
+        output->silence_bytes = ((output->rate * EPD_PCM_TAIL_SILENCE_MS + 999u) / 1000u) *
+                                (uint32_t)output->channels * sizeof(int16_t);
         output->padding_bytes = 0;
         output->drain_phase = 1;
     }
@@ -335,7 +417,8 @@ int epd_pcm_output_drain_step(epd_pcm_output_t *output, uint32_t now_ms)
         /* SDK consumers leave sub-block tails queued. FIFO ordering proves all
          * source PCM has left the cache once only appended silence remains. */
         if (cached > output->padding_bytes) return 0;
-        uint32_t bytes_per_second = output->convert_a2dp ? A2DP_RATE * 4u : output->rate * 2u;
+        uint32_t bytes_per_second = output->convert_a2dp ? A2DP_RATE * 4u :
+            output->rate * (output->a2dp ? (uint32_t)output->channels * 2u : 2u);
         output->settle_until = now_ms + (cached * 1000u + bytes_per_second - 1u) / bytes_per_second +
             (output->a2dp ? EPD_PCM_A2DP_PIPELINE_MS : EPD_PCM_SPEAKER_PIPELINE_MS);
 #endif
@@ -370,6 +453,7 @@ int epd_pcm_output_close(epd_pcm_output_t *output)
 }
 
 RTM_EXPORT(epd_pcm_output_open);
+RTM_EXPORT(epd_pcm_output_open_channels);
 RTM_EXPORT(epd_pcm_output_write);
 RTM_EXPORT(epd_pcm_output_cached_ms);
 RTM_EXPORT(epd_pcm_output_close);

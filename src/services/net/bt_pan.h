@@ -137,6 +137,8 @@ btpan_state_t btpan_get_state(void);
 bool btpan_is_ready(void);
 /** 手机是否已连接（链路建立） */
 bool btpan_is_connected(void);
+/** 任意蓝牙设备（经典蓝牙 ACL 或 BLE 连接，不限设备类型）是否已连接 */
+bool btpan_has_any_connection(void);
 /** PAN profile connected; this does not check DHCP, DNS or Internet access. */
 bool btpan_is_network_ready(void);
 

@@ -37,7 +37,7 @@ typedef struct {
     char path[STORAGE_PATH_MAX];
 } music_list_entry_t;
 typedef struct {
-    uint32_t revision, list_revision, result_revision;
+    uint32_t revision, content_revision, list_revision, result_revision;
     music_state_t state;
     music_result_t result;
     int detail;

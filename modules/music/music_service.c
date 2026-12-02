@@ -21,6 +21,17 @@ typedef struct command_node {
     music_command_t command;
 } command_node_t;
 
+#define MUSIC_DIR_CACHE_SLOTS 4u
+typedef struct {
+    music_library_t list;
+    char path[STORAGE_PATH_MAX];
+    uint32_t revision;
+    uint32_t session;
+    uint32_t stamp;
+    bool card;
+    bool valid;
+} music_dir_cache_t;
+
 static struct rt_mutex guard;
 static bool initialized, accepting;
 static epd_service_t *worker;
@@ -29,6 +40,12 @@ static command_node_t *commands, *commands_tail;
 static music_backend_t *backend;
 static music_store_state_t store;
 static music_library_t library;
+static music_dir_cache_t dir_cache[MUSIC_DIR_CACHE_SLOTS];
+static char library_dir[STORAGE_PATH_MAX];
+static uint32_t library_rev, library_session, dir_cache_stamp;
+static bool library_card, library_valid;
+static uint32_t scan_dir_rev, scan_dir_session;
+static bool scan_dir_card;
 static music_library_scan_t *scan;
 static music_metadata_t metadata;
 static music_snapshot_t published, working;
@@ -92,7 +109,12 @@ static void publish(void)
     lock();
     bool changed = false;
     if (memcmp(&working, &published, sizeof(working))) {
+        uint32_t saved_pos = working.position_seconds;
+        working.position_seconds = published.position_seconds;
+        bool non_pos_changed = memcmp(&working, &published, sizeof(working)) != 0;
+        working.position_seconds = saved_pos;
         working.revision = published.revision + 1;
+        if (non_pos_changed) working.content_revision = published.content_revision + 1;
         published = working;
         changed = true;
     }
@@ -162,6 +184,155 @@ void music_ui_active(bool active)
     unlock();
 }
 
+static size_t library_bytes(const music_library_t *list)
+{
+    return list->capacity * sizeof(*list->entries) + list->string_bytes;
+}
+
+static bool library_matches(const char *path, bool valid, const char *cached_path,
+                            bool card, uint32_t rev, uint32_t session)
+{
+    if (!valid || !rev || strcmp(cached_path, path)) return false;
+    bool is_sd = !strcmp(storage_path_root(path), STORAGE_SD_ROOT);
+    if (is_sd != card) return false;
+    if (is_sd && (!storage_session_valid(STORAGE_SD, session) || storage_card_session() != session))
+        return false;
+    return storage_directory_revision(path) == rev;
+}
+
+static void dir_cache_clear(bool sd_only)
+{
+    for (unsigned i = 0; i < MUSIC_DIR_CACHE_SLOTS; ++i) {
+        if (dir_cache[i].valid && (!sd_only || dir_cache[i].card)) {
+            music_library_free(&dir_cache[i].list);
+            dir_cache[i].valid = false;
+            dir_cache[i].path[0] = 0;
+        }
+    }
+    if (library_valid && (!sd_only || library_card)) {
+        library_valid = false;
+        library_dir[0] = 0;
+    }
+}
+
+static void dir_cache_invalidate_path(const char *path)
+{
+    if (library_valid && !strcmp(library_dir, path)) {
+        library_valid = false;
+        library_dir[0] = 0;
+    }
+    for (unsigned i = 0; i < MUSIC_DIR_CACHE_SLOTS; ++i) {
+        if (dir_cache[i].valid && !strcmp(dir_cache[i].path, path)) {
+            music_library_free(&dir_cache[i].list);
+            dir_cache[i].valid = false;
+            dir_cache[i].path[0] = 0;
+        }
+    }
+}
+
+static void dir_cache_store_active(void)
+{
+    if (!library_valid || !library.count) {
+        music_library_free(&library);
+        library_valid = false;
+        library_dir[0] = 0;
+        return;
+    }
+    size_t bytes = library_bytes(&library);
+    if (bytes > MUSIC_LIBRARY_BYTE_LIMIT / 2u) {
+        music_library_free(&library);
+        library_valid = false;
+        library_dir[0] = 0;
+        return;
+    }
+    for (unsigned i = 0; i < MUSIC_DIR_CACHE_SLOTS; ++i) {
+        if (dir_cache[i].valid && !strcmp(dir_cache[i].path, library_dir)) {
+            music_library_free(&dir_cache[i].list);
+            dir_cache[i].valid = false;
+            dir_cache[i].path[0] = 0;
+        }
+    }
+    for (;;) {
+        size_t used = 0;
+        unsigned oldest = MUSIC_DIR_CACHE_SLOTS;
+        for (unsigned i = 0; i < MUSIC_DIR_CACHE_SLOTS; ++i) {
+            if (!dir_cache[i].valid) continue;
+            used += library_bytes(&dir_cache[i].list);
+            if (oldest == MUSIC_DIR_CACHE_SLOTS || dir_cache[i].stamp < dir_cache[oldest].stamp)
+                oldest = i;
+        }
+        if (used + bytes <= MUSIC_LIBRARY_BYTE_LIMIT / 2u || oldest == MUSIC_DIR_CACHE_SLOTS) break;
+        music_library_free(&dir_cache[oldest].list);
+        dir_cache[oldest].valid = false;
+        dir_cache[oldest].path[0] = 0;
+    }
+    unsigned slot = MUSIC_DIR_CACHE_SLOTS;
+    for (unsigned i = 0; i < MUSIC_DIR_CACHE_SLOTS; ++i) {
+        if (!dir_cache[i].valid) { slot = i; break; }
+        if (slot == MUSIC_DIR_CACHE_SLOTS || dir_cache[i].stamp < dir_cache[slot].stamp) slot = i;
+    }
+    if (dir_cache[slot].valid) music_library_free(&dir_cache[slot].list);
+    dir_cache[slot].list = library;
+    text_copy(dir_cache[slot].path, sizeof(dir_cache[slot].path), library_dir);
+    dir_cache[slot].revision = library_rev;
+    dir_cache[slot].session = library_session;
+    dir_cache[slot].card = library_card;
+    dir_cache[slot].stamp = ++dir_cache_stamp;
+    dir_cache[slot].valid = true;
+    memset(&library, 0, sizeof(library));
+    library_valid = false;
+    library_dir[0] = 0;
+}
+
+static bool dir_cache_activate(const char *path)
+{
+    if (library_matches(path, library_valid, library_dir, library_card, library_rev, library_session))
+        return true;
+    for (unsigned i = 0; i < MUSIC_DIR_CACHE_SLOTS; ++i) {
+        if (!library_matches(path, dir_cache[i].valid, dir_cache[i].path,
+                             dir_cache[i].card, dir_cache[i].revision, dir_cache[i].session))
+            continue;
+        music_dir_cache_t hit = dir_cache[i];
+        memset(&dir_cache[i], 0, sizeof(dir_cache[i]));
+        dir_cache_store_active();
+        library = hit.list;
+        text_copy(library_dir, sizeof(library_dir), hit.path);
+        library_rev = hit.revision;
+        library_session = hit.session;
+        library_card = hit.card;
+        library_valid = true;
+        return true;
+    }
+    return false;
+}
+
+static const music_library_t *dir_cache_find(const char *path)
+{
+    if (library_matches(path, library_valid, library_dir, library_card, library_rev, library_session))
+        return &library;
+    for (unsigned i = 0; i < MUSIC_DIR_CACHE_SLOTS; ++i)
+        if (library_matches(path, dir_cache[i].valid, dir_cache[i].path,
+                            dir_cache[i].card, dir_cache[i].revision, dir_cache[i].session))
+            return &dir_cache[i].list;
+    return NULL;
+}
+
+static void library_mark_valid(void)
+{
+    library_valid = scan_dir_rev != 0 &&
+                    storage_directory_revision(working.directory) == scan_dir_rev &&
+                    (!scan_dir_card || (storage_session_valid(STORAGE_SD, scan_dir_session) &&
+                                        storage_card_session() == scan_dir_session));
+    if (library_valid) {
+        text_copy(library_dir, sizeof(library_dir), working.directory);
+        library_rev = scan_dir_rev;
+        library_session = scan_dir_session;
+        library_card = scan_dir_card;
+    } else {
+        library_dir[0] = 0;
+    }
+}
+
 static void trim_caches(void)
 {
     lock();
@@ -173,6 +344,7 @@ static void trim_caches(void)
     if (refresh && session_active)
         music_cover_request(working.current_id, metadata.path, metadata.cover_path);
     if (!trim) return;
+    dir_cache_clear(false);
     if (!scan) music_library_free(&library);
     music_cover_trim();
 }
@@ -328,11 +500,34 @@ static void start_list(const music_command_t *command)
             return;
         }
     }
-    music_library_free(&library);
-    list_publish();
-    if (!path_valid(working.directory)) { result(MUSIC_ERR_STORAGE, 0, working.directory); return; }
+    if (!path_valid(working.directory)) {
+        music_library_free(&library);
+        library_valid = false;
+        library_dir[0] = 0;
+        list_publish();
+        result(MUSIC_ERR_STORAGE, 0, working.directory);
+        return;
+    }
+    if (dir_cache_activate(working.directory)) {
+        if (working.list == MUSIC_LIST_FILES &&
+            (!store.directory || strcmp(store.directory, working.directory))) {
+            char *directory = music_model_strdup(working.directory);
+            if (directory) {
+                music_model_free(store.directory);
+                store.directory = directory;
+                structure_changed();
+            } else result(MUSIC_ERR_MEMORY, 0, working.directory);
+        }
+        list_publish();
+        return;
+    }
+    dir_cache_store_active();
+    scan_dir_card = !strcmp(storage_path_root(working.directory), STORAGE_SD_ROOT);
+    scan_dir_session = scan_dir_card ? storage_card_session() : 0;
+    scan_dir_rev = storage_directory_revision(working.directory);
     music_model_result_t code = music_library_scan_begin(working.directory, &scan);
     model_result(code, working.directory);
+    if (code != MUSIC_MODEL_OK || !scan) list_publish();
     if (code == MUSIC_MODEL_OK && working.list == MUSIC_LIST_FILES &&
         (!store.directory || strcmp(store.directory, working.directory))) {
         char *directory = music_model_strdup(working.directory);
@@ -596,14 +791,23 @@ static void open_path(const music_command_t *command)
         if (!slash) code = MUSIC_MODEL_INVALID;
         else {
             *slash = 0;
-            music_library_t temporary = {0};
-            code = music_library_read(parent, &temporary);
-            for (size_t i = 0; code == MUSIC_MODEL_OK && i < temporary.count; ++i) {
-                music_library_entry_t *entry = &temporary.entries[i];
-                if (!entry->directory && entry->format != MUSIC_FORMAT_M3U8)
-                    code = music_queue_append(&next, entry->path, NULL);
+            const music_library_t *cached = dir_cache_find(parent);
+            if (cached) {
+                for (size_t i = 0; code == MUSIC_MODEL_OK && i < cached->count; ++i) {
+                    const music_library_entry_t *entry = &cached->entries[i];
+                    if (!entry->directory && entry->format != MUSIC_FORMAT_M3U8)
+                        code = music_queue_append(&next, entry->path, NULL);
+                }
+            } else {
+                music_library_t temporary = {0};
+                code = music_library_read(parent, &temporary);
+                for (size_t i = 0; code == MUSIC_MODEL_OK && i < temporary.count; ++i) {
+                    music_library_entry_t *entry = &temporary.entries[i];
+                    if (!entry->directory && entry->format != MUSIC_FORMAT_M3U8)
+                        code = music_queue_append(&next, entry->path, NULL);
+                }
+                music_library_free(&temporary);
             }
-            music_library_free(&temporary);
         }
     }
     if (code == MUSIC_MODEL_OK && !next.count) code = MUSIC_MODEL_NOT_FOUND;
@@ -781,7 +985,10 @@ static void execute(const music_command_t *command)
                                 music_library_extension(command->path) == MUSIC_FORMAT_M3U8 ? "" : ".m3u8");
             code = size < 0 || (size_t)size >= sizeof(path) ? MUSIC_MODEL_RANGE :
                    music_library_export_m3u8(path, &store.queue);
-            if (code == MUSIC_MODEL_OK) result(MUSIC_OK, 0, path);
+            if (code == MUSIC_MODEL_OK) {
+                dir_cache_invalidate_path(directory);
+                result(MUSIC_OK, 0, path);
+            }
         }
         break;
     }
@@ -961,6 +1168,7 @@ static void removable_io_step(epd_service_t *service)
             music_queue_attempt_end(&store.queue);
         }
         if (card_scan) stop_scan();
+        dir_cache_clear(true);
         /* A previous track can still own the cover worker after a track change.
          * Join it before the acknowledgement. Flash cover work can restart. */
         music_cover_stop();
@@ -1041,6 +1249,7 @@ static void run(epd_service_t *service)
             S_ISDIR(info.st_mode)) text_copy(working.directory, sizeof(working.directory), directory);
     }
     last_save = rt_tick_get();
+    dir_cache_clear(false);
     music_command_t command = {.kind = MUSIC_CMD_LIST, .list = MUSIC_LIST_FILES};
     start_list(&command);
     publish();
@@ -1084,12 +1293,28 @@ static void run(epd_service_t *service)
         if (session_active) music_backend_pump(backend);
         update_track();
         if (scan) {
-            music_model_result_t step = music_library_scan_step(scan, &library, 8);
-            if (step != MUSIC_MODEL_OK) {
-                stop_scan();
-                if (step == MUSIC_MODEL_LIMIT) music_library_free(&library);
-                model_result(step, working.directory);
-                list_publish();
+            rt_tick_t slice_start = rt_tick_get();
+            for (unsigned steps = 0; scan && steps < 32; ++steps) {
+                music_model_result_t step = music_library_scan_step(scan, &library, 8);
+                if (step != MUSIC_MODEL_OK) {
+                    stop_scan();
+                    if (step == MUSIC_MODEL_END) library_mark_valid();
+                    else {
+                        library_valid = false;
+                        library_dir[0] = 0;
+                        if (step == MUSIC_MODEL_LIMIT) music_library_free(&library);
+                    }
+                    model_result(step, working.directory);
+                    list_publish();
+                    break;
+                }
+                if (epd_service_cancelled(service) || epd_service_background_cancelled(service) ||
+                    (rt_tick_t)(rt_tick_get() - slice_start) >= rt_tick_from_millisecond(16)) break;
+                lock();
+                bool preempt = commands != NULL || has_pending_media ||
+                               tf_release_id != tf_release_ack || flush_requested != flush_completed;
+                unlock();
+                if (preempt) break;
             }
         }
         rt_tick_t now = rt_tick_get();
@@ -1147,6 +1372,7 @@ static void run(epd_service_t *service)
     unlock();
     music_backend_destroy(old);
     music_metadata_free(&metadata);
+    dir_cache_clear(false);
     music_library_free(&library);
     music_store_free(&store);
     lock();
