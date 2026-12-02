@@ -85,7 +85,7 @@ static lv_obj_t *button(lv_obj_t *p,const char *s,int x,int y,int w,int h,action
     lv_obj_t *o=epd_app_button(p,x,y,w,h,s,NULL,NULL);lv_obj_set_style_radius(o,px(20),0);
     lv_obj_set_style_border_width(o,(!selected&&s)?1:0,0);
     lv_obj_set_style_border_color(o,lv_color_hex(0x666666),0);
-    lv_obj_set_style_bg_color(o,lv_color_hex(selected?0x000000:(s?0xeeeeee:0xffffff)),0);lv_obj_set_style_bg_opa(o,255,0);
+    lv_obj_set_style_bg_color(o,lv_color_hex(selected?0x000000:0xffffff),0);lv_obj_set_style_bg_opa(o,255,0);
     if(s){lv_obj_t *label=lv_obj_get_child(o,0);lv_obj_set_style_text_font(label,font(EPD_FONT_SMALL),0);lv_obj_set_style_text_color(label,lv_color_hex(selected?0xffffff:0x000000),0);lv_obj_set_width(label,w-px(16));lv_obj_set_height(label,LV_SIZE_CONTENT);lv_obj_center(label);}
     bind(o,a,v);return o;
 }
@@ -162,6 +162,7 @@ static void text_editor(int field)
     lv_obj_t *m=modal(title,page->height-px(20));page->notes_input=notes;int w=page->width-px(72);
     page->input=lv_textarea_create(m);epd_app_object_init(page->input);lv_obj_set_pos(page->input,px(16),px(80));lv_obj_set_size(page->input,w,field==2?px(260):px(100));
     lv_obj_set_style_radius(page->input,px(22),0);lv_obj_set_style_text_font(page->input,font(EPD_FONT_BODY),0);lv_obj_set_style_pad_all(page->input,px(18),0);
+    lv_obj_set_style_anim_duration(page->input,0,LV_PART_CURSOR);
     lv_textarea_set_max_length(page->input,field==0?80:field==1?120:field==2?NOTES_INPUT_CHARS:field==3?80:6);lv_textarea_set_one_line(page->input,field!=2);
     char days[24];snprintf(days,sizeof(days),"%d",page->calc_days);
     const char *value=field==0?page->draft.title:field==1?page->draft.place:field==2?(page->draft.notes?page->draft.notes:""):field==3?page->query:days;
@@ -593,7 +594,7 @@ static void rebuild(void)
     if(reuse){
         lv_obj_clean(page->body);page->bindings_used=page->home_bindings;home();
         for(int i=0;i<4;++i)if(i==page->built_view||i==page->view){lv_obj_t *tab=page->view_tabs[i];
-            lv_obj_set_style_bg_color(tab,lv_color_hex(i==page->view?0x000000:0xeeeeee),0);
+            lv_obj_set_style_bg_color(tab,lv_color_hex(i==page->view?0x000000:0xffffff),0);
             lv_obj_set_style_border_width(tab,i==page->view?0:1,0);
             lv_obj_set_style_text_color(lv_obj_get_child(tab,0),lv_color_hex(i==page->view?0xffffff:0x000000),0);}
         lv_obj_update_layout(page->body);lv_obj_scroll_to_y(page->body,page->scroll[HOME],LV_ANIM_OFF);page->built_view=page->view;cal_publish_widget();return;

@@ -173,7 +173,7 @@ static bool draw(const board_command_t *c, void *context)
     if (c->kind == BOARD_PANEL)
     {
         lv_obj_set_style_radius(object, epd_ui_px(20), 0);
-        lv_obj_set_style_bg_color(object, lv_color_hex(0xEEEEEE), 0);
+        lv_obj_set_style_bg_color(object, lv_color_white(), 0);
         lv_obj_set_style_bg_opa(object, LV_OPA_COVER, 0);
         lv_obj_set_style_border_color(object, lv_color_hex(0x666666), 0);
         lv_obj_set_style_border_width(object, 1, 0);
@@ -321,7 +321,7 @@ static void show_result(board_page_t *page, board_model_t *model, board_message_
         if (page->cover_button)
         {
             lv_obj_set_style_radius(page->cover_button, LV_RADIUS_CIRCLE, 0);
-            lv_obj_set_style_bg_color(page->cover_button, lv_color_hex(0xEEEEEE), 0);
+            lv_obj_set_style_bg_color(page->cover_button, lv_color_white(), 0);
             lv_obj_set_style_border_color(page->cover_button, lv_color_hex(0x666666), 0);
             lv_obj_set_style_border_width(page->cover_button, 1, 0);
             lv_obj_t *lbl = lv_obj_get_child(page->cover_button, 0);

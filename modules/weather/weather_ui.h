@@ -2,6 +2,7 @@
 #define WEATHER_UI_H
 #include "platform/epd_app.h"
 #include "platform/epd_i18n.h"
+#include "platform/epd_keyboard.h"
 #include "weather.h"
 #include "ui_weather_data.h"
 #include "weather_icons.h"
@@ -55,7 +56,7 @@ typedef struct
         int code, forecast_code[3];
         bool icons_loaded;
     } weather_widgets;
-    lv_obj_t *city_input, *weather_config_label;
+    lv_obj_t *city_input, *city_keyboard, *weather_config_label;
     void *history_view;
     char city_digits[WEATHER_CITY_ID_MAX];
     uint32_t weather_ticket;

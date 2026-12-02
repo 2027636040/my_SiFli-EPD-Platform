@@ -171,7 +171,7 @@ static void layout(page_t *page)
             }
             else
             {
-                lv_obj_set_style_bg_color(page->buttons[i], lv_color_hex(0xEEEEEE), 0);
+                lv_obj_set_style_bg_color(page->buttons[i], lv_color_white(), 0);
                 lv_obj_set_style_border_color(page->buttons[i], lv_color_hex(0x666666), 0);
                 lv_obj_set_style_border_width(page->buttons[i], 1, 0);
                 lv_obj_set_style_text_color(lv_obj_get_child(page->buttons[i], 0), lv_color_black(), 0);
@@ -205,7 +205,7 @@ static void layout(page_t *page)
             int cy = epd_ui_px(81) + (words_line(EPD_FONT_TITLE) - ch) / 2;
             words_button_box(page->cover_btn, area.x2 + 1 - cw, cy, cw, ch);
             lv_obj_set_style_radius(page->cover_btn, LV_RADIUS_CIRCLE, 0);
-            lv_obj_set_style_bg_color(page->cover_btn, lv_color_hex(0xEEEEEE), 0);
+            lv_obj_set_style_bg_color(page->cover_btn, lv_color_white(), 0);
             lv_obj_set_style_border_color(page->cover_btn, lv_color_hex(0x666666), 0);
             lv_obj_set_style_border_width(page->cover_btn, 1, 0);
             lv_obj_t *cl = lv_obj_get_child(page->cover_btn, 0);
@@ -577,7 +577,7 @@ static void build(page_t *page)
     {
         page->card_box = epd_app_panel(page->screen, 32, 200, 620, 340);
         lv_obj_set_style_radius(page->card_box, epd_ui_px(24), 0);
-        lv_obj_set_style_bg_color(page->card_box, lv_color_hex(0xEEEEEE), 0);
+        lv_obj_set_style_bg_color(page->card_box, lv_color_white(), 0);
         lv_obj_set_style_bg_opa(page->card_box, LV_OPA_COVER, 0);
         lv_obj_set_style_border_color(page->card_box, lv_color_hex(0x666666), 0);
         lv_obj_set_style_border_width(page->card_box, 1, 0);
@@ -625,7 +625,7 @@ static void build(page_t *page)
         show(page->cover_btn, false);
         page->card_box = epd_app_panel(page->screen, 32, 230, 620, 680);
         lv_obj_set_style_radius(page->card_box, epd_ui_px(24), 0);
-        lv_obj_set_style_bg_color(page->card_box, lv_color_hex(0xEEEEEE), 0);
+        lv_obj_set_style_bg_color(page->card_box, lv_color_white(), 0);
         lv_obj_set_style_bg_opa(page->card_box, LV_OPA_COVER, 0);
         lv_obj_set_style_border_color(page->card_box, lv_color_hex(0x666666), 0);
         lv_obj_set_style_border_width(page->card_box, 1, 0);

@@ -6,5 +6,5 @@ configure(GetCurrentEnv())
 cwd = GetCurrentDir()
 objects = DefineGroup('netdemo', Glob('*.c'), depend=[''],
                       CPPPATH=[cwd], CPPDEFINES=['BUILD_DLMODULE', 'HAVE_CCONFIG_H'])
-GetCurrentEnv().Append(LINKFLAGS=' -Wl,-Bsymbolic -Wl,--version-script=' + cwd + '/exports.map')
+GetCurrentEnv().Append(LINKFLAGS=' -Wl,-Bsymbolic "-Wl,--version-script=' + cwd + '/exports.map"')
 Return('objects')

@@ -37,6 +37,7 @@ void weather_locale_update(void)
     weather_data_update();
     if (current->id == UI_PAGE_WEATHER) translated = weather_time_update() && translated;
     else if (current->id == UI_PAGE_WEATHER_SETTINGS) translated = weather_settings_render() && translated;
+    else if (current->id == UI_PAGE_CITY_INPUT && current->city_keyboard) epd_keyboard_refresh(current->city_keyboard);
     else if (current->id == UI_PAGE_CITY_HISTORY)
     {
         translated = city_history_translate() && translated;

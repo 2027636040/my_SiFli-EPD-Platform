@@ -211,7 +211,8 @@ static void hero_settings_create(settings_page_t *view)
     /* Top "My Device" Hero Card -> UI_PAGE_ABOUT */
     view->hero_card = panel_create(view->body, 0, 0, 1, 1);
     bloom_style_card(view->hero_card, BLOOM_RADIUS_SHEET);
-    lv_obj_set_style_border_color(view->hero_card, BLOOM_COLOR_INK_MUTED, 0);
+    lv_obj_set_style_border_width(view->hero_card, 2, 0);
+    lv_obj_set_style_border_color(view->hero_card, BLOOM_COLOR_INK_PRESS, 0);
     lv_obj_add_flag(view->hero_card, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_style_outline_color(view->hero_card, BLOOM_COLOR_INK, LV_STATE_FOCUS_KEY);
     lv_obj_set_style_outline_width(view->hero_card, 3, LV_STATE_FOCUS_KEY);
@@ -231,7 +232,7 @@ static void hero_settings_create(settings_page_t *view)
     lv_label_set_long_mode(view->hero_name, LV_LABEL_LONG_DOT);
     lv_obj_remove_flag(view->hero_name, LV_OBJ_FLAG_CLICKABLE);
 
-    view->hero_sub = label_create(view->hero_card, "", 0, 0, 1, epd_app_font_role(EPD_FONT_CAPTION));
+    view->hero_sub = label_create(view->hero_card, "", 0, 0, 1, epd_app_font_role(EPD_FONT_SMALL));
     lv_label_set_long_mode(view->hero_sub, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_color(view->hero_sub, BLOOM_COLOR_INK_SUB, 0);
     lv_obj_remove_flag(view->hero_sub, LV_OBJ_FLAG_CLICKABLE);
@@ -254,7 +255,8 @@ static void hero_settings_create(settings_page_t *view)
     {
         lv_obj_t *card = panel_create(view->body, 0, 0, 1, 1);
         bloom_style_card(card, BLOOM_RADIUS_CARD);
-        lv_obj_set_style_border_color(card, BLOOM_COLOR_INK_MUTED, 0);
+        lv_obj_set_style_border_width(card, 2, 0);
+        lv_obj_set_style_border_color(card, BLOOM_COLOR_INK_PRESS, 0);
         lv_obj_set_style_clip_corner(card, true, 0);
         lv_obj_remove_flag(card, LV_OBJ_FLAG_CLICKABLE);
         view->group_cards[g] = card;
@@ -283,18 +285,18 @@ static void hero_settings_create(settings_page_t *view)
             lv_obj_set_style_bg_opa(hr->badge, LV_OPA_COVER, 0);
             lv_obj_set_style_radius(hr->badge, LV_RADIUS_CIRCLE, 0);
             lv_obj_set_style_border_width(hr->badge, 1, 0);
-            lv_obj_set_style_border_color(hr->badge, BLOOM_COLOR_DIVIDER, 0);
+            lv_obj_set_style_border_color(hr->badge, BLOOM_COLOR_BORDER_CRISP, 0);
             lv_obj_remove_flag(hr->badge, LV_OBJ_FLAG_CLICKABLE);
 
             hr->icon = icon_create(hr->badge, icons[idx], 0, 0);
             lv_obj_remove_flag(hr->icon, LV_OBJ_FLAG_CLICKABLE);
             lv_image_set_inner_align(hr->icon, LV_IMAGE_ALIGN_CONTAIN);
 
-            hr->title = label_create(hr->row, "", 0, 0, 1, epd_app_font_role(EPD_FONT_BODY));
+            hr->title = label_create(hr->row, "", 0, 0, 1, epd_app_font_role(EPD_FONT_SUBTITLE));
             lv_label_set_long_mode(hr->title, LV_LABEL_LONG_DOT);
             lv_obj_remove_flag(hr->title, LV_OBJ_FLAG_CLICKABLE);
 
-            hr->value = label_create(hr->row, "", 0, 0, 1, epd_app_font_role(EPD_FONT_CAPTION));
+            hr->value = label_create(hr->row, "", 0, 0, 1, epd_app_font_role(EPD_FONT_SMALL));
             lv_label_set_long_mode(hr->value, LV_LABEL_LONG_DOT);
             lv_obj_set_style_text_align(hr->value, LV_TEXT_ALIGN_RIGHT, 0);
             lv_obj_set_style_text_color(hr->value, BLOOM_COLOR_INK_SUB, 0);
@@ -323,13 +325,13 @@ static void hero_settings_layout(settings_page_t *view)
     int32_t group_gap = epd_ui_px(16);
 
     const lv_font_t *name_f = epd_app_font_role(EPD_FONT_TITLE);
-    const lv_font_t *body_f = epd_app_font_role(EPD_FONT_BODY);
-    const lv_font_t *cap_f = epd_app_font_role(EPD_FONT_CAPTION);
+    const lv_font_t *body_f = epd_app_font_role(EPD_FONT_SUBTITLE);
+    const lv_font_t *cap_f = epd_app_font_role(EPD_FONT_SMALL);
 
     /* Adapt row height smoothly so Hero + 8 rows fit single-screen without clipping */
-    int32_t hero_h = LV_MAX(epd_ui_px(124), name_f->line_height + cap_f->line_height + epd_ui_px(48));
+    int32_t hero_h = LV_MAX(epd_ui_px(128), name_f->line_height + cap_f->line_height + epd_ui_px(44));
     int32_t max_row_h = (avail_h - hero_h - 3 * group_gap - epd_ui_px(12)) / HERO_ROW_COUNT;
-    int32_t row_h = LV_CLAMP(epd_ui_px(66), LV_MIN(epd_ui_px(86), max_row_h), epd_ui_px(96));
+    int32_t row_h = LV_CLAMP(epd_ui_px(72), LV_MIN(epd_ui_px(88), max_row_h), epd_ui_px(96));
     if (hero_h + 8 * row_h + 3 * group_gap > avail_h)
         lv_obj_add_flag(view->body, LV_OBJ_FLAG_SCROLLABLE);
     else
@@ -362,8 +364,8 @@ static void hero_settings_layout(settings_page_t *view)
     int32_t badge_s = LV_MIN(epd_ui_px(48), row_h - epd_ui_px(20));
     int32_t icon_s = badge_s * 66 / 100;
     int32_t rx = epd_ui_px(20) + badge_s + epd_ui_px(16);
-    int32_t val_w = epd_ui_px(176);
-    int32_t title_w = LV_MAX(1, card_w - rx - val_w - epd_ui_px(52));
+    int32_t val_w = epd_ui_px(196);
+    int32_t title_w = LV_MAX(1, card_w - rx - val_w - epd_ui_px(50));
 
     unsigned idx = 0;
     for (unsigned g = 0; g < 3; ++g)
@@ -613,6 +615,7 @@ static void device_name_edit(settings_page_t *view, bool open)
         lv_obj_set_style_border_width(view->name_input, 2, 0);
         lv_obj_set_style_border_color(view->name_input, lv_color_black(), 0);
         lv_obj_set_style_shadow_width(view->name_input, 0, LV_STATE_FOCUSED);
+        lv_obj_set_style_anim_duration(view->name_input, 0, LV_PART_CURSOR);
         lv_group_add_obj(current->group, view->name_input);
         device_name_button(view->name_editor, epd_get_str(platform_cancel), DEVICE_NAME_CANCEL);
         device_name_button(view->name_editor, epd_get_str(settings_save), DEVICE_NAME_SAVE);

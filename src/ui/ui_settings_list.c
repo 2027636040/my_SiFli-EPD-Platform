@@ -563,7 +563,7 @@ static void row_draw(lv_event_t *event, const settings_row_t *row)
         bool toggle = row->item.kind == UI_SETTINGS_ROW_SWITCH;
         rect.border_width = toggle && row->item.checked ? 0 : (toggle ? 1 : 2);
         rect.border_color = toggle ? lv_color_hex(0x666666) : line.color;
-        rect.bg_color = toggle ? (row->item.checked ? line.color : lv_color_hex(0xDDDDDD)) : lv_color_white();
+        rect.bg_color = toggle && row->item.checked ? line.color : lv_color_white();
         rect.bg_opa = LV_OPA_COVER;
         lv_area_t control = {right - (toggle ? 60 : 28), cy - (toggle ? 16 : 14), right, cy + (toggle ? 16 : 14)};
         int32_t slot = row->item.control_size;
@@ -585,8 +585,8 @@ static void row_draw(lv_event_t *event, const settings_row_t *row)
                 mark = (lv_area_t){left, cy - diameter / 2, left + diameter - 1,
                     cy - diameter / 2 + diameter - 1};
             }
-            rect.border_width = toggle && !row->item.checked ? 1 : 0;
-            rect.border_color = lv_color_hex(0x666666);
+            rect.border_width = toggle && !row->item.checked ? 2 : 0;
+            rect.border_color = line.color;
             rect.bg_color = toggle ? lv_color_white() : line.color;
             lv_draw_rect(layer, &rect, &mark);
         }
@@ -611,12 +611,8 @@ static lv_obj_t *view_build(ui_settings_list_t *list, settings_row_t *rows,
         lv_obj_remove_flag(object, LV_OBJ_FLAG_CLICK_FOCUSABLE);
         lv_obj_set_user_data(object, row);
         lv_obj_set_style_radius(object, 16, 0);
-        if (row->item.enabled && row->item.kind != UI_SETTINGS_ROW_INFO &&
-            row->item.kind != UI_SETTINGS_ROW_INLINE_INFO && row->item.kind != UI_SETTINGS_ROW_SECTION)
-        {
-            lv_obj_set_style_bg_color(object, lv_color_hex(0xEEEEEE), LV_STATE_PRESSED);
-            lv_obj_set_style_bg_opa(object, LV_OPA_COVER, LV_STATE_PRESSED);
-        }
+        /* Avoid LV_STATE_PRESSED gray fill on EPD: row container spans full
+         * width plus bottom_gap, and press+release would queue extra scans. */
         lv_obj_set_style_outline_width(object, 1, LV_STATE_FOCUS_KEY);
         lv_obj_set_style_outline_color(object, lv_color_hex(0x555555), LV_STATE_FOCUS_KEY);
         lv_obj_set_style_outline_pad(object, -2, LV_STATE_FOCUS_KEY);
@@ -679,7 +675,7 @@ static lv_obj_t *view_build(ui_settings_list_t *list, settings_row_t *rows,
             lv_obj_t *btn = flat(footer, bx, y0, btn_w, btn_h);
             if (!btn) goto failed;
             lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
-            lv_obj_set_style_bg_color(btn, lv_color_hex(en ? 0xEEEEEE : 0xFFFFFF), 0);
+            lv_obj_set_style_bg_color(btn, lv_color_hex(0xFFFFFF), 0);
             lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
             lv_obj_set_style_border_color(btn, lv_color_hex(en ? 0x666666 : 0xCCCCCC), 0);
             lv_obj_set_style_border_width(btn, 1, 0);

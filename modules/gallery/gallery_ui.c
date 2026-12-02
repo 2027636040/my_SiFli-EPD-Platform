@@ -205,7 +205,7 @@ static void browser_text(browser_t *page)
     for (unsigned i = 0; i < 2; ++i) {
         bool selected = (i == 0) == page->photos_mode;
         lv_obj_set_style_radius(tabs[i], LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(tabs[i], selected ? lv_color_black() : lv_color_hex(0xEEEEEE), 0);
+        lv_obj_set_style_bg_color(tabs[i], selected ? lv_color_black() : lv_color_white(), 0);
         lv_obj_set_style_border_color(tabs[i], selected ? lv_color_black() : lv_color_hex(0x666666), 0);
         lv_obj_set_style_border_width(tabs[i], 1, 0);
         lv_obj_set_style_text_color(tabs[i], selected ? lv_color_white() : lv_color_black(), 0);
@@ -498,8 +498,8 @@ static void browser_message(gui_app_msg_type_t message, void *parameter)
         page->next = epd_app_button(page->screen, 0, 0, 1, 1, ">", page_clicked, page);
         lv_obj_set_style_radius(page->previous, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_radius(page->next, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(page->previous, lv_color_hex(0xEEEEEE), 0);
-        lv_obj_set_style_bg_color(page->next, lv_color_hex(0xEEEEEE), 0);
+        lv_obj_set_style_bg_color(page->previous, lv_color_white(), 0);
+        lv_obj_set_style_bg_color(page->next, lv_color_white(), 0);
         lv_obj_set_style_border_color(page->previous, lv_color_hex(0x666666), 0);
         lv_obj_set_style_border_color(page->next, lv_color_hex(0x666666), 0);
         lv_obj_set_style_border_width(page->previous, 1, 0);
@@ -587,7 +587,7 @@ static void viewer_bar_set(viewer_t *page, bool show)
     page->bar_open = show;
     page->del_armed = false;
     if (page->btn_del) {
-        lv_obj_set_style_bg_color(page->btn_del, lv_color_hex(0xEEEEEE), 0);
+        lv_obj_set_style_bg_color(page->btn_del, lv_color_white(), 0);
         lv_obj_t *lbl = lv_obj_get_child(page->btn_del, 0);
         if (lbl) {
             lv_obj_set_style_text_color(lbl, lv_color_black(), 0);
@@ -741,7 +741,7 @@ static lv_obj_t *viewer_bar_btn(lv_obj_t *parent, int x, int y, int w, int h, co
 {
     lv_obj_t *b = epd_app_button(parent, x, y, w, h, txt, cb, page);
     lv_obj_set_style_radius(b, epd_ui_px(16), 0);
-    lv_obj_set_style_bg_color(b, primary ? lv_color_black() : lv_color_hex(0xEEEEEE), 0);
+    lv_obj_set_style_bg_color(b, primary ? lv_color_black() : lv_color_white(), 0);
     lv_obj_set_style_border_color(b, primary ? lv_color_black() : lv_color_hex(0x666666), 0);
     lv_obj_set_style_border_width(b, 1, 0);
     lv_obj_t *lbl = lv_obj_get_child(b, 0);

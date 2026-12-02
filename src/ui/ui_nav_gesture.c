@@ -210,9 +210,10 @@ void ui_nav_gesture_update(bool enabled, bool home_allowed, unsigned scale, unsi
     nav.width = width;
     nav.height = height;
     if (layout) {
+        int32_t handle_w = LV_MIN(px(440), width - px(48));
         lv_obj_set_size(nav.root, width, height);
-        lv_obj_set_pos(nav.handle, (width - px(220)) / 2, height - px(14));
-        lv_obj_set_size(nav.handle, px(220), px(6));
+        lv_obj_set_pos(nav.handle, (width - handle_w) / 2, height - px(14));
+        lv_obj_set_size(nav.handle, handle_w, px(6));
         lv_obj_set_size(nav.hint, px(60), px(60));
     }
     show(nav.root, enabled);

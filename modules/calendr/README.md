@@ -46,7 +46,7 @@
 
 ```powershell
 . ./SiFli-SDK/export.ps1
-scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=D:/program/LV_EpdReder/boards APPS=calendr -j8
+scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=../boards APPS=calendr -j8
 ```
 
 安装包位于 `project/build_sf32lb57-epd-gyd7n6_hcpu/app-packages/calendr.sap`。应用使用新增的日期选择和常驻提醒接口，需要同次构建的匹配固件。`APPS=all` 已包含日历；预装仍由项目预装配置决定。

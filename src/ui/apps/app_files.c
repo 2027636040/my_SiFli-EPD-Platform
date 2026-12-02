@@ -999,11 +999,13 @@ static void files_open_rename_sheet(files_view_t *view)
     lv_obj_set_style_text_color(hdr, BLOOM_COLOR_INK, 0);
 
     lv_obj_t *ta = lv_textarea_create(card);
+    epd_obj_init(ta);
     lv_obj_set_pos(ta, pad, epd_ui_px(24) + ui_font_title()->line_height + epd_ui_px(14));
     lv_obj_set_size(ta, card_w - 2 * pad, ta_h);
     lv_textarea_set_one_line(ta, true);
     lv_textarea_set_max_length(ta, 120);
     lv_textarea_set_text(ta, view->action_name);
+    lv_textarea_set_cursor_pos(ta, LV_TEXTAREA_CURSOR_LAST);
     lv_obj_set_style_text_font(ta, files_body_font(), 0);
     lv_obj_set_style_radius(ta, epd_ui_px(BLOOM_RADIUS_CTRL), 0);
     lv_obj_set_style_border_color(ta, BLOOM_COLOR_INK, 0);
@@ -1011,12 +1013,23 @@ static void files_open_rename_sheet(files_view_t *view)
     lv_obj_set_style_bg_color(ta, BLOOM_COLOR_PAPER, 0);
     lv_obj_set_style_bg_opa(ta, LV_OPA_COVER, 0);
     lv_obj_set_style_pad_hor(ta, epd_ui_px(14), 0);
+    lv_obj_set_style_pad_ver(ta, LV_MAX(epd_ui_px(8), (ta_h - files_body_font()->line_height) / 2), 0);
+    lv_obj_set_style_anim_duration(ta, 0, 0);
+    lv_obj_set_style_anim_duration(ta, 0, LV_PART_CURSOR);
+    lv_obj_set_style_shadow_width(ta, 0, LV_STATE_FOCUSED);
     view->rename_input = ta;
 
-    epd_keyboard_config_t cfg = { EPD_KEYBOARD_TEXT, true, false };
+    epd_keyboard_config_t cfg = {.mode = EPD_KEYBOARD_TEXT, .chinese = true, .voice = true};
     lv_obj_t *kb = epd_keyboard_create(bg, ta, &cfg);
     if (kb)
     {
+        epd_keyboard_refresh(kb);
+        int32_t bottom = ui_shell_content_bottom();
+        int32_t kb_h = epd_keyboard_preferred_height(kb);
+        int32_t max_kb_h = LV_MAX(1, bottom - (epd_ui_px(150) + top_h + epd_ui_px(16)));
+        if (kb_h > max_kb_h) kb_h = max_kb_h;
+        lv_obj_set_pos(kb, 0, bottom - kb_h);
+        lv_obj_set_size(kb, sw, kb_h);
         lv_obj_add_event_cb(kb, rename_kb_event_cb, LV_EVENT_READY, view);
         lv_obj_add_event_cb(kb, rename_kb_event_cb, LV_EVENT_CANCEL, view);
         view->rename_kb = kb;
@@ -1382,8 +1395,10 @@ void files_create(lv_obj_t *screen)
         epd_obj_init(bar);
         lv_obj_remove_flag(bar, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_style_radius(bar, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(bar, BLOOM_COLOR_DIVIDER, 0);
+        lv_obj_set_style_bg_color(bar, BLOOM_COLOR_PAPER, 0);
         lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(bar, BLOOM_COLOR_BORDER_CRISP, 0);
+        lv_obj_set_style_border_width(bar, 1, 0);
         view->vol_bars[i] = bar;
 
         lv_obj_t *fill = lv_obj_create(bar);
@@ -1424,8 +1439,10 @@ void files_create(lv_obj_t *screen)
         epd_obj_init(view->icons[i]);
         lv_obj_remove_flag(view->icons[i], LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_style_radius(view->icons[i], epd_ui_px(BLOOM_RADIUS_CHIP), 0);
-        lv_obj_set_style_bg_color(view->icons[i], BLOOM_COLOR_SURFACE_LOW, 0);
+        lv_obj_set_style_bg_color(view->icons[i], BLOOM_COLOR_PAPER, 0);
         lv_obj_set_style_bg_opa(view->icons[i], LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(view->icons[i], BLOOM_COLOR_BORDER_CRISP, 0);
+        lv_obj_set_style_border_width(view->icons[i], 1, 0);
         lv_obj_add_event_cb(view->icons[i], draw_file_kind_icon, LV_EVENT_DRAW_MAIN_END, (void *)(uintptr_t)i);
 
         view->labels[i] = label_create(view->rows[i], "", 20, 10, CONTENT_WIDTH - 40, files_body_font());

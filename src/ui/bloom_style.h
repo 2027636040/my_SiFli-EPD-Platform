@@ -40,17 +40,17 @@ static inline int32_t bloom_inner_radius(int32_t outer_px, int32_t pad_px)
     return inner > min_r ? inner : min_r;
 }
 
-/* Option A dual-state card: #EEEEEE paper-mist at rest + 1px #666666 rim
- * (< 0x80 threshold, stays crisp black during 42 Hz Ring-LUT motion). */
+/* Paper-white card with crisp 1px #666666 rim: avoids full-black gray-rail flash
+ * on partial EPD refreshes while staying crisp during 42 Hz Ring-LUT motion. */
 static inline void bloom_style_card(lv_obj_t *obj, int32_t radius_dp)
 {
-    lv_obj_set_style_bg_color(obj, BLOOM_COLOR_SURFACE_LOW, 0);
+    lv_obj_set_style_bg_color(obj, BLOOM_COLOR_PAPER, 0);
     lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
     lv_obj_set_style_border_color(obj, BLOOM_COLOR_BORDER_CRISP, 0);
     lv_obj_set_style_border_width(obj, 1, 0);
     lv_obj_set_style_radius(obj, radius_dp == BLOOM_RADIUS_PILL ? LV_RADIUS_CIRCLE : epd_ui_px(radius_dp), 0);
     lv_obj_set_style_shadow_width(obj, 0, 0);
-    lv_obj_set_style_bg_color(obj, BLOOM_COLOR_SURFACE_MID, LV_STATE_PRESSED);
+    lv_obj_set_style_bg_color(obj, BLOOM_COLOR_SURFACE_LOW, LV_STATE_PRESSED);
     lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, LV_STATE_PRESSED);
 }
 
@@ -122,12 +122,12 @@ static inline lv_obj_t *bloom_create_grabber(lv_obj_t *parent, int32_t top_y)
     return pill;
 }
 
-/* Modern thick pill slider (68px high) with crisp #DDDDDD track + #000000 fill. */
+/* Modern thick pill slider (68px high) with crisp white track + #666666 rim + #000000 fill. */
 static inline void bloom_style_pill_slider(lv_obj_t *slider)
 {
     lv_obj_remove_style_all(slider);
     lv_obj_set_style_radius(slider, LV_RADIUS_CIRCLE, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(slider, BLOOM_COLOR_SURFACE_MID, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(slider, BLOOM_COLOR_PAPER, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(slider, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_style_border_color(slider, BLOOM_COLOR_BORDER_CRISP, LV_PART_MAIN);
     lv_obj_set_style_border_width(slider, 1, LV_PART_MAIN);
@@ -137,7 +137,7 @@ static inline void bloom_style_pill_slider(lv_obj_t *slider)
     lv_obj_set_style_bg_opa(slider, LV_OPA_TRANSP, LV_PART_KNOB);
     lv_obj_set_style_border_width(slider, 0, LV_PART_KNOB);
     lv_obj_set_style_pad_all(slider, 0, LV_PART_KNOB);
-    lv_obj_set_style_bg_color(slider, BLOOM_COLOR_SURFACE_LOW, LV_PART_MAIN | LV_STATE_DISABLED);
+    lv_obj_set_style_bg_color(slider, BLOOM_COLOR_PAPER, LV_PART_MAIN | LV_STATE_DISABLED);
     lv_obj_set_style_bg_color(slider, BLOOM_COLOR_BORDER_CRISP, LV_PART_INDICATOR | LV_STATE_DISABLED);
 }
 

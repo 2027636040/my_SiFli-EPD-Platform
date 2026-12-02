@@ -198,6 +198,8 @@ bool epd_app_status_text(lv_obj_t *label, const char *text)
     epd_refresh_status_end();
     return ok;
 }
+void epd_app_status_begin(void) { epd_refresh_status_begin(); }
+void epd_app_status_end(void) { epd_refresh_status_end(); }
 static lv_obj_t *toast_obj;
 static lv_timer_t *toast_timer;
 
@@ -475,8 +477,8 @@ lv_obj_t *epd_app_button(lv_obj_t *parent, int x, int y, int width, int height,
     lv_obj_t *button = panel_create(parent, x, y, width, height);
     lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(button, LV_OBJ_FLAG_CLICK_FOCUSABLE);
-    lv_obj_set_style_bg_color(button, BLOOM_COLOR_SURFACE_MID, LV_STATE_PRESSED);
-    lv_obj_set_style_bg_opa(button, LV_OPA_COVER, LV_STATE_PRESSED);
+    /* Avoid LV_STATE_PRESSED repaints on EPD: press+release would queue two
+     * full GL16_FAST scans (~800ms) before the CLICKED action even renders. */
     lv_obj_set_style_border_color(button, lv_color_black(), LV_STATE_FOCUS_KEY);
     lv_obj_set_style_outline_color(button, lv_color_black(), LV_STATE_FOCUS_KEY);
     lv_obj_set_style_outline_width(button, 3, LV_STATE_FOCUS_KEY);
@@ -500,6 +502,8 @@ RTM_EXPORT(epd_app_panel);
 RTM_EXPORT(epd_app_icon);
 RTM_EXPORT(epd_app_text);
 RTM_EXPORT(epd_app_status_text);
+RTM_EXPORT(epd_app_status_begin);
+RTM_EXPORT(epd_app_status_end);
 RTM_EXPORT(epd_app_button);
 RTM_EXPORT(epd_app_header);
 RTM_EXPORT(epd_app_header_refresh);
@@ -538,8 +542,6 @@ lv_obj_t *epd_app_back_button_cb(lv_obj_t *screen, lv_event_cb_t callback, void 
     lv_obj_remove_flag(button, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICK_FOCUSABLE);
     lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(button, callback, LV_EVENT_CLICKED, data);
-    lv_obj_set_style_bg_color(button, lv_color_hex(0xDDDDDD), LV_STATE_PRESSED);
-    lv_obj_set_style_bg_opa(button, LV_OPA_COVER, LV_STATE_PRESSED);
     lv_obj_set_style_outline_color(button, lv_color_black(), LV_STATE_FOCUS_KEY);
     lv_obj_set_style_outline_width(button, 3, LV_STATE_FOCUS_KEY);
     lv_obj_set_style_outline_pad(button, -4, LV_STATE_FOCUS_KEY);

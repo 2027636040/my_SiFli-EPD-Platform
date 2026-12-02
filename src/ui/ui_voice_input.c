@@ -326,7 +326,7 @@ static void render(bool force)
         lv_obj_set_style_bg_opa(voice.record, LV_OPA_COVER, 0);
     } else {
         lv_obj_remove_flag(voice.record_icon, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_style_bg_color(voice.record, BLOOM_COLOR_SURFACE_LOW, 0);
+        lv_obj_set_style_bg_color(voice.record, BLOOM_COLOR_PAPER, 0);
         lv_obj_set_style_bg_opa(voice.record, LV_OPA_COVER, 0);
     }
     lv_obj_invalidate(voice.record);

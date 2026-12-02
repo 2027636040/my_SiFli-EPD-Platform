@@ -13,9 +13,9 @@
 
 #define CANDIDATES 6
 #define KEY_MAP_SIZE 48
-#define KEY_CANVAS_BACKGROUND 0xeeeeee
+#define KEY_CANVAS_BACKGROUND 0xffffff
 #define KEY_BACKGROUND 0xffffff
-#define FUNCTION_BACKGROUND 0xdddddd
+#define FUNCTION_BACKGROUND 0xffffff
 enum { SHIFT_OFF = 0, SHIFT_ONCE = 1, SHIFT_LOCK = 2 };
 typedef enum { KEYS_LETTERS, KEYS_SYMBOLS, KEYS_SYMBOLS_MORE, KEYS_NUMBERS } key_page_t;
 typedef struct
@@ -524,8 +524,8 @@ static void flat(lv_obj_t *obj, lv_style_selector_t part)
             lv_color_hex(states[i] & LV_STATE_CHECKED ? FUNCTION_BACKGROUND : KEY_BACKGROUND), selector);
         lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, selector);
         lv_obj_set_style_text_color(obj, lv_color_hex(states[i] & LV_STATE_DISABLED ? 0x666666 : 0x000000), selector);
-        lv_obj_set_style_border_width(obj, part == LV_PART_ITEMS ? 1 : 0, selector);
-        lv_obj_set_style_border_color(obj, lv_color_hex(0x666666), selector);
+        lv_obj_set_style_border_width(obj, part == LV_PART_ITEMS ? ((states[i] & LV_STATE_CHECKED) ? 2 : 1) : 0, selector);
+        lv_obj_set_style_border_color(obj, lv_color_hex((states[i] & LV_STATE_CHECKED) ? 0x000000 : 0x666666), selector);
         lv_obj_set_style_shadow_width(obj, 0, selector);
         lv_obj_set_style_outline_width(obj, 0, selector);
     }

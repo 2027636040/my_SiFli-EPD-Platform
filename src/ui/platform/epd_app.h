@@ -90,6 +90,11 @@ lv_obj_t *epd_app_icon(lv_obj_t *parent, const lv_image_dsc_t *src, int x, int y
 bool epd_app_text(lv_obj_t *label, const char *text);
 /* An automatic status label update uses the partial-refresh budget. */
 bool epd_app_status_text(lv_obj_t *label, const char *text);
+/* Scope frequent status/progress widget updates (e.g. playback clock & bar)
+ * to CHANGE_STATUS so they refresh cleanly without incrementing the global
+ * periodic full-refresh counter. Always pair begin/end on the UI thread. */
+void epd_app_status_begin(void);
+void epd_app_status_end(void);
 /* UI thread only. Create once for a screen or modal root. Deletion or closing
  * the creating context releases the group; callers must not delete it themselves.
  * Physical key listeners select the topmost visible scope, with global

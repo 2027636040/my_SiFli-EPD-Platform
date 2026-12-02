@@ -445,6 +445,7 @@ static void edit_text(ai_view_t *view,int key,const char *text,size_t capacity,b
     lv_obj_add_event_cb(view->input,draft_input_changed,LV_EVENT_VALUE_CHANGED,view);
     lv_obj_set_style_border_width(view->input,2,0); lv_obj_set_style_border_color(view->input,lv_color_black(),0);
     lv_obj_set_style_shadow_width(view->input,0,LV_STATE_FOCUSED);
+    lv_obj_set_style_anim_duration(view->input,0,LV_PART_CURSOR);
     lv_group_add_obj(current->group,view->input);
     view->input_cancel=input_button(view->editor,epd_get_str(platform_cancel),A_INPUT_CANCEL);
     view->input_save=input_button(view->editor,epd_get_str(ai_save),A_INPUT_SAVE);

@@ -12,6 +12,7 @@
     "center_full_refresh": {"zh_cn": "一键全刷", "en_us": "Full refresh"},
     "center_portal": {"zh_cn": "无线传输", "en_us": "Portal"},
     "center_touch_guard": {"zh_cn": "触控防误触", "en_us": "Touch guard"},
+    "center_touch_guard_hint": {"zh_cn": "防误触已开启，长按上翻页键 1.5 秒解除", "en_us": "Touch guard on · Hold Page Up 1.5s"},
     "center_clear_all": {"zh_cn": "全部清除", "en_us": "Clear all"},
     "center_on": {"zh_cn": "已开启", "en_us": "On"},
     "center_off": {"zh_cn": "已关闭", "en_us": "Off"},

@@ -362,7 +362,7 @@ static void tile_create(tile_t *t, lv_obj_t *parent, const lv_image_dsc_t *icon_
     lv_obj_set_style_bg_opa(t->badge, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(t->badge, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_border_width(t->badge, 1, 0);
-    lv_obj_set_style_border_color(t->badge, BLOOM_COLOR_DIVIDER, 0);
+    lv_obj_set_style_border_color(t->badge, BLOOM_COLOR_BORDER_CRISP, 0);
 
     if (icon_src) {
         t->icon = picture(t->badge, icon_src, 0, 0, epd_ui_px(34));
@@ -395,8 +395,8 @@ static void tile_set_active(tile_t *t, bool active)
         lv_obj_set_style_text_color(t->title, BLOOM_COLOR_PAPER, 0);
         lv_obj_set_style_text_color(t->sub, BLOOM_COLOR_SURFACE_MID, 0);
     } else {
-        lv_obj_set_style_bg_color(t->panel, BLOOM_COLOR_SURFACE_LOW, 0);
-        lv_obj_set_style_bg_color(t->panel, BLOOM_COLOR_SURFACE_MID, LV_STATE_PRESSED);
+        lv_obj_set_style_bg_color(t->panel, BLOOM_COLOR_PAPER, 0);
+        lv_obj_set_style_bg_color(t->panel, BLOOM_COLOR_SURFACE_LOW, LV_STATE_PRESSED);
         lv_obj_set_style_border_color(t->panel, BLOOM_COLOR_BORDER_CRISP, 0);
         lv_obj_set_style_border_width(t->panel, 1, 0);
         lv_obj_set_style_border_width(t->badge, 1, 0);
@@ -1077,7 +1077,7 @@ static void build(void)
         lv_obj_set_style_bg_opa(center.media_badge, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(center.media_badge, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_border_width(center.media_badge, 1, 0);
-        lv_obj_set_style_border_color(center.media_badge, BLOOM_COLOR_DIVIDER, 0);
+        lv_obj_set_style_border_color(center.media_badge, BLOOM_COLOR_BORDER_CRISP, 0);
         center.media_icon = picture(center.media_badge, &ui_icon_music, 0, 0, 38);
         lv_obj_center(center.media_icon);
         center.title = epd_app_label(center.media_panel, "", 0, 0, 1, epd_app_font_role(EPD_FONT_BODY));
@@ -1270,7 +1270,15 @@ static bool perform(action_t action)
         return false;
 #endif
     case ACTION_TOUCH_GUARD:
-        return ui_settings_cycle(UI_SETTING_TOUCH);
+    {
+        bool ok = ui_settings_cycle(UI_SETTING_TOUCH);
+        if (ok && !ui_settings_enabled(UI_SETTING_TOUCH))
+        {
+            center_hide_immediate();
+            epd_app_toast(epd_get_str(center_touch_guard_hint), 3000);
+        }
+        return ok;
+    }
     case ACTION_LIGHT_TOGGLE:
         center.light_commit_req = center.light_percent ? 0 : (int)(center.light_restore ? center.light_restore : 45);
         return true;

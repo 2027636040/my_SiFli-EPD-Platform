@@ -609,7 +609,7 @@ static bool render_messages(demo_page_t *page)
                 lv_obj_t *sb = epd_app_button(page->body, sx, sy, sw, pill_h, starter_prompt(s),
                                               starter_clicked, (void *)(uintptr_t)s);
                 lv_obj_set_style_radius(sb, epd_ui_px(20), 0);
-                lv_obj_set_style_bg_color(sb, lv_color_hex(0xEEEEEE), 0);
+                lv_obj_set_style_bg_color(sb, lv_color_white(), 0);
                 lv_obj_set_style_bg_opa(sb, LV_OPA_COVER, 0);
                 lv_obj_set_style_border_width(sb, 1, 0);
                 lv_obj_set_style_border_color(sb, lv_color_hex(0x666666), 0);
@@ -679,7 +679,7 @@ static bool render_messages(demo_page_t *page)
             lv_obj_set_pos(bubble->text, pad, text_top);
             lv_obj_set_style_text_font(bubble->text, epd_app_font_role(EPD_FONT_BODY), 0);
             lv_obj_set_style_text_line_space(bubble->text, epd_ui_px(8), 0);
-            lv_obj_set_style_bg_color(bubble->box, meta.user ? lv_color_black() : lv_color_hex(0xEEEEEE), 0);
+            lv_obj_set_style_bg_color(bubble->box, meta.user ? lv_color_black() : lv_color_white(), 0);
             lv_obj_set_style_bg_opa(bubble->box, LV_OPA_COVER, 0);
             lv_obj_set_style_radius(bubble->box, epd_ui_px(22), 0);
             lv_obj_set_style_border_width(bubble->box, meta.user ? 0 : 1, 0);

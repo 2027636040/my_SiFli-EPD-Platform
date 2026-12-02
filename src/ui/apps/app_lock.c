@@ -17,8 +17,8 @@
 #include <time.h>
 
 #define LOCK_SUMMARY_COUNT 5u
-#define LOCK_UNLOCK_THRESHOLD_PCT 85
-#define LOCK_INSTANT_UNLOCK_PCT 95
+#define LOCK_SWIPE_UNLOCK_PCT 30
+#define LOCK_SWIPE_MIN_PX 120
 #define LOCK_CLOCK_WIDTH (WIDTH - 2 * epd_ui_px(24) + 1)
 #define LOCK_CLOCK_HEIGHT epd_ui_px(201)
 #define LOCK_CLOCK_SIZE ((unsigned)epd_ui_px(180))
@@ -29,7 +29,7 @@ extern const lv_image_dsc_t ui_icon_flash;
 typedef struct
 {
     lv_obj_t *date, *clock, *battery, *percent, *flash, *summaries;
-    lv_obj_t *unlock, *slide_label, *thumb;
+    lv_obj_t *unlock, *slide_label;
     lv_obj_t *summary_icons[LOCK_SUMMARY_COUNT], *summary_labels[LOCK_SUMMARY_COUNT];
     lv_font_t *clock_font, *clock_fallback;
     char clock_text[32];
@@ -37,8 +37,8 @@ typedef struct
     bool clock_ready, clock_retry, clock_hour24, clock_chinese;
     uint32_t status_tick, summary_revision, catalog_revision, locale_revision, scale_revision;
     lv_indev_t *pressed_indev;
-    int32_t drag_origin_x, thumb_origin_x, thumb_min_x, thumb_max_x;
-    bool dragging, spring_anim, motion_held, summary_ready;
+    int32_t drag_origin_x, drag_origin_y, swipe_threshold;
+    bool dragging, motion_held, summary_ready;
 } lock_state_t;
 
 static lock_state_t *prepared_lock;
@@ -69,105 +69,55 @@ bool epd_lock_builtin_ready(void)
     return lock && lock->unlock && current->foreground;
 }
 
-static void thumb_anim_exec(void *var, int32_t v)
-{
-    lv_obj_set_x((lv_obj_t *)var, v);
-}
-
 static void lock_release_motion(lock_state_t *lock)
 {
     if (!lock) return;
-    if (lock->thumb) lv_anim_delete(lock->thumb, thumb_anim_exec);
-    lock->spring_anim = false;
     lock->dragging = false;
     lock->pressed_indev = NULL;
     if (lock->motion_held)
     {
         lock->motion_held = false;
-        epd_refresh_set_animation(false);
         epd_refresh_set_lock_hold(false);
     }
 }
 
-static void lock_reset_thumb(lock_state_t *lock)
+static void lock_reset_swipe(lock_state_t *lock)
 {
     lock_release_motion(lock);
-    if (lock->thumb) lv_obj_set_x(lock->thumb, lock->thumb_min_x);
-    if (lock->slide_label) object_visible(lock->slide_label, true);
 }
 
-static void thumb_spring_done(lv_anim_t *anim)
-{
-    (void)anim;
-    lock_state_t *lock = lock_state();
-    if (!lock) return;
-    lock->spring_anim = false;
-    if (lock->thumb) lv_obj_set_x(lock->thumb, lock->thumb_min_x);
-    if (lock->slide_label) object_visible(lock->slide_label, true);
-    if (lock->motion_held)
-    {
-        lock->motion_held = false;
-        epd_refresh_set_animation(false);
-        epd_refresh_set_lock_hold(false);
-    }
-}
-
-static void lock_spring_back(lock_state_t *lock)
-{
-    if (!lock->thumb) { lock_release_motion(lock); return; }
-    int32_t cur_x = lv_obj_get_x(lock->thumb);
-    lock->dragging = false;
-    lock->pressed_indev = NULL;
-    if (cur_x <= lock->thumb_min_x)
-    {
-        lock_reset_thumb(lock);
-        return;
-    }
-    lock->spring_anim = true;
-    lv_anim_t anim;
-    lv_anim_init(&anim);
-    lv_anim_set_var(&anim, lock->thumb);
-    lv_anim_set_values(&anim, cur_x, lock->thumb_min_x);
-    lv_anim_set_duration(&anim, 160);
-    lv_anim_set_path_cb(&anim, lv_anim_path_ease_out);
-    lv_anim_set_exec_cb(&anim, thumb_anim_exec);
-    lv_anim_set_completed_cb(&anim, thumb_spring_done);
-    lv_anim_start(&anim);
-}
-
-static void thumb_arrow_draw(lv_event_t *event)
+/* Crisp static triple-chevron >>> guide inside the unlock pill track (no moving thumb, zero ghosting). */
+static void track_chevrons_draw(lv_event_t *event)
 {
     lv_area_t area;
     lv_obj_get_coords(lv_event_get_current_target_obj(event), &area);
-    int32_t cx = (area.x1 + area.x2) / 2;
     int32_t cy = (area.y1 + area.y2) / 2;
-    int32_t arm = epd_ui_px(12);
-    int32_t shaft = epd_ui_px(16);
+    int32_t start_x = area.x1 + epd_ui_px(44);
+    int32_t step = epd_ui_px(20);
+    int32_t arm_x = epd_ui_px(10);
+    int32_t arm_y = epd_ui_px(13);
     lv_draw_line_dsc_t line;
     lv_draw_line_dsc_init(&line);
-    line.color = BLOOM_COLOR_PAPER;
-    line.width = epd_ui_px(4);
+    line.width = LV_MAX(3, epd_ui_px(3));
     line.round_start = 1;
     line.round_end = 1;
     lv_layer_t *layer = lv_event_get_layer(event);
-    /* Crisp classic white right-arrow glyph inside solid black thumb */
-    line.p1 = (lv_point_precise_t){cx - shaft, cy};
-    line.p2 = (lv_point_precise_t){cx + arm, cy};
-    lv_draw_line(layer, &line);
-    line.p1 = (lv_point_precise_t){cx + arm - epd_ui_px(10), cy - arm};
-    line.p2 = (lv_point_precise_t){cx + arm, cy};
-    lv_draw_line(layer, &line);
-    line.p1 = (lv_point_precise_t){cx + arm, cy};
-    line.p2 = (lv_point_precise_t){cx + arm - epd_ui_px(10), cy + arm};
-    lv_draw_line(layer, &line);
+    static const uint32_t shades[3] = {BLOOM_HEX_INK_MUTED, BLOOM_HEX_INK_PRESS, BLOOM_HEX_INK};
+    for (unsigned i = 0; i < 3u; ++i)
+    {
+        int32_t cx = start_x + (int32_t)i * step;
+        line.color = lv_color_hex(shades[i]);
+        line.p1 = (lv_point_precise_t){cx - arm_x, cy - arm_y};
+        line.p2 = (lv_point_precise_t){cx + arm_x / 2, cy};
+        lv_draw_line(layer, &line);
+        line.p1 = line.p2;
+        line.p2 = (lv_point_precise_t){cx - arm_x, cy + arm_y};
+        lv_draw_line(layer, &line);
+    }
 }
 
 static void lock_trigger_unlock(lock_state_t *lock, lv_indev_t *indev, bool wait_release)
 {
-    lock->motion_held = false;
-    lock->dragging = false;
-    lock->pressed_indev = NULL;
-    epd_refresh_abort_animation();
     lock_release_motion(lock);
     if (wait_release && indev)
     {
@@ -177,8 +127,16 @@ static void lock_trigger_unlock(lock_state_t *lock, lv_indev_t *indev, bool wait
     if (!epd_lock_unlock())
     {
         if (!epd_lock_active()) pending_page = NAV_BACK;
-        else lock_reset_thumb(lock);
+        else lock_reset_swipe(lock);
     }
+}
+
+static bool lock_swipe_reached(const lock_state_t *lock, lv_point_t pt)
+{
+    int32_t dx = pt.x - lock->drag_origin_x;
+    int32_t dy = pt.y - lock->drag_origin_y;
+    int32_t ady = dy < 0 ? -dy : dy;
+    return dx >= lock->swipe_threshold && dx > ady;
 }
 
 static void lock_slider_event(lv_event_t *event)
@@ -194,57 +152,40 @@ static void lock_slider_event(lv_event_t *event)
         if (!indev || lv_indev_get_type(indev) != LV_INDEV_TYPE_POINTER) return;
         lv_point_t pt;
         lv_indev_get_point(indev, &pt);
-        lv_area_t track_area, thumb_area;
-        lv_obj_get_coords(lock->unlock, &track_area);
-        lv_obj_get_coords(lock->thumb, &thumb_area);
-        /* Require grabbing near the thumb so accidental right-edge touches don't jump-unlock. */
-        if (pt.x > thumb_area.x2 + epd_ui_px(56)) return;
-        if (lock->spring_anim) {
-            lv_anim_delete(lock->thumb, thumb_anim_exec);
-            lock->spring_anim = false;
-        }
         lock->dragging = true;
         lock->pressed_indev = indev;
         lock->drag_origin_x = pt.x;
-        lock->thumb_origin_x = lv_obj_get_x(lock->thumb);
-        if (lock->slide_label) object_visible(lock->slide_label, false);
+        lock->drag_origin_y = pt.y;
         if (!lock->motion_held)
         {
             lock->motion_held = true;
             epd_refresh_set_lock_hold(true);
-            epd_refresh_set_animation(true);
         }
-        epd_refresh_request_interaction();
     }
     else if (code == LV_EVENT_PRESSING && lock->dragging && lv_event_get_indev(event) == lock->pressed_indev)
     {
         lv_point_t pt;
         lv_indev_get_point(lock->pressed_indev, &pt);
-        int32_t nx = LV_CLAMP(lock->thumb_min_x, lock->thumb_origin_x + (pt.x - lock->drag_origin_x), lock->thumb_max_x);
-        int32_t span = LV_MAX(1, lock->thumb_max_x - lock->thumb_min_x);
         if (!current->popup && !ui_shell_modal_visible() && pending_page == NAV_IDLE &&
-            (nx - lock->thumb_min_x) * 100 >= span * LOCK_INSTANT_UNLOCK_PCT)
+            lock_swipe_reached(lock, pt))
         {
             lock_trigger_unlock(lock, lock->pressed_indev, true);
-            return;
         }
-        if (lv_obj_get_x(lock->thumb) != nx)
-            lv_obj_set_x(lock->thumb, nx);
     }
     else if (code == LV_EVENT_RELEASED && lock->dragging && lv_event_get_indev(event) == lock->pressed_indev)
     {
-        int32_t cur_x = lv_obj_get_x(lock->thumb);
-        int32_t span = LV_MAX(1, lock->thumb_max_x - lock->thumb_min_x);
+        lv_point_t pt;
+        lv_indev_get_point(lock->pressed_indev, &pt);
         bool unlocked = !current->popup && !ui_shell_modal_visible() && pending_page == NAV_IDLE &&
-                        (cur_x - lock->thumb_min_x) * 100 >= span * LOCK_UNLOCK_THRESHOLD_PCT;
+                        lock_swipe_reached(lock, pt);
         if (unlocked)
             lock_trigger_unlock(lock, lock->pressed_indev, false);
         else
-            lock_spring_back(lock);
+            lock_reset_swipe(lock);
     }
     else if (code == LV_EVENT_PRESS_LOST && lock->dragging)
     {
-        lock_spring_back(lock);
+        lock_reset_swipe(lock);
     }
 }
 
@@ -409,10 +350,9 @@ static void lock_layout(lock_state_t *lock)
 
     const lv_font_t *date_font = epd_app_font_role(EPD_FONT_HEADLINE);
     const lv_font_t *summary_font = epd_app_font_role(EPD_FONT_SUBTITLE);
-    const lv_font_t *slide_font = epd_app_font_role(EPD_FONT_SMALL);
+    const lv_font_t *slide_font = epd_app_font_role(EPD_FONT_BODY);
 
-    /* Classic Horizontal Slide-to-Unlock Pill Track at bottom.
-     * LVGL positions children inside the border box (inner_w x inner_h). */
+    /* Static Slide-to-Unlock Pill Track + >>> guide at bottom (no moving thumb, zero ghosting). */
     int track_w = LV_MIN(epd_ui_px(520), WIDTH - epd_ui_px(96));
     int track_h = epd_ui_touch(88);
     int track_x = (WIDTH - track_w) / 2;
@@ -420,10 +360,6 @@ static void lock_layout(lock_state_t *lock)
     int track_bw = 2;
     int inner_w = track_w - 2 * track_bw;
     int inner_h = track_h - 2 * track_bw;
-    int pad = epd_ui_px(6);
-    int thumb_w = epd_ui_px(108);
-    int thumb_h = inner_h - 2 * pad;
-    int thumb_y = (inner_h - thumb_h) / 2;
 
     int pitch = LV_MAX(epd_ui_px(lock->shown > 3 ? 64 : 84), summary_font->line_height + epd_ui_px(16));
     int summary_h = lock->shown ? (int)lock->shown * pitch + epd_ui_px(32) : 0;
@@ -462,20 +398,14 @@ static void lock_layout(lock_state_t *lock)
     /* Slide-to-Unlock Geometry */
     lv_obj_set_pos(lock->unlock, track_x, track_y);
     lv_obj_set_size(lock->unlock, track_w, track_h);
-    lv_obj_set_ext_click_area(lock->unlock, epd_ui_px(20));
+    lv_obj_set_ext_click_area(lock->unlock, epd_ui_px(28));
+    lock->swipe_threshold = LV_MAX(epd_ui_px(LOCK_SWIPE_MIN_PX), track_w * LOCK_SWIPE_UNLOCK_PCT / 100);
 
     lv_obj_set_style_text_font(lock->slide_label, slide_font, 0);
     text_update(lock->slide_label, epd_get_str(shell_slide_unlock));
-    int label_x = pad + thumb_w;
+    int label_x = epd_ui_px(116);
     lv_obj_set_pos(lock->slide_label, label_x, (inner_h - slide_font->line_height) / 2);
-    lv_obj_set_size(lock->slide_label, LV_MAX(1, inner_w - label_x - epd_ui_px(20)), slide_font->line_height);
-
-    lock->thumb_min_x = pad;
-    lock->thumb_max_x = LV_MAX(pad, inner_w - thumb_w - pad);
-    lv_obj_set_size(lock->thumb, thumb_w, thumb_h);
-    lv_obj_set_y(lock->thumb, thumb_y);
-    if (!lock->dragging && !lock->spring_anim)
-        lv_obj_set_x(lock->thumb, lock->thumb_min_x);
+    lv_obj_set_size(lock->slide_label, LV_MAX(1, inner_w - label_x - epd_ui_px(24)), slide_font->line_height);
 
     lv_area_t status_area = {0, clock_y - date_h - epd_ui_px(12), WIDTH - 1, battery_y + epd_ui_px(63)};
     epd_refresh_status_area(current->screen, &status_area);
@@ -519,7 +449,7 @@ void lock_resume(void)
 {
     lock_state_t *lock = lock_state();
     if (!lock) return;
-    lock_reset_thumb(lock);
+    lock_reset_swipe(lock);
     if (lock->clock_retry) lock->clock_ready = false;
     lock_layout(lock);
     lock_status(lock);
@@ -530,7 +460,7 @@ void lock_pause(void)
 {
     lock_state_t *lock = lock_state();
     if (!lock) return;
-    lock_reset_thumb(lock);
+    lock_reset_swipe(lock);
     for (unsigned i = 0; i < LOCK_SUMMARY_COUNT; ++i) epd_app_image_release(lock->summary_icons[i]);
     lock->summary_ready = false;
 }
@@ -559,7 +489,7 @@ void lock_process(void)
         lock_layout(lock);
         lock_status(lock);
     }
-    if (lock->dragging || lock->spring_anim) return;
+    if (lock->dragging) return;
     if (!lv_refreshing_done() || !epd_refresh_update_due()) return;
     if (lv_tick_elaps(lock->status_tick) >= 1000 || lock->locale_revision != epd_locale_revision())
         lock_status(lock);
@@ -605,7 +535,7 @@ void lock_create(lv_obj_t *screen)
         lv_obj_set_height(lock->summary_labels[i], 46);
     }
 
-    /* Classic Original iPhone Horizontal 42 Hz Slide-to-Unlock */
+    /* Static Horizontal Slide-to-Unlock Track + >>> Guide (no thumb, no drag animation) */
     lock->unlock = panel_create(screen, 82, 1080, 520, 88);
     lv_obj_set_style_bg_color(lock->unlock, BLOOM_COLOR_PAPER, 0);
     lv_obj_set_style_bg_opa(lock->unlock, LV_OPA_COVER, 0);
@@ -614,20 +544,13 @@ void lock_create(lv_obj_t *screen)
     lv_obj_set_style_radius(lock->unlock, LV_RADIUS_CIRCLE, 0);
     lv_obj_add_flag(lock->unlock, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(lock->unlock, LV_OBJ_FLAG_GESTURE_BUBBLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(lock->unlock, track_chevrons_draw, LV_EVENT_DRAW_MAIN, NULL);
     lv_obj_add_event_cb(lock->unlock, lock_slider_event, LV_EVENT_ALL, NULL);
 
-    lock->slide_label = centered_label(lock->unlock, epd_get_str(shell_slide_unlock), 115, 28, 380,
-                                       epd_app_font_role(EPD_FONT_SMALL));
-    lv_obj_set_style_text_color(lock->slide_label, BLOOM_COLOR_INK_SUB, 0);
+    lock->slide_label = centered_label(lock->unlock, epd_get_str(shell_slide_unlock), 116, 26, 376,
+                                       epd_app_font_role(EPD_FONT_BODY));
+    lv_obj_set_style_text_color(lock->slide_label, BLOOM_COLOR_INK_PRESS, 0);
     lv_obj_remove_flag(lock->slide_label, LV_OBJ_FLAG_CLICKABLE);
-
-    lock->thumb = panel_create(lock->unlock, 6, 6, 108, 72);
-    lv_obj_set_style_bg_color(lock->thumb, BLOOM_COLOR_INK, 0);
-    lv_obj_set_style_bg_opa(lock->thumb, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(lock->thumb, 0, 0);
-    lv_obj_set_style_radius(lock->thumb, LV_RADIUS_CIRCLE, 0);
-    lv_obj_remove_flag(lock->thumb, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_event_cb(lock->thumb, thumb_arrow_draw, LV_EVENT_DRAW_MAIN, NULL);
 
     lv_area_t status_area = {0, 200, WIDTH - 1, 590};
     epd_refresh_status_area(screen, &status_area);

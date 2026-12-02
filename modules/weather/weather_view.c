@@ -94,7 +94,7 @@ void weather_create(lv_obj_t *screen)
     {
         lv_obj_t *card = panel_create(content, 0, 0, 298, 80);
         lv_obj_set_style_radius(card, epd_ui_px(16), 0);
-        lv_obj_set_style_bg_color(card, lv_color_hex(0xEEEEEE), 0);
+        lv_obj_set_style_bg_color(card, lv_color_white(), 0);
         lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
         lv_obj_set_style_border_color(card, lv_color_hex(0x666666), 0);
         lv_obj_set_style_border_width(card, 1, 0);
@@ -120,9 +120,10 @@ void weather_create(lv_obj_t *screen)
         current->weather_widgets.temperatures[i] = centered_label(forecasts, forecast->temperature_range, 272, text_y, 158, ui_font_small());
         lv_obj_t *track = panel_create(forecasts, 272, text_y + 28, 158, 8);
         lv_obj_remove_flag(track, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_style_bg_color(track, lv_color_hex(0xCCCCCC), 0);
+        lv_obj_set_style_bg_color(track, lv_color_white(), 0);
         lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(track, 0, 0);
+        lv_obj_set_style_border_color(track, lv_color_hex(0x666666), 0);
+        lv_obj_set_style_border_width(track, 1, 0);
         lv_obj_set_style_radius(track, LV_RADIUS_CIRCLE, 0);
         current->weather_widgets.temp_track[i] = track;
         lv_obj_t *bar = panel_create(track, 0, 0, 40, 8);
@@ -180,7 +181,7 @@ void weather_layout(void)
     int ref_y = epd_ui_px(PAGE_TITLE_Y) + (ui_font_title()->line_height - ref_h) / 2;
     weather_button_layout(current->weather_widgets.refresh, ref_x, ref_y, ref_w, ref_h);
     lv_obj_set_style_radius(current->weather_widgets.refresh, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(current->weather_widgets.refresh, lv_color_hex(0xEEEEEE), 0);
+    lv_obj_set_style_bg_color(current->weather_widgets.refresh, lv_color_white(), 0);
     lv_obj_set_style_border_color(current->weather_widgets.refresh, lv_color_hex(0x666666), 0);
     lv_obj_set_style_border_width(current->weather_widgets.refresh, 1, 0);
     int title_x = area.x1 + epd_ui_touch(56) + epd_ui_px(16);

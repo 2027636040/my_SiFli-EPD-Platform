@@ -141,7 +141,6 @@ void epd_lock_process(void)
         active_id[0] = 0;
         locked = unlock_requested = false;
         epd_refresh_set_locked(false);
-        epd_refresh_request_unlock_fast();
         frontlight_set_locked(false);
         lv_display_trigger_activity(NULL);
         epd_refresh_request_interaction();

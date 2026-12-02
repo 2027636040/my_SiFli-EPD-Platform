@@ -141,7 +141,7 @@ static void design_list(void){
         /* Clickable transparent dock prevents taps in the 12px pill gap from falling through to notes underneath */
         lv_obj_t *dock=box(page->body,vx,py,vw+gap+nw,pill_h,0,0xffffff,0);
         lv_obj_set_style_bg_opa(dock,0,0);lv_obj_add_flag(dock,LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_t *vbtn=box(dock,0,0,vw,pill_h,pill_h/2,0xeeeeee,2);
+        lv_obj_t *vbtn=box(dock,0,0,vw,pill_h,pill_h/2,0xffffff,2);
         lv_obj_set_style_border_color(vbtn,lv_color_hex(0x000000),0);
         clickable(vbtn,A_HOME_REC,0);
         icon(vbtn,"mic",epd_ui_px(18),(pill_h-40)/2,0x000000);

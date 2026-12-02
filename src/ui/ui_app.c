@@ -60,10 +60,10 @@ static void status_poll(void)
     snapshot = published;
     status_dirty = false;
     btpan_state_t pan_state = btpan_get_state();
+    rt_hw_interrupt_enable(level);
     snapshot.bluetooth = ui_radio_state(
         pan_state != BTPAN_STATE_OFF,
-        pan_state == BTPAN_STATE_CONNECTED || pan_state == BTPAN_STATE_NETWORK_READY);
-    rt_hw_interrupt_enable(level);
+        btpan_has_any_connection());
     bt_audio_snapshot_t headset;
     bt_audio_get_snapshot(&headset);
     snapshot.headset_connected = headset.connected;

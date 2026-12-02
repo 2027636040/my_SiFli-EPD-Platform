@@ -166,6 +166,7 @@ static lv_obj_t *textarea(const char *text, int x, int y, int width, int height,
     lv_obj_set_style_bg_color(out,lv_color_white(),0); lv_obj_set_style_bg_opa(out,LV_OPA_COVER,0);
     lv_obj_set_style_border_width(out,1,0); lv_obj_set_style_pad_all(out,epd_ui_px(12),0);
     lv_obj_set_style_text_font(out,epd_app_font_role(EPD_FONT_BODY),0);
+    lv_obj_set_style_anim_duration(out,0,LV_PART_CURSOR);
     lv_textarea_set_one_line(out,one_line); lv_textarea_set_text(out,text);
     lv_textarea_set_text_selection(out,true);
     lv_obj_add_event_cb(out,input_event,LV_EVENT_VALUE_CHANGED,NULL);

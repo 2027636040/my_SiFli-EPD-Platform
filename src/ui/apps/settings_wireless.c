@@ -85,6 +85,14 @@ static void password_divider_draw(lv_event_t *event)
         area.y1 + UI_SEPARATOR_THICKNESS / 2);
 }
 
+static void editor_connect_draw(lv_event_t *event)
+{
+    lv_area_t area;
+    lv_obj_get_coords(lv_event_get_current_target_obj(event), &area);
+    int32_t margin = ui_settings_list_content_margin(lv_area_get_width(&area));
+    ui_separator_draw(lv_event_get_layer(event), area.x1 + margin, area.x2 - margin, area.y2);
+}
+
 static void format_address(const uint8_t address[6], char out[18])
 {
     snprintf(out, 18, "%02X:%02X:%02X:%02X:%02X:%02X", address[5], address[4],
@@ -166,15 +174,17 @@ static void wireless_layout(wireless_page_t *view)
             int32_t actions = 0;
             if (view->editor_connect)
             {
-                int32_t gap = epd_ui_px(16);
-                int32_t button_height = LV_MAX(epd_ui_touch(60), ui_font_settings_body()->line_height + gap);
-                lv_obj_set_pos(view->editor_connect, left, panel_height + gap);
-                lv_obj_set_size(view->editor_connect, inner, button_height);
+                const lv_font_t *font = ui_font_settings_body();
+                int32_t row_height = LV_MAX(88, 32 + font->line_height);
+                lv_obj_set_pos(view->editor_connect, 0, panel_height);
+                lv_obj_set_size(view->editor_connect, width, row_height);
                 lv_obj_t *label = lv_obj_get_child(view->editor_connect, 0);
-                lv_obj_set_style_text_font(label, ui_font_settings_body(), 0);
+                lv_obj_set_style_text_font(label, font, 0);
+                lv_obj_set_style_text_color(label, lv_color_black(), 0);
+                lv_obj_set_pos(label, left, (row_height - font->line_height) / 2);
+                lv_obj_set_size(label, inner, font->line_height);
                 text_update(label, epd_get_str(wireless_connect));
-                lv_obj_center(label);
-                actions = gap + button_height;
+                actions = row_height;
             }
             epd_keyboard_refresh(view->keyboard);
             int32_t available = LV_MAX(1, view->bottom - top - panel_height - actions - epd_ui_px(32));
@@ -596,8 +606,20 @@ static void open_editor(wireless_page_t *view)
     const epd_keyboard_config_t config = {.mode = EPD_KEYBOARD_PASSWORD};
     view->keyboard = epd_keyboard_create(view->editor, view->input, &config);
     lv_obj_add_event_cb(view->keyboard, keyboard_event, LV_EVENT_READY, NULL);
-    view->editor_connect = epd_app_button(view->editor, 0, 0, 1, 1, epd_get_str(wireless_connect),
-                                         button_event, (void *)(intptr_t)W_CONNECT);
+    view->editor_connect = lv_obj_create(view->editor);
+    epd_obj_init(view->editor_connect);
+    lv_obj_add_flag(view->editor_connect, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(view->editor_connect, LV_OBJ_FLAG_CLICK_FOCUSABLE);
+    lv_obj_set_style_radius(view->editor_connect, 16, 0);
+    lv_obj_set_style_outline_width(view->editor_connect, 1, LV_STATE_FOCUS_KEY);
+    lv_obj_set_style_outline_color(view->editor_connect, lv_color_hex(0x555555), LV_STATE_FOCUS_KEY);
+    lv_obj_set_style_outline_pad(view->editor_connect, -2, LV_STATE_FOCUS_KEY);
+    lv_obj_add_event_cb(view->editor_connect, button_event, LV_EVENT_CLICKED, (void *)(intptr_t)W_CONNECT);
+    lv_obj_add_event_cb(view->editor_connect, editor_connect_draw, LV_EVENT_DRAW_MAIN, NULL);
+    lv_obj_t *connect_label = label_create(view->editor_connect, epd_get_str(wireless_connect),
+                                           0, 0, 1, ui_font_settings_body());
+    lv_obj_set_style_text_color(connect_label, lv_color_black(), 0);
+    lv_obj_remove_flag(connect_label, LV_OBJ_FLAG_CLICKABLE);
     wireless_layout(view);
     settings_wireless_restore_focus();
 }
