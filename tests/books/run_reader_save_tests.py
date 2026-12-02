@@ -79,7 +79,8 @@ def main():
                         "/D_CRT_SECURE_NO_WARNINGS", "/Od", "/RTC1", str(source), f"/Fe{exe}"]
             else:
                 args = [cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-                        "-fsanitize=address,undefined", str(source), "-o", str(exe)]
+                        "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
+                        "-fno-omit-frame-pointer", str(source), "-o", str(exe)]
             subprocess.run(args, cwd=build, env=env, check=True, timeout=60)
             result = subprocess.run([str(exe)], cwd=build, env=env, capture_output=True, timeout=15)
             if regression:

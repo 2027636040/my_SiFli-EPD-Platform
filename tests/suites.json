@@ -129,7 +129,9 @@
         "src/ui/ui_reader_font",
         "src/services/reading_font",
         "src/platform/epd_resource.c",
-        "tests/font_cache/"
+        "tests/font_cache/",
+        "tests/unified_resource/",
+        "tests/reader_font_remote/"
       ]
     },
     {
@@ -137,7 +139,7 @@
       "entry": "tests/app_install_perf/run_tests.py",
       "platform": "windows",
       "groups": ["full"],
-      "timeout_s": 240,
+      "timeout_s": 300,
       "risks": ["APP-01", "MEM-01"],
       "covers": [
         "src/ui/platform/app_installer.c",
@@ -147,6 +149,9 @@
         "src/ui/platform/app_catalog.c",
         "src/ui/platform/app_library.c",
         "src/ui/apps/app_management.c",
+        "src/platform/epd_json.c",
+        "src/platform/epd_memory_manager.c",
+        "src/services/app_background.c",
         "src/services/storage_watch.c",
         "tests/app_install_perf/"
       ]
@@ -191,6 +196,7 @@
         "src/platform/epd_cold_",
         "src/services/app_background",
         "src/ui/ui_settings_store.c",
+        "modules/hello/hello_state.c",
         "docs/examples/managed_app/",
         "docs/examples/managed_operation/",
         "tests/unified_operation/"
@@ -241,10 +247,11 @@
     {
       "id": "sdcard-release",
       "entry": "tests/sdcard_release/run.py",
+      "args": ["--asan"],
       "platform": "windows",
       "groups": ["full"],
       "timeout_s": 120,
-      "risks": ["STO-01"],
+      "risks": ["STO-01", "MEM-01"],
       "covers": [
         "components/sdcard/",
         "tests/sdcard_release/"
@@ -312,7 +319,8 @@
       "risks": ["UI-01", "PERF-01"],
       "covers": [
         "src/ui/platform/epd_refresh.c",
-        "src/ui/platform/epd_display_prepare",
+        "src/ui/platform/epd_refresh.h",
+        "src/boards/epd_e0470a03_57x/epd_display_chunks.h",
         "tests/epd_refresh/"
       ]
     },
@@ -329,6 +337,137 @@
       ]
     },
     {
+      "id": "memory-pressure",
+      "entry": "tests/app_memory_pressure/run.py",
+      "platform": "windows",
+      "groups": ["full"],
+      "timeout_s": 180,
+      "risks": ["MEM-01", "APP-02"],
+      "covers": [
+        "src/platform/app_memory_pressure.c",
+        "src/platform/epd_memory.c",
+        "src/services/app_service.c",
+        "src/ui/platform/app_catalog.c",
+        "modules/weather/weather.c",
+        "tests/app_memory_pressure/"
+      ]
+    },
+    {
+      "id": "operation-sync",
+      "entry": "tests/unified_operation/sync_run.py",
+      "platform": "windows",
+      "groups": ["full"],
+      "timeout_s": 240,
+      "risks": ["MEM-01", "CPU-01"],
+      "covers": [
+        "src/platform/epd_operation.c",
+        "src/platform/epd_operation_runtime.c",
+        "src/services/app_background_events.c",
+        "modules/hello/hello_state.c",
+        "tests/unified_operation/"
+      ]
+    },
+    {
+      "id": "reader-render-local",
+      "entry": "tests/reader_render_compute/cache_run.py",
+      "args": ["--local"],
+      "platform": "windows",
+      "groups": ["full"],
+      "timeout_s": 240,
+      "risks": ["READ-01", "CPU-01"],
+      "covers": [
+        "components/compute_reader_render/",
+        "components/compute/epd_compute_protocol.c",
+        "src/platform/epd_compute.c",
+        "tests/reader_render_compute/"
+      ]
+    },
+    {
+      "id": "compute-pm",
+      "entry": "tests/compute_pm/run.py",
+      "platform": "windows",
+      "groups": ["full"],
+      "timeout_s": 120,
+      "risks": ["CPU-01", "PWR-01"],
+      "covers": [
+        "src/platform/epd_compute_pm.c",
+        "tests/compute_pm/"
+      ]
+    },
+    {
+      "id": "music-bounds",
+      "entry": "tests/music_bounds/run.py",
+      "platform": "windows",
+      "groups": ["full"],
+      "timeout_s": 120,
+      "risks": ["APP-02", "MEM-01"],
+      "covers": [
+        "modules/music/music_library.c",
+        "modules/music/music_queue.c",
+        "tests/music_bounds/"
+      ]
+    },
+    {
+      "id": "dfu",
+      "entry": "tests/dfu_host/run.py",
+      "platform": "windows",
+      "groups": ["quick", "full"],
+      "timeout_s": 120,
+      "risks": ["DFU-01"],
+      "covers": [
+        "project/dfu/",
+        "tools/package_dfu.py",
+        "project/sf32lb57-epd-gyd7n6_hcpu/ptab.json",
+        "tests/dfu_host/"
+      ]
+    },
+    {
+      "id": "power-lock",
+      "entry": "tests/power_lock/run.py",
+      "platform": "windows",
+      "groups": ["quick", "full"],
+      "timeout_s": 120,
+      "risks": ["PWR-01", "UI-01"],
+      "covers": [
+        "src/services/sleep_guard.c",
+        "src/ui/platform/epd_power_policy.c",
+        "src/ui/platform/epd_lock.c",
+        "src/ui/ui_model.h",
+        "tests/power_lock/"
+      ]
+    },
+    {
+      "id": "portal",
+      "entry": "tests/portal_host/run.py",
+      "platform": "windows",
+      "groups": ["quick", "full"],
+      "timeout_s": 120,
+      "risks": ["NET-01"],
+      "covers": [
+        "src/services/portal/portal_protocol.c",
+        "src/services/portal/portal_files.c",
+        "tests/portal_host/"
+      ]
+    },
+    {
+      "id": "widget-apps",
+      "entry": "tests/widget_apps/run.py",
+      "platform": "windows",
+      "groups": ["quick", "full"],
+      "timeout_s": 180,
+      "risks": ["APP-02", "UI-01"],
+      "covers": [
+        "src/ui/platform/epd_widget_store.c",
+        "modules/words/core/",
+        "modules/weather/weather_retry.c",
+        "modules/calendr/calendar_model.c",
+        "modules/calendr/calendar_store.c",
+        "src/platform/epd_calendar.c",
+        "tests/widget_apps/",
+        "tests/calendar/calendar_test.c"
+      ]
+    },
+    {
       "id": "unified-memory",
       "entry": "tests/unified_memory/run.py",
       "platform": "linux-asan",
@@ -341,6 +480,196 @@
         "src/platform/epd_resource_runtime.c",
         "src/ui/platform/app_memory.c",
         "tests/unified_memory/"
+      ]
+    },
+    {
+      "id": "platform-json",
+      "entry": "tests/platform_json/run.py",
+      "platform": "linux-asan",
+      "groups": ["quick", "full"],
+      "timeout_s": 240,
+      "risks": ["MEM-01"],
+      "covers": [
+        "src/platform/epd_json.c",
+        "src/platform/epd_memory_manager.c",
+        "src/platform/epd_memory_sdk.c",
+        "src/platform/epd_resource_runtime.c",
+        "src/ui/platform/app_memory.c",
+        "tests/platform_json/"
+      ]
+    },
+    {
+      "id": "reader-cache-asan",
+      "entry": "tests/reader_prefetch/cache_run.py",
+      "platform": "linux-asan",
+      "groups": ["quick", "full"],
+      "timeout_s": 180,
+      "risks": ["READ-01", "MEM-01"],
+      "covers": [
+        "modules/common/reader/",
+        "modules/books/",
+        "tests/reader_prefetch/"
+      ]
+    },
+    {
+      "id": "reader-position-asan",
+      "entry": "tests/books/run_reader_save_tests.py",
+      "platform": "linux-asan",
+      "groups": ["quick", "full"],
+      "timeout_s": 180,
+      "risks": ["READ-01", "MEM-01"],
+      "covers": [
+        "modules/books/ui_bookshelf_data.c",
+        "modules/books/document/document_view.c",
+        "modules/books/pages.c",
+        "modules/common/reader/reader_view.c",
+        "tests/books/"
+      ]
+    },
+    {
+      "id": "unified-operation-asan",
+      "entry": "tests/unified_operation/run.py",
+      "platform": "linux-asan",
+      "groups": ["full"],
+      "timeout_s": 240,
+      "risks": ["MEM-01", "CPU-01"],
+      "covers": [
+        "src/platform/epd_operation",
+        "src/platform/epd_cold_",
+        "src/services/app_background",
+        "src/ui/ui_settings_store.c",
+        "modules/hello/hello_state.c",
+        "docs/examples/managed_app/",
+        "docs/examples/managed_operation/",
+        "tests/unified_operation/"
+      ]
+    },
+    {
+      "id": "font-cache-asan",
+      "entry": "tests/font_cache/run.py",
+      "platform": "linux-asan",
+      "groups": ["quick", "full"],
+      "timeout_s": 300,
+      "risks": ["READ-01", "MEM-01"],
+      "covers": [
+        "src/ui/ui_reader_font",
+        "src/services/reading_font",
+        "src/platform/epd_resource.c",
+        "tests/font_cache/",
+        "tests/unified_resource/"
+      ]
+    },
+    {
+      "id": "compute-pm-asan",
+      "entry": "tests/compute_pm/run.py",
+      "platform": "linux-asan",
+      "groups": ["quick", "full"],
+      "timeout_s": 120,
+      "risks": ["CPU-01", "PWR-01", "MEM-01"],
+      "covers": [
+        "src/platform/epd_compute_pm.c",
+        "tests/compute_pm/"
+      ]
+    },
+    {
+      "id": "lv-context-asan",
+      "entry": "tests/unified_lv_context/run.py",
+      "args": ["--asan", "--both-modes"],
+      "platform": "linux-asan",
+      "groups": ["full"],
+      "timeout_s": 600,
+      "risks": ["UI-01", "MEM-01"],
+      "covers": [
+        "src/ui/platform/epd_input.c",
+        "tests/unified_lv_context/"
+      ]
+    },
+    {
+      "id": "refresh-asan",
+      "entry": "tests/epd_refresh/run.py",
+      "args": ["--asan", "--both-drivers"],
+      "platform": "linux-asan",
+      "groups": ["full"],
+      "timeout_s": 600,
+      "risks": ["UI-01", "MEM-01"],
+      "covers": [
+        "src/ui/platform/epd_refresh.c",
+        "src/ui/platform/epd_refresh.h",
+        "src/boards/epd_e0470a03_57x/epd_display_chunks.h",
+        "tests/epd_refresh/"
+      ]
+    },
+    {
+      "id": "reader-document-compute",
+      "entry": "tests/reader_document_compute/run.py",
+      "platform": "linux-asan",
+      "groups": ["full"],
+      "timeout_s": 300,
+      "risks": ["READ-01", "CPU-01", "MEM-01"],
+      "covers": [
+        "modules/books/compute/",
+        "modules/books/formats/",
+        "tests/reader_document_compute/"
+      ]
+    },
+    {
+      "id": "dfu-asan",
+      "entry": "tests/dfu_host/run.py",
+      "platform": "linux-asan",
+      "groups": ["quick", "full"],
+      "timeout_s": 120,
+      "risks": ["DFU-01", "MEM-01"],
+      "covers": [
+        "project/dfu/",
+        "tools/package_dfu.py",
+        "project/sf32lb57-epd-gyd7n6_hcpu/ptab.json",
+        "tests/dfu_host/"
+      ]
+    },
+    {
+      "id": "power-lock-asan",
+      "entry": "tests/power_lock/run.py",
+      "platform": "linux-asan",
+      "groups": ["quick", "full"],
+      "timeout_s": 120,
+      "risks": ["PWR-01", "UI-01", "MEM-01"],
+      "covers": [
+        "src/services/sleep_guard.c",
+        "src/ui/platform/epd_power_policy.c",
+        "src/ui/platform/epd_lock.c",
+        "src/ui/ui_model.h",
+        "tests/power_lock/"
+      ]
+    },
+    {
+      "id": "portal-asan",
+      "entry": "tests/portal_host/run.py",
+      "platform": "linux-asan",
+      "groups": ["quick", "full"],
+      "timeout_s": 120,
+      "risks": ["NET-01", "MEM-01"],
+      "covers": [
+        "src/services/portal/portal_protocol.c",
+        "src/services/portal/portal_files.c",
+        "tests/portal_host/"
+      ]
+    },
+    {
+      "id": "widget-apps-asan",
+      "entry": "tests/widget_apps/run.py",
+      "platform": "linux-asan",
+      "groups": ["quick", "full"],
+      "timeout_s": 180,
+      "risks": ["APP-02", "UI-01", "MEM-01"],
+      "covers": [
+        "src/ui/platform/epd_widget_store.c",
+        "modules/words/core/",
+        "modules/weather/weather_retry.c",
+        "modules/calendr/calendar_model.c",
+        "modules/calendr/calendar_store.c",
+        "src/platform/epd_calendar.c",
+        "tests/widget_apps/",
+        "tests/calendar/calendar_test.c"
       ]
     }
   ]

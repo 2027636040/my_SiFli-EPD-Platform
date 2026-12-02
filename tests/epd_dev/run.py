@@ -15,6 +15,7 @@ ROOT = HERE.parents[1]
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "tools"))
 
+import build_app_sdk
 import epd_dev
 from package_app import write_sap
 
@@ -73,7 +74,12 @@ class StaticValidationAndInitTests(unittest.TestCase):
 
     def test_init_templates_in_space_path_and_rewrite_ids(self):
         with tempfile.TemporaryDirectory(prefix="epd dev space ") as tmp:
-            for template, new_id in (("hello", "myhel"), ("managed", "mymgd"), ("ai", "myai1")):
+            for reserved in ("files", "portal", "settings", "all", "none"):
+                with self.assertRaises(ValueError):
+                    epd_dev.cmd_init(argparse.Namespace(
+                        id=reserved, dir=str(Path(tmp) / reserved), template="hello", name="Bad", sdk=str(ROOT),
+                    ))
+            for template, new_id in (("hello", "myhel"), ("cfgdemo", "mycfg"), ("managed", "mymgd"), ("ai", "myai1")):
                 dst = Path(tmp) / f"dir with space {new_id}"
                 buf = io.StringIO()
                 with redirect_stdout(buf):
@@ -87,6 +93,34 @@ class StaticValidationAndInitTests(unittest.TestCase):
                 self.assertEqual(manifest["name"], f"Name {new_id}")
                 sources = "\n".join(p.read_text(encoding="utf-8") for p in dst.rglob("*.[ch]"))
                 self.assertIn(new_id, sources)
+
+    def test_sdk_rtua_sanitization_and_ptab_fs_mib(self):
+        raw_rtua = '''def GetCPPPATH(cwd, rt_root):
+    CPPPATH = [
+        "D:/program/EPD-Platform/SiFli-EPD-Platform/project/build_sf32lb57-epd-gyd7n6_hcpu",
+        "D:/program/EPD-Platform/SiFli-EPD-Platform/src/ui/platform",
+        "D:/program/EPD-Platform/SiFli-SDK/rtos/rtthread/include",
+        "D:/program/EPD-Platform/SiFli-SDK/middleware/lvgl/lvgl_v9",
+        "C:/Users/alice/private/dir",
+    ]
+    return CPPPATH
+'''
+        cleaned = build_app_sdk.sanitize_rtua_py(raw_rtua)
+        self.assertNotIn("D:/program", cleaned)
+        self.assertNotIn("C:/Users", cleaned)
+        self.assertIn('"/sifli-sdk/rtos/rtthread/include"', cleaned)
+        self.assertIn('"/sifli-sdk/middleware/lvgl/lvgl_v9"', cleaned)
+        self.assertIn("epd_audio_control_alloc.h", build_app_sdk.EXCLUDED_HEADER_NAMES)
+        fw_dir = ROOT / "project/build_sf32lb57-epd-gyd7n6_hcpu"
+        if (fw_dir / "ptab.h").is_file():
+            self.assertEqual(build_app_sdk.read_flash_fs_mib(fw_dir), "4.375")
+        with tempfile.TemporaryDirectory(prefix="epd-ptab-test-") as tmp:
+            td = Path(tmp)
+            (td / "ptab.h").write_text("#define FS_REGION_SIZE                                     (0x00500000)\n", encoding="utf-8")
+            self.assertEqual(build_app_sdk.read_flash_fs_mib(td), "5")
+            (td / "ptab.h").write_text("/* broken ptab without macro */\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                build_app_sdk.read_flash_fs_mib(td, board="nonexistent-board")
 
 
 class MockPortalServerTests(unittest.TestCase):

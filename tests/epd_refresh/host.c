@@ -41,6 +41,9 @@ static unsigned pipe_commits, pipe_ends, pipe_chunks;
 static unsigned pending_chunks, discarded_frames;
 static uint32_t last_rail_keepalive;
 static EpdDrawMode last_mode;
+#ifdef EPD_DISPLAY_CHUNKS
+static epd_frame_transition_t last_transition;
+#endif
 static uint32_t submitted_at;
 _Alignas(32) static uint8_t buffer_a[WIDTH * ROWS];
 _Alignas(32) static uint8_t buffer_b[WIDTH * ROWS];
@@ -65,6 +68,7 @@ void epd_display_stage_frame(const uint8_t *phases, uint8_t count, epd_frame_tra
 {
     CHECK(!phases && !count);
     CHECK(transition >= EPD_FRAME_NORMAL && transition <= EPD_FRAME_CLEAR_FIRST);
+    last_transition = transition;
 }
 #endif
 void epd_display_set_pending(bool pending) {
@@ -185,6 +189,7 @@ void epd_display_pipe_abort(void)
     else { pipe_on = false; pipe_aborting = false; ++pipe_ends; }
 }
 void epd_display_pipe_end(bool polish_after) { CHECK(pipe_on); (void)polish_after; pipe_on = false; ++pipe_ends; }
+void epd_display_clear_fast_polish(void) {}
 void host_timer_ready(lv_timer_t *timer)
 {
     ++ready_calls;
@@ -435,22 +440,28 @@ int main(int argc, char **argv)
         lv_screen_load(screen);
         lifecycle(screen, GUI_APP_MSG_ONRESUME);
         lv_refr_now(display);
-        /* Periodic cross-app ghosting clean triggers on the 3rd app switch. */
-        CHECK(frames == 6 && last_mode == EPD_DRAW_MODE_FULL);
+        /* Cross-app switches always use flashless AUTO/partial refresh (no periodic FULL). */
+        CHECK(frames == 6 && last_mode == EPD_DRAW_MODE_AUTO);
+#ifdef EPD_DISPLAY_CHUNKS
+        CHECK(last_transition == EPD_FRAME_NORMAL);
+#endif
         complete();
-        /* Next 3 switches: two flashless AUTO frames, then one periodic FULL. */
-        const char *seq[] = {"weather", "Main", "calendr"};
-        for (unsigned i = 0; i < 3; ++i) {
+        /* Subsequent cross-app switches also stay flashless AUTO without forcing FULL. */
+        const char *seq[] = {"weather", "Main", "calendr", "books"};
+        for (unsigned i = 0; i < 4; ++i) {
             strcpy(active_app.id, seq[i]);
             lv_screen_load(i == 1 ? screen : weather);
             lifecycle(i == 1 ? screen : weather, GUI_APP_MSG_ONRESUME);
             lv_refr_now(display);
             CHECK(frames == 7 + i);
-            CHECK(last_mode == (i == 2 ? EPD_DRAW_MODE_FULL : EPD_DRAW_MODE_AUTO));
+            CHECK(last_mode == EPD_DRAW_MODE_AUTO);
+#ifdef EPD_DISPLAY_CHUNKS
+            CHECK(last_transition == EPD_FRAME_NORMAL);
+#endif
             complete();
         }
         lv_obj_invalidate(weather); lv_refr_now(display);
-        CHECK(frames == 10 && last_mode == EPD_DRAW_MODE_AUTO);
+        CHECK(frames == 11 && last_mode == EPD_DRAW_MODE_AUTO);
     } else if (!strncmp(name, "retry_", 6)) {
         bool locked_case = strstr(name, "locked") != NULL;
         if (locked_case) { epd_refresh_set_locked(true); epd_refresh_request_interaction(); }
@@ -1059,6 +1070,45 @@ int main(int argc, char **argv)
         CHECK(frames == 8);
         lv_obj_delete(other);
         lv_obj_delete(lock_scr);
+    } else if (!strcmp(name, "l8_rapid_turn_stays_auto_prepared")) {
+        lv_display_set_resolution(display, 500, 440);
+        lv_obj_t *reader_scr = lv_obj_create(NULL);
+        static uint8_t l8_pixels[500 * 400];
+        static const lv_image_dsc_t l8_dsc = {
+            .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_L8,
+                       .w = 500, .h = 400, .stride = 500},
+            .data_size = sizeof(l8_pixels),
+            .data = l8_pixels,
+        };
+        lv_obj_t *img = lv_image_create(reader_scr);
+        lv_image_set_src(img, &l8_dsc);
+        lv_obj_set_pos(img, 0, 40);
+        lv_obj_set_size(img, 500, 400);
+        lv_screen_load(reader_scr);
+        lifecycle(reader_scr, GUI_APP_MSG_ONRESUME);
+        lv_obj_update_layout(reader_scr);
+        tick(2);
+        unsigned base_frames = frames;
+        CHECK(base_frames >= 2 && last_mode == EPD_DRAW_MODE_AUTO);
+        complete();
+
+        /* Consecutive rapid reader page turns (<1150 ms apart) must stay on
+         * crisp 16-gray AUTO/GL16_FAST and never arm a delayed crisp settle
+         * that would flash fast_polish (18B/18W) over the previous page. */
+        const lv_area_t body = {0, 40, 499, 439};
+        for (unsigned turn = 1; turn <= 3; ++turn) {
+            tick(200);
+            lv_obj_invalidate_area(reader_scr, &body);
+            tick(2);
+            CHECK(frames == base_frames + turn && last_mode == EPD_DRAW_MODE_AUTO);
+            complete();
+        }
+        /* No delayed second refresh may fire after 1.5 s of idle reading. */
+        tick(1500);
+        CHECK(frames == base_frames + 3);
+        lv_screen_load(screen);
+        lv_obj_delete(reader_scr);
+        lv_display_set_resolution(display, WIDTH, HEIGHT);
     } else CHECK(false);
     printf("PASS %s\n", name);
     return 0;

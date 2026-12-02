@@ -162,6 +162,7 @@ static void popup_confirm_i18n(int s, const char *d, int a) { (void)s; (void)d; 
 static void epd_app_header(lv_obj_t *screen) { (void)screen; }
 static void epd_refresh_status_begin(void) {}
 static void epd_refresh_status_end(void) {}
+static void epd_refresh_clear_fast_polish(void) {}
 static int ui_navigation_start(const char *id, int page) { (void)id; (void)page; return 0; }
 static bool ui_navigation_run(const char *id) { (void)id; return true; }
 static const builtin_app_desc_t *gui_builtin_app_list_open(void) { return NULL; }

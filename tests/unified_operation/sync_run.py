@@ -126,29 +126,31 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--arm', action='store_true')
     parser.add_argument('--case', choices=CASES, action='append')
-    parser.add_argument('--output', type=Path, default=HERE / '.build/sync-validation')
-    args = parser.parse_args(); args.output.mkdir(parents=True, exist_ok=True)
+    parser.add_argument('--output', type=Path, default=None)
+    args = parser.parse_args()
     logs = []
-    def run(command, cwd, env=None, quiet=False):
-        process = subprocess.run(command, cwd=cwd, env=env, stdout=subprocess.PIPE,
-                                 stderr=subprocess.STDOUT, timeout=60)
-        try:
-            output = process.stdout.decode('utf-8')
-        except UnicodeDecodeError:
-            output = process.stdout.decode('mbcs' if os.name == 'nt' else 'utf-8', errors='replace')
-        logs.append('$ ' + subprocess.list2cmdline(list(map(str, command))) + '\n' + output)
-        (args.output / 'validation.log').write_text('\n'.join(logs), encoding='utf-8')
-        if not quiet: print(output, end='', flush=True)
-        if process.returncode: raise subprocess.CalledProcessError(process.returncode, command, output)
-        return output
-    with tempfile.TemporaryDirectory(prefix='sync-guards-', dir=HERE) as directory:
+    with tempfile.TemporaryDirectory(prefix='sync-guards-') as directory:
         build = Path(directory)
+        out_dir = args.output.resolve() if args.output else build / 'validation'
+        out_dir.mkdir(parents=True, exist_ok=True)
+        def run(command, cwd, env=None, quiet=False):
+            process = subprocess.run(command, cwd=cwd, env=env, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, timeout=60)
+            try:
+                output = process.stdout.decode('utf-8')
+            except UnicodeDecodeError:
+                output = process.stdout.decode('mbcs' if os.name == 'nt' else 'utf-8', errors='replace')
+            logs.append('$ ' + subprocess.list2cmdline(list(map(str, command))) + '\n' + output)
+            (out_dir / 'validation.log').write_text('\n'.join(logs), encoding='utf-8')
+            if not quiet: print(output, end='', flush=True)
+            if process.returncode: raise subprocess.CalledProcessError(process.returncode, command, output)
+            return output
         result = {'production_sha256': {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
                                         for name in PRODUCTION},
                   'host_instrumentation': 'IRQ entries, scope_closed calls and match comparisons only',
                   'host_passed': host(build, args.case or CASES, run)}
         if args.arm: result['arm'] = arm(build, run)
-        (args.output / 'result.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
+        (out_dir / 'result.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
         print(f'Sync guards: {len(result["host_passed"])} ASAN cases PASS; ARM={args.arm}', flush=True)
 
 

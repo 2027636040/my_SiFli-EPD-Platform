@@ -99,7 +99,25 @@ static uint32_t epd_service_wait(epd_service_t *service, rt_int32_t delay);
 static void music_cover_set_wake(void (*notify)(void *), void *context)
 { (void)notify; (void)context; }
 static uint32_t storage_card_session(void) { return 1; }
+static bool storage_session_valid(int volume, uint32_t session) { (void)volume; return card_io_available && session == 1; }
+static uint32_t storage_directory_revision(const char *path) { (void)path; return 1; }
 static bool storage_card_io_available(void) { return card_io_available; }
+#define MUSIC_DIR_CACHE_SLOTS 4u
+typedef struct {
+    music_library_t list;
+    char path[STORAGE_PATH_MAX];
+    uint32_t revision;
+    uint32_t session;
+    uint32_t stamp;
+    bool card;
+    bool valid;
+} music_dir_cache_t;
+static music_dir_cache_t dir_cache[MUSIC_DIR_CACHE_SLOTS];
+static char library_dir[STORAGE_PATH_MAX];
+static uint32_t library_rev, library_session, dir_cache_stamp;
+static bool library_card, library_valid;
+static uint32_t scan_dir_rev, scan_dir_session;
+static bool scan_dir_card;
 static const char *storage_path_root(const char *path)
 {
     return !strcmp(path, STORAGE_SD_ROOT) ||

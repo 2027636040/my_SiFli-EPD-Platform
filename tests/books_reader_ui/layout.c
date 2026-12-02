@@ -27,12 +27,12 @@ static bool available = true, change_during_read;
 #define STORAGE_FLASH 0
 #include "settings.inc"
 
-static const unsigned percent[] = {100, 110, 130, 150, 170}, margin[] = {2, 6, 10, 14, 18};
+static const unsigned percent[] = {100, 110, 130, 150, 170}, margin[] = {23, 29, 35, 41, 47};
 static void check_settings(void)
 {
     static const unsigned line_wire[] = {100, 120, 140, 160, 180}, margin_wire[] = {4, 8, 12, 16, 20};
     static const char *const lines[] = {"1.0x", "1.1x", "1.3x", "1.5x", "1.7x"};
-    static const char *const margins[] = {"2 px", "6 px", "10 px", "14 px", "18 px"};
+    static const char *const margins[] = {"23 px", "29 px", "35 px", "41 px", "47 px"};
     uint8_t record[HEADER_SIZE + PAYLOAD_SIZE], values[UI_SETTING_COUNT];
     default_values(values);
     CHECK(values[UI_SETTING_LINE_SPACING] == 1 && values[UI_SETTING_MARGIN] == 0);

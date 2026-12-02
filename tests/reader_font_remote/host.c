@@ -70,7 +70,18 @@ static off_t file_offset;
 #ifndef READER_FONT_REAL_CACHE
 struct rt_memheap { unsigned identity; } app_image_psram_memheap;
 static __declspec(thread) epd_memory_owner_t fixture_owner = EPD_MEMORY_OWNER_SYSTEM;
-epd_memory_owner_t epd_memory_owner_current(void) { return fixture_owner; }
+static __declspec(thread) epd_memory_credit_t fixture_credit_token = EPD_MEMORY_OWNER_INVALID;
+static __declspec(thread) epd_memory_owner_t fixture_credit_parent = EPD_MEMORY_OWNER_SYSTEM;
+epd_memory_owner_t epd_memory_owner_current(void)
+{
+    return fixture_credit_token != EPD_MEMORY_OWNER_INVALID && fixture_owner == fixture_credit_token ?
+        fixture_credit_parent : fixture_owner;
+}
+epd_memory_credit_t epd_memory_credit_current(void)
+{
+    return fixture_credit_token != EPD_MEMORY_OWNER_INVALID && fixture_owner == fixture_credit_token ?
+        fixture_credit_token : EPD_MEMORY_OWNER_INVALID;
+}
 epd_memory_owner_t epd_memory_owner_enter(epd_memory_owner_t owner)
 {
     if (owner != fixture_owner) return EPD_MEMORY_OWNER_INVALID;
@@ -88,7 +99,8 @@ size_t epd_app_allocation_peak(size_t size)
 { return size > SIZE_MAX - 64 ? SIZE_MAX : size + 64; }
 static epd_memory_recovery_result_t fixture_recovery(epd_memory_recovery_t *state, bool failed)
 {
-    bool enough = epd_app_psram_available() >= state->physical && admission_busy != state->physical;
+    size_t floor = epd_memory_credit_current() != EPD_MEMORY_OWNER_INVALID ? (1024u * 1024u) : 0u;
+    bool enough = epd_app_psram_available() >= state->physical + floor && admission_busy != state->physical;
     state->result = enough && !failed ? EPD_MEMORY_OK : EPD_MEMORY_NO_CAPACITY;
     return state->state = enough && !failed ? EPD_MEMORY_RECOVERY_READY : EPD_MEMORY_RECOVERY_PENDING;
 }
@@ -98,7 +110,9 @@ epd_memory_recovery_result_t epd_memory_recovery_begin(epd_memory_recovery_t *st
     assert(!state->used && backend == 1 && bytes);
     memset(state, 0, sizeof(*state));
     state->used = true; state->backend = backend; state->physical = bytes;
-    state->owner = epd_memory_owner_current(); state->started = rt_tick_get();
+    epd_memory_credit_t credit = epd_memory_credit_current();
+    state->owner = credit != EPD_MEMORY_OWNER_INVALID ? credit : epd_memory_owner_current();
+    state->started = rt_tick_get();
     return fixture_recovery(state, failed);
 }
 epd_memory_recovery_result_t epd_memory_recovery_poll(epd_memory_recovery_t *state, bool cancelled)
@@ -286,6 +300,10 @@ int close(int fd) { worker_only(); assert(fd == 1 && io_depth && open_fds);
     InterlockedExchangeAdd(&fake_ticks, operation_timing_test ? 17 : 2); return source_fault == 6 ? -1 : 0; }
 static lv_draw_buf_handlers_t handlers;
 lv_draw_buf_handlers_t *lv_draw_buf_get_font_handlers(void) { return &handlers; }
+#ifndef main
+void app_ui_signal(uint32_t events) { (void)events; }
+void app_service_ui_signal(uint32_t events) { (void)events; }
+#endif
 void lv_draw_buf_flush_cache(const lv_draw_buf_t *buf, const lv_area_t *area)
 { (void)area; assert(buf->handlers == &handlers); assert(buf->data && !((uintptr_t)buf->data & 31)); }
 

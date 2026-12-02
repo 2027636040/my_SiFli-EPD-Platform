@@ -91,10 +91,11 @@ bool epd_memory_owner_get(epd_memory_owner_t owner,epd_memory_owner_snapshot_t *
 {if(owner!=EPD_MEMORY_OWNER_SYSTEM)return false;*out=(epd_memory_owner_snapshot_t){0};return true;}
 #include "input.inc"
 bool epd_app_refresh_done(void){return display_idle;}
+bool epd_app_refresh_can_prepare(void){return display_idle;}
 bool epd_app_reading_font_can_create(unsigned count){(void)count;return true;}
 uint32_t epd_render_profile_begin(unsigned stage){(void)stage;return 0;}
 void epd_render_profile_end(unsigned stage,uint32_t generation){(void)stage;(void)generation;}
-void epd_service_ui_request(epd_service_t *service,uint32_t delay){CHECK(service==books_service && delay==16);++ui_requests;}
+void epd_service_ui_request(epd_service_t *service,uint32_t delay){CHECK(service==books_service && (delay==0 || delay==16));++ui_requests;}
 void epd_app_request_full_refresh(void){}
 void epd_app_clean_draw_buffer(lv_draw_buf_t *b){(void)b;}
 void ui_voice_input_open_for(lv_obj_t *o){voice_target=o;}

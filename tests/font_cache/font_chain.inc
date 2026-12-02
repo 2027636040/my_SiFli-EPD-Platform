@@ -97,3 +97,95 @@ static void reader_remote_oblique(void)
     assert(commands == before);
     document_font_free(italic); idle(); chain_destroy(font);
 }
+static void reader_mid_reading_self_evict(void)
+{
+    glyph_side = 48;
+    lv_font_t *font = chain_create(0, 48); ready_font(font);
+    for (uint32_t c = 0x4e00; c < 0x4e50; ++c)
+        assert(ui_reader_font_remote_ready(font, c, 0, true) >= 0);
+    idle();
+    epd_app_font_page_t page = ui_reader_font_remote_page_create(); assert(page);
+    assert(ui_reader_font_remote_page_pin(page, font, 0x4e00, 0, true) == 1);
+    assert(ui_reader_font_remote_page_pin(page, font, 0x4e01, 0, true) == 1);
+    assert(pixel_bytes > 100u * 1024u && pixel_bytes < PIXEL_BUDGET);
+    uint64_t evictions_before = diagnostics.pixel_evictions;
+    /* Simulate global PSRAM starvation while local PIXEL_BUDGET is not yet full. */
+    available_bytes = 1;
+    assert(ui_reader_font_remote_ready(font, 0x5000, 0, true) >= 0);
+    idle();
+    assert(ui_reader_font_remote_ready(font, 0x5000, 0, true) == 1);
+    assert(!font_memory_denied(remote(font)));
+    assert(diagnostics.pixel_evictions > evictions_before);
+    assert(ui_reader_font_remote_ready(font, 0x4e00, 0, true) == 1);
+    assert(ui_reader_font_remote_ready(font, 0x4e01, 0, true) == 1);
+    available_bytes = 64u * 1024u * 1024u;
+    ui_reader_font_remote_page_release(page); chain_destroy(font);
+}
+static void reader_bg_oom_no_fg_poison(void)
+{
+    glyph_side = 32;
+    lv_font_t *font = chain_create(0, 32); ready_font(font);
+    prepare(font, "A", true);
+    epd_app_font_glyph_t held = {0};
+    assert(ui_reader_font_remote_acquire(font, 'A', 0, true, &held) == 1);
+    /* 1. HCPU low-memory during speculative background prewarm must not poison font. */
+    assert(ui_reader_font_remote_purpose(font, EPD_COMPUTE_BACKGROUND) == 1);
+    available_bytes = 256u * 1024u;
+    assert(ui_reader_font_remote_prepare(font, "B", 1, true) == 0);
+    idle();
+    fake_ticks += 6u * RT_TICK_PER_SECOND;
+    assert(!font_memory_denied(remote(font)));
+    assert(ui_reader_font_remote_ready(font, 'B', 0, false) == 1);
+    /* 2. ACPU CRF_NO_MEMORY during background prewarm must yield without poisoning font. */
+    available_bytes = 64u * 1024u * 1024u;
+    output_status = CRF_NO_MEMORY; output_status_skip = 0;
+    assert(ui_reader_font_remote_prepare(font, "D", 1, true) == 0);
+    idle();
+    output_status = 0;
+    fake_ticks += 6u * RT_TICK_PER_SECOND;
+    assert(!remote(font)->remote_memory_waiting && !font_memory_denied(remote(font)));
+    /* Foreground request immediately succeeds without needing manual retry. */
+    assert(ui_reader_font_remote_purpose(font, EPD_COMPUTE_FOREGROUND) == 1);
+    prepare(font, "CD", true);
+    assert(ui_reader_font_remote_ready(font, 'C', 0, true) == 1);
+    assert(ui_reader_font_remote_ready(font, 'D', 0, true) == 1);
+    ui_reader_font_remote_release(&held); chain_destroy(font);
+}
+static void reader_shrink_batch_64(void)
+{
+    glyph_side = 32;
+    lv_font_t *font = chain_create(0, 32); ready_font(font);
+    for (uint32_t c = 0x4e00; c < 0x4e40; ++c)
+        assert(ui_reader_font_remote_ready(font, c, 0, true) >= 0);
+    idle();
+    assert(pixel_bytes > 0);
+    size_t released = 0;
+    assert(remote_resource_shrink(NULL, 1, SIZE_MAX, &released) == EPD_RESOURCE_OK);
+    assert(released > 0 && pixel_bytes == 0);
+    chain_destroy(font);
+}
+static void reader_credit_uses_shared_cache(void)
+{
+    glyph_side = 32;
+    lv_font_t *font = chain_create(0, 32); ready_font(font);
+    epd_app_font_page_t page = ui_reader_font_remote_page_create(); assert(page);
+    /* Simulate a reader NEARBY credit (1 MiB headroom floor) while free PSRAM
+     * is only 512 KiB. Shared font cache allocations must run under
+     * remote_resource.owner so the credit is neither drained nor blocked. */
+    available_bytes = 512u * 1024u;
+    fixture_credit_token = 99;
+    fixture_credit_parent = 42;
+    epd_memory_owner_t prev = epd_memory_owner_enter_trusted(fixture_credit_token);
+    assert(epd_memory_credit_current() == 99 && epd_memory_owner_current() == 42);
+    assert(ui_reader_font_remote_prepare(font, "A", 1, true) == 0);
+    assert(epd_memory_credit_current() == 99 && epd_memory_owner_current() == 42);
+    assert(ui_reader_font_remote_page_pin(page, font, 'A', 0, true) == 0);
+    assert(epd_memory_credit_current() == 99 && epd_memory_owner_current() == 42);
+    epd_memory_owner_leave_trusted(prev);
+    fixture_credit_token = EPD_MEMORY_OWNER_INVALID;
+    fixture_credit_parent = EPD_MEMORY_OWNER_SYSTEM;
+    idle();
+    assert(ui_reader_font_remote_ready(font, 'A', 0, true) == 1);
+    available_bytes = 64u * 1024u * 1024u;
+    ui_reader_font_remote_page_release(page); chain_destroy(font);
+}

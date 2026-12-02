@@ -189,27 +189,23 @@ static void lock_cases(void)
     lv_obj_set_pos(lock.unlock, 82, 1080); lv_obj_set_size(lock.unlock, 520, 88);
     lv_obj_remove_flag(lock.unlock, LV_OBJ_FLAG_SCROLLABLE);
     lock.slide_label = lv_label_create(lock.unlock);
-    lock.thumb = lv_obj_create(lock.unlock);
-    lv_obj_set_pos(lock.thumb, 7, 7); lv_obj_set_size(lock.thumb, 108, 74);
-    lv_obj_remove_flag(lock.thumb, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lock.thumb_min_x = 7; lock.thumb_max_x = 520 - 108 - 7;
+    lock.swipe_threshold = LV_MAX(LOCK_SWIPE_MIN_PX, 520 * LOCK_SWIPE_UNLOCK_PCT / 100);
     lv_obj_add_event_cb(lock.unlock, lock_slider_event, LV_EVENT_ALL, NULL);
     page.id = UI_PAGE_LOCK; page.foreground = true; page.feature = &lock;
-    /* Short tap on thumb: rejected, motion released */
+    /* Short tap on track: rejected, lock hold released, no animation started */
     run(request(EPD_INPUT_TEST_TAP, 130, 1124, 130, 1124, 80));
     CHECK(!unlocks && !refresh_hold && !refresh_anim);
-    /* Right-side accidental touch away from thumb: ignored */
-    run(request(EPD_INPUT_TEST_TAP, 540, 1124, 540, 1124, 80));
+    /* Short nudge (< threshold): rejected */
+    run(request(EPD_INPUT_TEST_SWIPE, 130, 1124, 210, 1124, 140));
     CHECK(!unlocks && !refresh_hold && !refresh_anim);
-    /* Partial slide (< 85%): springs back, does not unlock */
-    run(request(EPD_INPUT_TEST_SWIPE, 130, 1124, 310, 1124, 180));
-    for (unsigned i = 0; i < 30; ++i) { lv_timer_handler(); step(10); }
-    CHECK(!unlocks && !refresh_hold && !refresh_anim && lv_obj_get_x(lock.thumb) == lock.thumb_min_x);
-    /* Full slide (>= 85%): unlocks immediately and releases 42 Hz motion + lock hold */
-    run(request(EPD_INPUT_TEST_SWIPE, 130, 1124, 560, 1124, 240));
+    /* Steep vertical/diagonal gesture (|dy| >= dx): rejected */
+    run(request(EPD_INPUT_TEST_SWIPE, 130, 1124, 290, 920, 180));
+    CHECK(!unlocks && !refresh_hold && !refresh_anim);
+    /* Rightward swipe across track (>= 30% without reaching end): unlocks with zero animation */
+    run(request(EPD_INPUT_TEST_SWIPE, 130, 1124, 320, 1124, 180));
     CHECK(unlocks == 1 && !refresh_hold && !refresh_anim);
     lv_obj_delete(lock.unlock); page.feature = NULL; locked = false;
-    puts("PASS production 42Hz slide-to-unlock: tap/right-edge/partial rejected, >=85% slide unlocks");
+    puts("PASS production track swipe-to-unlock: tap/short/steep rejected, rightward swipe unlocks without anim");
 }
 static void swipe_cases(void)
 {

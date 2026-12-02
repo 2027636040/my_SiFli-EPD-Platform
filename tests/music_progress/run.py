@@ -77,7 +77,9 @@ def main():
         if options.reproduce_stale_ack:
             assert service.count("flush_ready = ok && !commands;") == 1
             service = service.replace("flush_ready = ok && !commands;", "flush_ready = ok;")
-        names = ("invalidate_flush text_copy basename_of result model_result structure_changed start_list capture_position save "
+        names = ("invalidate_flush text_copy basename_of result model_result library_bytes library_matches "
+                 "dir_cache_clear dir_cache_invalidate_path dir_cache_store_active dir_cache_activate dir_cache_find "
+                 "library_mark_valid structure_changed start_list capture_position save "
                  "close_track clear_current controls_waiting open_current failed_next advance open_path execute "
                  "music_ui_active music_submit take_command begin_work stop_background_work settle ui_process flush wake update_track "
                  "epd_app_release_tf removable_io_step run")

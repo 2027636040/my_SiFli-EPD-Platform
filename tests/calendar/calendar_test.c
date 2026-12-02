@@ -13,7 +13,9 @@ int main(void)
     CHECK(!epd_date_valid(epd_date_from_day(INT32_MIN)));CHECK(!epd_date_valid(epd_date_from_day(INT32_MAX)));
     CHECK(day(1970,1,1)==0);CHECK(epd_date_weekday(day(2026,10,30))==5);CHECK(epd_date_utc_day(-1,0)==-1);
     CHECK(!epd_date_valid((epd_date_t){1900,2,29}));CHECK(epd_date_valid((epd_date_t){2000,2,29}));CHECK(day(2026,2,29)==INT32_MIN);
-    for(int32_t i=day(1901,1,1);i<=day(2099,12,31);++i){epd_date_t d=epd_date_from_day(i);CHECK(epd_date_day(d)==i);epd_lunar_t l;epd_date_t back;if(epd_date_to_lunar(d,&l)){CHECK(epd_date_from_lunar(l,false,&back));CHECK(epd_date_day(back)==i);}}
+    int32_t lunar_start=day(1901,2,19),lunar_end=day(2099,12,31),lunar_checked=0;
+    for(int32_t i=day(1901,1,1);i<=lunar_end;++i){epd_date_t d=epd_date_from_day(i);CHECK(epd_date_day(d)==i);epd_lunar_t l;epd_date_t back;if(i<lunar_start){CHECK(!epd_date_to_lunar(d,&l));}else{CHECK(epd_date_to_lunar(d,&l));CHECK(epd_date_from_lunar(l,false,&back));CHECK(epd_date_day(back)==i);++lunar_checked;}}
+    CHECK(lunar_checked==lunar_end-lunar_start+1);
     epd_lunar_t lunar;CHECK(epd_date_to_lunar((epd_date_t){2026,2,17},&lunar));CHECK(lunar.date.month==1&&lunar.date.day==1&&!lunar.leap);
     CHECK(!strcmp(epd_date_label((epd_date_t){2026,10,23},true,true),"霜降"));
     int64_t t;int32_t d;epd_calendar_rule_t r=rule(2026,1,31,EPD_REPEAT_MONTHLY);

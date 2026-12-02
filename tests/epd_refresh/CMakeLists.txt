@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 project(epd_refresh_tests C)
 option(EPD_TEST_SDK_DRIVER "Use the SDK full-frame display path" ON)
+option(REFRESH_ASAN "Enable address and undefined behavior sanitizers on GCC/Clang" OFF)
 set(CMAKE_C_STANDARD 11)
 get_filename_component(ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
 set(LVGL "${ROOT}/SiFli-SDK/external/lvgl_v9")
@@ -24,7 +25,7 @@ else()
     set(DRIVER_CASE chunk_frame reader_landscape_prepared app_switch_prepared input_status_prepared
         animation_pipe_prepared animation_pipe_abort_paths_prepared animation_pipe_idle_and_watchdog_prepared
         animation_busy_status_mixed_prepared animation_refcount_and_app_scope_prepared slider_pipe_prepared
-        unlock_fast_settle_prepared
+        unlock_fast_settle_prepared l8_rapid_turn_stays_auto_prepared
         retry_success retry_stop
         retry_success_prepared retry_stop_prepared retry_stop_locked
         retry_stop_locked_prepared retry_newer_dirty retry_newer_prepared
@@ -37,9 +38,21 @@ target_link_libraries(epd_refresh_tests PRIVATE lvgl_host)
 if(MSVC)
     target_compile_options(lvgl_host PRIVATE /utf-8 /MP /wd4244 /wd4267)
     target_compile_options(epd_refresh_tests PRIVATE /utf-8 /W4)
+    if(REFRESH_ASAN)
+        message(FATAL_ERROR "REFRESH_ASAN is currently supported only on GCC/Clang")
+    endif()
 else()
     target_compile_options(epd_refresh_tests PRIVATE -Wall -Wextra -Werror)
+    if(EPD_TEST_SDK_DRIVER)
+        # Only production epd_refresh.c has pipe_wanted unused under LCD_FB_USING_ONE_UNCOMPRESSED.
+        set_source_files_properties("${REFRESH}" PROPERTIES COMPILE_OPTIONS "-Wno-unused-function")
+    endif()
     target_link_libraries(epd_refresh_tests PRIVATE m)
+    if(REFRESH_ASAN)
+        target_compile_options(lvgl_host PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-sanitize=alignment -fno-omit-frame-pointer)
+        target_compile_options(epd_refresh_tests PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-sanitize=alignment -fno-omit-frame-pointer)
+        target_link_options(epd_refresh_tests PRIVATE -fsanitize=address,undefined)
+    endif()
 endif()
 
 enable_testing()

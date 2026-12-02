@@ -67,7 +67,7 @@ def main():
                ROOT / 'docs/examples/managed_operation/operation_example.c']
     includes = [HERE / 'stubs', ROOT / 'src', ROOT / 'src/platform', ROOT / 'src/ui',
                 ROOT / 'docs/examples/managed_operation', ROOT / 'modules/hello', ROOT / 'src/services']
-    with tempfile.TemporaryDirectory(prefix='build-', dir=HERE) as directory:
+    with tempfile.TemporaryDirectory(prefix='unified-op-') as directory:
         build = Path(directory)
         exe = build / ('unified_operation.exe' if os.name == 'nt' else 'unified_operation')
         if Path(cc).stem.lower() == 'cl':
@@ -77,10 +77,11 @@ def main():
                        *(f'/I{p}' for p in includes), *(str(p) for p in sources), f'/Fe{exe}']
         else:
             command = [cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-g', '-O1',
-                       '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+                       '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined',
+                       '-fno-omit-frame-pointer',
                        '-DEPD_COLD_STATE_ROOT="."', *(f'-I{p}' for p in includes),
                        *(str(p) for p in sources), '-o', str(exe)]
-        subprocess.run(command, cwd=build, env=env, check=True, timeout=60)
+        subprocess.run(command, cwd=build, env=env, check=True, timeout=120)
         selected = args.case or CASES
         for case in selected:
             folder = build / case

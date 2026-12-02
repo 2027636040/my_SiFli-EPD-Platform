@@ -13,6 +13,7 @@ static void lifecycle_reset(void)
     card_io_available = true;
     stops = ui_requests = last_ui_delay = wakes = view_stops = 0;
     timer_ticks = 0; timer_end = false; scan = current_page = NULL;
+    dir_cache_clear(false); music_library_free(&library);
     worker = (void *)1;
 }
 

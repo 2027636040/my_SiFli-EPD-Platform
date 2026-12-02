@@ -49,7 +49,7 @@ static int selected_text(void *u, const char *p, size_t n, unsigned style)
 static int selected_chapter(void *u, uint32_t index, uint32_t total, book_format_t format,
                             bool selected, uint32_t source_bytes, const char *id, const char *title)
 {
-    selected_output *o = u; (void)title;
+    selected_output *o = u; (void)source_bytes; (void)title;
     fprintf(o->events, "C %u %u %u %u %s\n", index, total, format, selected, id);
     return BOOK_OK;
 }
@@ -76,7 +76,12 @@ static int selected_run(int argc, char **argv)
     selected_output o = {0}; fake f = {0}; char error[192]; int rc;
     book_sink_t sink = make_sink(&o.base);
     book_compute_selection_t q = {0};
-    book_compute_observer_t observer = {&o, selected_chapter, selected_toc, selected_location};
+    book_compute_observer_t observer = {
+        .user = &o,
+        .chapter = selected_chapter,
+        .toc = selected_toc,
+        .location = selected_location,
+    };
     assert(argc >= 9 && argc <= 12);
     q.spine = (uint32_t)strtoul(argv[4], NULL, 10);
     q.anchor_byte = (uint32_t)strtoul(argv[5], NULL, 10);

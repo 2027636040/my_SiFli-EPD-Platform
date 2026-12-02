@@ -1,12 +1,21 @@
 /* Real resource manager and LVGL cache; only platform ownership/scheduling is replaced. */
 struct rt_memheap { unsigned unused; } app_image_psram_memheap;
+#ifdef _WIN32
 static __declspec(thread) unsigned resource_lock_depth;
 static CRITICAL_SECTION resource_mutex;
 static __declspec(thread) epd_memory_owner_t resource_owner = EPD_MEMORY_OWNER_SYSTEM;
 static void manager_lock(void *ctx) { (void)ctx; EnterCriticalSection(&resource_mutex); assert(!resource_lock_depth++); }
 static void manager_unlock(void *ctx) { (void)ctx; assert(resource_lock_depth-- == 1); LeaveCriticalSection(&resource_mutex); }
+#else
+static _Thread_local unsigned resource_lock_depth;
+static pthread_mutex_t resource_mutex;
+static _Thread_local epd_memory_owner_t resource_owner = EPD_MEMORY_OWNER_SYSTEM;
+static void manager_lock(void *ctx) { (void)ctx; pthread_mutex_lock(&resource_mutex); assert(!resource_lock_depth++); }
+static void manager_unlock(void *ctx) { (void)ctx; assert(resource_lock_depth-- == 1); pthread_mutex_unlock(&resource_mutex); }
+#endif
 static epd_memory_owner_t manager_current(void *ctx) { (void)ctx; return resource_owner; }
 epd_memory_owner_t epd_memory_owner_current(void) { return resource_owner; }
+epd_memory_credit_t epd_memory_credit_current(void) { return EPD_MEMORY_OWNER_INVALID; }
 static int manager_retain(void *ctx, epd_memory_owner_t owner) { (void)ctx; (void)owner; return 0; }
 static void manager_release(void *ctx, epd_memory_owner_t owner) { (void)ctx; (void)owner; }
 epd_memory_owner_t epd_memory_owner_enter(epd_memory_owner_t owner)
@@ -54,7 +63,15 @@ int epd_resource_cache_adopt(epd_resource_cache_t *cache, void *allocation)
   return resource_owner == cache->owner ? EPD_RESOURCE_OK : EPD_RESOURCE_INVALID; }
 static void manager_setup(void)
 {
+#ifdef _WIN32
     InitializeCriticalSection(&resource_mutex);
+#else
+    pthread_mutexattr_t attr;
+    pthread_mutexattr_init(&attr);
+    pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(&resource_mutex, &attr);
+    pthread_mutexattr_destroy(&attr);
+#endif
     epd_resource_runtime_t rt = {0};
     rt.control_allocate = manager_control;
     rt.lock = manager_lock; rt.unlock = manager_unlock; rt.current_owner = manager_current;

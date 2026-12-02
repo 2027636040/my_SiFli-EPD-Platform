@@ -83,7 +83,7 @@ static void driver_gray_checks(void)
         CHECK(!memcmp(&prepared_dirty, &next_dirty, sizeof(next_dirty)));
         memset(expected, 0x77, sizeof(expected));
         for (unsigned i = 0; i < 16; ++i)
-            expected[at(i)] = (uint8_t)((failure ? ((failure >= 2 && !(i & 1u)) ? 0x60 : 0x70) : (i & 1u ? 0xf0 : 0)) | (i & 1u ? 15 : 0));
+            expected[at(i)] = (uint8_t)((failure ? 0x70 : (i & 1u ? 0xf0 : 0)) | (i & 1u ? 15 : 0));
         CHECK(!memcmp(mixed, expected, sizeof(expected)));
         CHECK(frame_coverage[at(0) / 8u] == 0xff && frame_coverage[at(8) / 8u] == 0xff);
         fail_power = false; fail_send_at = overflow_complete_at = 0;
@@ -91,7 +91,7 @@ static void driver_gray_checks(void)
         prepared_request(EPD_DRAW_MODE_AUTO);
         drain(); prepared_complete(prepared_lcd, &prepared_token);
         CHECK(callbacks == 2 && frame_succeeded && shadow_known);
-        CHECK(sends - before + request_skipped == (failure >= 2 ? 41 + 44 : 44));
+        CHECK(sends - before + request_skipped == (failure >= 2 ? 41 + 44 : (failure == 1 ? 44 : 29)));
         for (unsigned i = 0; i < 16; ++i) expected[at(i)] = i & 1u ? 0xff : 0;
         for (unsigned i = 0; i < 8; ++i) expected[at(128 + i)] = i & 1u ? 0 : 0xff;
         CHECK(!memcmp(mixed, expected, sizeof(expected)));

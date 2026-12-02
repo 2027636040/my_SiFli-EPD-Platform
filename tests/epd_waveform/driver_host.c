@@ -125,7 +125,10 @@ static void epd_e0470a03_timing_release(void){}
 static bool epd_e0470a03_timing_prepare(LCDC_HandleTypeDef*l){(void)l;return true;}
 static bool epd_e0470a03_timing_arm(void){return true;}
 static bool epd_e0470a03_timing_complete(void){return ++completions!=fail_complete_at;}
-static int tps_init(int v){(void)v;return RT_EOK;}
+static uint16_t mock_vcom_mv = 2100;
+static int tps_init(int v){mock_vcom_mv=(uint16_t)v;return RT_EOK;}
+static int tps_set_vcom(uint16_t v){if(v<1200||v>2800)return -RT_ERROR;mock_vcom_mv=v;return RT_EOK;}
+static uint16_t tps_get_vcom(void){return mock_vcom_mv;}
 static rt_tick_t tps_disable_vcom(void){return host_tick;}
 static void tps_finish_powerdown(rt_tick_t vcom_at){
     rt_tick_t elapsed=host_tick-vcom_at;
@@ -231,19 +234,12 @@ static void complete_inflight_ingest(void)
 
 static void driver_p0_checks(void)
 {
-    /* 1. Default partial mode is GL16 (Mode 5, 44f with 10B+28W balanced erase),
-     * while explicit GL16_FAST keeps anti-stiction 4B+22W pre-shake by default
-     * (27 scanned, 2 skipped) and preshake=0 skips 9 leading HOLDs (19 scanned, 10 skipped). */
+    /* 1. Default partial mode is GL16_FAST (Mode 4, 29f with anti-stiction 4B+22W
+     * pre-shake by default: 27 scanned, 2 skipped; preshake=0 skips 9 leading HOLDs:
+     * 19 scanned, 10 skipped), while explicit Mode 5 keeps full 44f GL16 + gray_repaint. */
     reset();
     memset(mixed, 0xff, sizeof(mixed));
     mixed[at(0)] = 0x00; /* black pixel to erase -> 0x0F */
-    request(0, 15, EPD_DRAW_MODE_AUTO);
-    drain();
-    CHECK(frame_succeeded && ref57_wave_get_selected_mode() == WAVE_MODE_PARTIAL);
-    CHECK(panel_stats.frame_count + panel_stats.skipped_frames == 44);
-
-    epd_wave_set_mode(EPD_WAVE_GL16_FAST);
-    mixed[at(0)] = 0x00;
     request(0, 15, EPD_DRAW_MODE_AUTO);
     drain();
     CHECK(frame_succeeded && ref57_wave_get_selected_mode() == EPD_WAVE_GL16_FAST);
@@ -253,9 +249,92 @@ static void driver_p0_checks(void)
     mixed[at(0)] = 0x00;
     request(0, 15, EPD_DRAW_MODE_AUTO);
     drain();
-    CHECK(frame_succeeded && panel_stats.frame_count == 19 && panel_stats.skipped_frames == 10);
+    CHECK(frame_succeeded && ref57_wave_get_selected_mode() == EPD_WAVE_GL16_FAST);
+    CHECK(panel_stats.frame_count == 19 && panel_stats.skipped_frames == 10);
     ref57_wave_set_fast_profile(12, 14, 2, 4, 7, 3, true);
+
+    epd_wave_set_mode(WAVE_MODE_PARTIAL);
+    memset(mixed, 0x77, sizeof(mixed));
+    request(0, 0, EPD_DRAW_MODE_AUTO);
+    CHECK(mixed[at(0)] == 0x60 && !frame_succeeded);
+    drain();
+    CHECK(frame_succeeded && ref57_wave_get_selected_mode() == WAVE_MODE_PARTIAL);
+    CHECK(panel_stats.frame_count + panel_stats.skipped_frames == 44);
     epd_wave_set_mode(-1);
+
+    /* 1b. Multi-temperature dynamic calibration for GL16 (Mode 5) & GL16_FAST (Mode 4):
+     * verify balanced bipolar stiction-breaking erase, exact zero-DC closure across all
+     * gray cycles, 2-frame trailing discharge, gray_repaint >= 6 C, and runtime VCOM CLI. */
+    {
+        uint32_t lut_buf[256], raw_buf[256];
+        const int gl16_temps[] = {7, 10, 16, 19, 22, 25, 28, 31, 35, 40};
+        for (unsigned ti = 0; ti < sizeof(gl16_temps) / sizeof(gl16_temps[0]); ++ti) {
+            int tc = gl16_temps[ti];
+            epd_wave_set_temperature(tc);
+            CHECK(ref57_wave_prepare_mode(WAVE_MODE_PARTIAL) == 0);
+            uint32_t nf = ref57_wave_get_frames();
+            CHECK(nf >= 33u);
+            CHECK(epd_wave_gray_repaint_indices() != NULL);
+            int e_b[15] = {0}, e_w[15] = {0}, d_dc[15] = {0}, raw_e_dc[15] = {0};
+            for (uint32_t f = 0; f < nf; ++f) {
+                ref57_wave_fill_lut(lut_buf, f);
+                for (unsigned g = 0; g < 15u; ++g) {
+                    uint32_t ce = lut_buf[(g << 4) | 15u] & 3u;
+                    uint32_t cd = lut_buf[0xf0u | g] & 3u;
+                    if (f >= nf - 2u) CHECK(ce == 0u);
+                    if (ce == 1u) ++e_b[g]; else if (ce == 2u) ++e_w[g];
+                    if (cd == 1u) ++d_dc[g]; else if (cd == 2u) --d_dc[g];
+                }
+            }
+            CHECK(waveform_bin_reader_get_frames(tc, WAVE_MODE_PARTIAL) == nf);
+            for (uint32_t f = 0; f < nf; ++f) {
+                waveform_bin_reader_fill_lut(raw_buf, f);
+                for (unsigned g = 0; g < 15u; ++g) {
+                    uint32_t ce = (raw_buf[(g << 4) | 15u] >> 3) & 3u;
+                    if (ce == 1u) ++raw_e_dc[g]; else if (ce == 2u) --raw_e_dc[g];
+                }
+            }
+            /* Every zone gets strong bipolar 0->F pre-shake (>= 8B) and exact vendor DC! */
+            CHECK(e_b[0] >= 8 && e_w[0] > e_b[0]);
+            if (tc >= 24 && tc < 38) {
+                CHECK(e_b[0] == 12 && e_w[0] == 30); /* Full 42-frame window utilized */
+                CHECK(e_b[12] == 12 && e_w[12] == 22); /* Bloom #CCCCCC card stronger erase */
+                CHECK(e_b[14] == 14 && e_w[14] == 21); /* Bloom #EEEEEE gentle +3W boost */
+            }
+            for (unsigned g = 0; g < 15u; ++g)
+                CHECK((e_b[g] - e_w[g]) == raw_e_dc[g]);
+        }
+
+        const int gl29_temps[] = {10, 13, 16, 19, 22, 25, 28, 31, 35, 40};
+        for (unsigned ti = 0; ti < sizeof(gl29_temps) / sizeof(gl29_temps[0]); ++ti) {
+            int tc = gl29_temps[ti];
+            epd_wave_set_temperature(tc);
+            CHECK(ref57_wave_prepare_mode(EPD_WAVE_GL16_FAST) == 0);
+            uint32_t nf = ref57_wave_get_frames();
+            CHECK(nf >= 29u && nf <= 56u);
+            int e_b[15] = {0}, e_w[15] = {0}, d_dc[15] = {0};
+            for (uint32_t f = 0; f < nf; ++f) {
+                ref57_wave_fill_lut(lut_buf, f);
+                for (unsigned g = 0; g < 15u; ++g) {
+                    uint32_t ce = lut_buf[(g << 4) | 15u] & 3u;
+                    uint32_t cd = lut_buf[0xf0u | g] & 3u;
+                    if (ce == 1u) ++e_b[g]; else if (ce == 2u) ++e_w[g];
+                    if (cd == 1u) ++d_dc[g]; else if (cd == 2u) --d_dc[g];
+                }
+            }
+            CHECK(e_b[0] >= 3);
+            for (unsigned g = 0; g < 15u; ++g)
+                CHECK((e_b[g] - e_w[g]) + d_dc[g] == 0);
+        }
+        epd_wave_set_temperature(28);
+        /* Verify epd_wave_tune vcom command updates mock PMIC safely when idle. */
+        char *vcom_set[] = {"epd_wave_tune", "vcom", "1950"};
+        epd_wave_tune(3, vcom_set);
+        CHECK(tps_get_vcom() == 1950);
+        char *vcom_bad[] = {"epd_wave_tune", "vcom", "999"};
+        epd_wave_tune(3, vcom_bad);
+        CHECK(tps_get_vcom() == 1950);
+    }
 
     /* 2. Strict zero-DC bipolar DU_FAST (12B / 2B+14W = 17 ph) and A2_ULTRA (4B / 3B+7W = 11 ph):
      * verify Sigma-DC == 0 across 14 C / 28 C / 40 C, trailing HOLD trim, mandatory all-HOLD
@@ -615,6 +694,40 @@ static void driver_p0_checks(void)
     CHECK(!delay_hook && ingest_barrier_spins == 2u && !pipe_active && !pipe_closing &&
           pipe_tiles == NULL && pipe_ingest_busy == 0u && mixed[ingest_barrier_idx] == 0x00u);
     CHECK(epd_display_can_prepare());
+    /* Verify epd_display_clear_fast_polish() suppresses drag-trail black polish on
+     * the upcoming GL16_FAST settle frame without breaking subsequent pipe polish. */
+    fast_depol_budget = 0u;
+    memset(mixed, 0x00, sizeof(mixed));
+    mixed[0] = 0x00u; mixed[at(1)] = 0xffu;
+    CHECK(epd_display_pipe_begin(0, 0, 0));
+    epd_display_pipe_l8_landscape(&white_px, 1, 0, 0, 0, 0);
+    epd_display_pipe_commit();
+    epd_display_pipe_request_stop(true);
+    while (epd_display_pipe_active()) {
+        if (!finishing) eof();
+        else pump_finish();
+    }
+    CHECK(frame_succeeded && fast_polish_pending && mixed[0] == 0xffu);
+    epd_display_clear_fast_polish();
+    request(1, 0, EPD_DRAW_MODE_AUTO);
+    CHECK(ref57_wave_get_selected_mode() == EPD_WAVE_GL16_FAST &&
+          polish_slot == 0u && !fast_polish_pending && !clear_polish_req);
+    drain();
+    CHECK(frame_succeeded && mixed[at(1)] == 0x00u);
+    /* Verify clear_polish_req does not leak into a subsequent pipe animation session. */
+    mixed[0] = 0x00u;
+    epd_display_clear_fast_polish();
+    CHECK(epd_display_pipe_begin(0, 0, 0));
+    CHECK(!clear_polish_req && !fast_polish_pending);
+    epd_display_pipe_l8_landscape(&white_px, 1, 0, 0, 0, 0);
+    epd_display_pipe_commit();
+    epd_display_pipe_request_stop(true);
+    while (epd_display_pipe_active()) {
+        if (!finishing) eof();
+        else pump_finish();
+    }
+    CHECK(frame_succeeded && fast_polish_pending && mixed[0] == 0xffu);
+    clear_fast_polish();
     puts("PASS: 85.4 Hz Ring-LUT pipeline bijection, 16-gray preservation, concurrent overlap, mid-flight reversal, auto-polish and ingest barrier");
 }
 static void driver_rail_checks(void)
@@ -655,17 +768,17 @@ static void drive_to_finish(void){unsigned guard=0;while(!finishing){CHECK(++gua
 #include "driver_gray_checks.inc"
 int main(int argc,char**argv){
  CHECK(argc==2);FILE*f=fopen(argv[1],"rb");CHECK(f);bin_size=fread(bin,1,sizeof(bin),f);fclose(f);
- reset();request(0,0,EPD_DRAW_MODE_AUTO);CHECK(mixed[at(0)]==0x60&&!frame_succeeded);drain();CHECK(mixed[at(0)]==0&&shadow_known&&frame_succeeded&&callbacks==1&&sends+request_skipped==44);
+ reset();request(0,0,EPD_DRAW_MODE_AUTO);CHECK(mixed[at(0)]==0x70&&!frame_succeeded);drain();CHECK(mixed[at(0)]==0&&shadow_known&&frame_succeeded&&callbacks==1&&sends+request_skipped==29);
  // An untouched panel keeps its old gray and retries pending targets outside the next dirty rectangle.
  reset();fail_power=true;request(0,0,EPD_DRAW_MODE_AUTO);drain();CHECK(!frame_succeeded&&shadow_known&&mixed[at(0)]==0x70&&callbacks==1&&!sends);
  fail_power=false;request(1,15,EPD_DRAW_MODE_INPUT);CHECK(mixed[at(0)]==0x70&&mixed[at(1)]==0x7f);drain();CHECK(frame_succeeded&&shadow_known&&mixed[at(0)]==0&&mixed[at(1)]==0xff&&callbacks==2&&sends+request_skipped==44&&modes_seen[0]==0);
  // Any attempted scan may have moved ink. INIT must finish before claiming a white source.
- reset();fail_complete_at=1;request(0,0,EPD_DRAW_MODE_AUTO);drain();CHECK(!frame_succeeded&&!shadow_known&&mixed[at(0)]==0x60&&callbacks==1);
- fail_complete_at=0;unsigned first=sends;request(1,15,EPD_DRAW_MODE_INPUT);CHECK(recovery_init&&modes_seen[first]==3&&mixed[at(0)]==0x60);
+ reset();fail_complete_at=1;request(0,0,EPD_DRAW_MODE_AUTO);drain();CHECK(!frame_succeeded&&!shadow_known&&mixed[at(0)]==0x70&&callbacks==1);
+ fail_complete_at=0;unsigned first=sends;request(1,15,EPD_DRAW_MODE_INPUT);CHECK(recovery_init&&modes_seen[first]==3&&mixed[at(0)]==0x70);
  drive_to_finish();CHECK(!shadow_known&&callbacks==1);--finished.count;finish_request();CHECK(shadow_known&&!recovery_init&&drawing&&mixed[at(0)]==0xf0&&mixed[at(1)]==0xff&&callbacks==1);
  drain();CHECK(frame_succeeded&&shadow_known&&mixed[at(0)]==0&&mixed[at(1)]==0xff&&mixed[at(2)]==0x77&&callbacks==2&&modes_seen[sends-1]==0);
  // Failure inside recovery INIT never creates a trustworthy white state.
- reset();fail_send_at=1;request(0,0,EPD_DRAW_MODE_AUTO);drain();CHECK(!shadow_known);fail_send_at=sends+1;request(1,15,EPD_DRAW_MODE_AUTO);drain();CHECK(!shadow_known&&!frame_succeeded&&mixed[at(0)]==0x60&&callbacks==2);
+ reset();fail_send_at=1;request(0,0,EPD_DRAW_MODE_AUTO);drain();CHECK(!shadow_known);fail_send_at=sends+1;request(1,15,EPD_DRAW_MODE_AUTO);drain();CHECK(!shadow_known&&!frame_succeeded&&mixed[at(0)]==0x70&&callbacks==2);
  fail_send_at=0;request(2,3,EPD_DRAW_MODE_AUTO);CHECK(recovery_init);drain();CHECK(frame_succeeded&&mixed[at(0)]==0&&mixed[at(1)]==0xff&&mixed[at(2)]==0x33&&callbacks==3);
  // If power-good is lost between a successful INIT and GC16, retain white
  // as the physical source and retry the desired pixels without another INIT.
@@ -679,7 +792,7 @@ int main(int argc,char**argv){
  // Overflow at either boundary must not commit even with valid PTM completion.
  for(unsigned last=0;last<=1;++last){
   reset();request(0,0,EPD_DRAW_MODE_AUTO);unsigned end=last?request_frames:1;overflow_complete_at=end;drain();
-  CHECK(!frame_succeeded&&!shadow_known&&mixed[at(0)]==0x60&&callbacks==1&&sends==end);
+  CHECK(!frame_succeeded&&!shadow_known&&mixed[at(0)]==0x70&&callbacks==1&&sends==end);
   CHECK(lcd.ErrorCode==HAL_LCDC_ERROR_OVERFLOW);
   overflow_complete_at=0;first=sends;request(1,15,EPD_DRAW_MODE_INPUT);
   CHECK(lcd.ErrorCode==HAL_LCDC_ERROR_NONE&&recovery_init&&modes_seen[first]==3);

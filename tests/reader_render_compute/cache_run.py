@@ -18,7 +18,7 @@ def main():
     cc,env=compiler()
     render=ROOT/'components/compute_reader_render'
     pcm=ROOT/'components/compute_pcm'
-    with tempfile.TemporaryDirectory(prefix='cache-',dir=HERE) as tmp:
+    with tempfile.TemporaryDirectory(prefix='cache-') as tmp:
         build=Path(tmp); exe=build/'cache.exe'
         # Board address checks use the guarded host ranges from compute_scheduler/host.c.
         (build/'rthw.h').write_text('#pragma once\n#include <rtthread.h>\ntypedef int rt_err_t;\n')

@@ -14,7 +14,7 @@ permissions:
 jobs:
   windows-regression:
     runs-on: windows-2022
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,7 +23,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Run Windows host regressions
-        run: python tests/run.py full --platform windows --jobs 2 --output outputs/host-tests/ci-windows
+        run: python tests/run.py full --platform windows --jobs 2 --fail-on-skip --output outputs/host-tests/ci-windows
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -32,7 +32,10 @@ jobs:
 
   linux-memory-asan:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
+    env:
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
     steps:
       - uses: actions/checkout@v4
         with:
@@ -40,10 +43,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install 32-bit multilib toolchain for freestanding metadata checks
-        run: sudo apt-get update && sudo apt-get install -y gcc-multilib
-      - name: Run Linux ASan/UBSan memory regressions
-        run: python3 tests/run.py full --platform linux-asan --output outputs/host-tests/ci-linux
+      - name: Install 32-bit multilib toolchain, CMake, and Make
+        run: sudo apt-get update && sudo apt-get install -y gcc-multilib cmake make
+      - name: Run Linux ASan/UBSan regressions
+        run: python3 tests/run.py full --platform linux-asan --jobs 2 --fail-on-skip --output outputs/host-tests/ci-linux
       - uses: actions/upload-artifact@v4
         if: always()
         with:

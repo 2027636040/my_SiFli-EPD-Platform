@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 
+sys.dont_write_bytecode = True
 TESTS = Path(__file__).resolve().parent
 ROOT = TESTS.parents[1]
 sys.path.insert(0, str(ROOT / "tests/reader_prefetch"))
@@ -53,11 +54,13 @@ def main():
                        *(f"/I{p}" for p in includes), *map(str, sources), f"/Fe{executable}",
                        "/link", "/OPT:REF"]
         else:
-            command = [compiler, "-std=c11", "-Wall", "-Wextra", "-g", "-O1",
+            command = [compiler, "-std=c11", "-D_GNU_SOURCE", "-Wall", "-Wextra", "-g", "-O1",
                        "-ffunction-sections", "-fdata-sections", "-fsanitize=address,undefined",
+                       "-fno-sanitize-recover=undefined", "-fno-sanitize=alignment",
+                       "-fno-omit-frame-pointer",
                        "-DLV_CONF_INCLUDE_SIMPLE", *(f"-I{p}" for p in includes),
-                       *map(str, sources), "-Wl,--gc-sections", "-lm", "-o", str(executable)]
-        subprocess.run(command, cwd=build, env=env, check=True, timeout=60)
+                       *map(str, sources), "-Wl,--gc-sections", "-pthread", "-lm", "-o", str(executable)]
+        subprocess.run(command, cwd=build, env=env, check=True, timeout=180)
         chain = build / "chain.exe"
         chain_includes = [ROOT / "tests/reader_font_remote", *includes,
                           ROOT / "components/compute/include"]

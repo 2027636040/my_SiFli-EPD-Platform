@@ -1,17 +1,54 @@
 """Build production package/module/installer code with deterministic host I/O."""
+import importlib.util
 import os
 import re
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
+sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+CLI_CONTROLS = ('close_gate', 'retire_generation', 'retire_pending',
+                'retire_missing', 'install_stop')
+VALID_CONTROLS = (*CLI_CONTROLS, 'selection')
+
+
+def _run_with_tree_kill(command, *, cwd, env, capture_output, timeout):
+    proc = subprocess.Popen(
+        command,
+        cwd=cwd,
+        env=env,
+        stdout=subprocess.PIPE if capture_output else None,
+        stderr=subprocess.PIPE if capture_output else None,
+        text=True,
+    )
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if os.name == 'nt':
+            subprocess.run(['taskkill', '/F', '/T', '/PID', str(proc.pid)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            proc.kill()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        raise
+    return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
 
 
 def main(test_source=None, arguments=(), *, activity=False, rate=1000, control=None, asan=False):
-    vswhere = Path(os.environ.get('ProgramFiles(x86)', 'C:/Program Files (x86)')) / 'Microsoft Visual Studio/Installer/vswhere.exe'
-    vs = subprocess.check_output([str(vswhere), '-latest', '-products', '*', '-property', 'installationPath'], text=True).strip()
+    if control is not None and control not in VALID_CONTROLS:
+        raise ValueError(f'Unknown control {control!r}; expected one of {VALID_CONTROLS}')
+    if control == 'selection' and not activity:
+        raise ValueError("control='selection' requires activity=True with an APP_ACTIVITY_HOST test source")
+    spec = importlib.util.spec_from_file_location('compiler', ROOT / 'tests/reader_prefetch/cache_run.py')
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    cc, env = mod.compiler_environment(None)
     with tempfile.TemporaryDirectory(prefix='app-install-perf-', ignore_cleanup_errors=True) as directory:
         build = Path(directory)
         for name in ('storage.h', 'storage_internal.h', 'storage_file.h', 'epd_memory.h',
@@ -88,32 +125,27 @@ def main(test_source=None, arguments=(), *, activity=False, rate=1000, control=N
             end = text.index('\n}\n', begin) + 3
             (build / name).write_text(text[begin:end], encoding='utf-8')
         sdk = ROOT / 'SiFli-SDK/external'
+        exe = build / 'host_test.exe'
         args = [
-            'cl', '/nologo', '/std:c11', '/utf-8', '/Od', '/Zi', '/Gy', '/W3', '/WX',
-            '/D_CRT_SECURE_NO_WARNINGS', '/DMBEDTLS_CONFIG_FILE=\\"sha_config.h\\"',
-            f'/I"{HERE}"', f'/I"{build}"', f'/I"{sdk / "cJSON-1.7.17"}"',
-            f'/I"{ROOT / "src"}"', f'/I"{ROOT / "src/services"}"',
-            f'/I"{ROOT / "src/platform"}"',
-            f'/I"{ROOT / "src/ui/platform"}"', f'/DRT_TICK_PER_SECOND={rate}',
-            f'/I"{sdk / "mbedtls_228/mbedtls/include"}"', f'"{test_source or HERE / "host_test.c"}"',
-            f'"{HERE / "watch_bridge.c"}"',
-            f'"{sdk / "cJSON-1.7.17/cJSON.c"}"', f'"{sdk / "mbedtls_228/mbedtls/library/sha256.c"}"',
-            f'"{sdk / "mbedtls_228/mbedtls/library/platform_util.c"}"',
-            f'/Fe:"{build / "host_test.exe"}"', '/link', '/OPT:REF',
+            cc, '/nologo', '/std:c11', '/utf-8', '/O1' if asan else '/Od', '/Zi', '/Gy', '/W3', '/WX',
+            '/D_CRT_SECURE_NO_WARNINGS', '/DMBEDTLS_CONFIG_FILE="sha_config.h"',
+            f'/I{HERE}', f'/I{build}', f'/I{sdk / "cJSON-1.7.17"}',
+            f'/I{ROOT / "src"}', f'/I{ROOT / "src/services"}',
+            f'/I{ROOT / "src/platform"}',
+            f'/I{ROOT / "src/ui/platform"}', f'/DRT_TICK_PER_SECOND={rate}',
+            f'/I{sdk / "mbedtls_228/mbedtls/include"}', str(test_source or HERE / 'host_test.c'),
+            str(HERE / 'watch_bridge.c'),
+            str(sdk / 'cJSON-1.7.17/cJSON.c'), str(sdk / 'mbedtls_228/mbedtls/library/sha256.c'),
+            str(sdk / 'mbedtls_228/mbedtls/library/platform_util.c'),
+            f'/Fe:{exe}', '/link', '/OPT:REF',
         ]
         if asan:
             args.insert(1, '/fsanitize=address')
-        script = build / 'build.cmd'
-        script.write_text(f'@echo off\ncall "{vs}/VC/Auxiliary/Build/vcvars64.bat" >nul\n' + ' '.join(args) + '\n')
-        subprocess.run(['cmd', '/d', '/c', str(script)], cwd=build, check=True)
-        command = [str(build / 'host_test.exe'), *arguments]
-        if asan:
-            run_script = build / 'run.cmd'
-            run_script.write_text(f'@echo off\ncall "{vs}/VC/Auxiliary/Build/vcvars64.bat" >nul\n' +
-                                  subprocess.list2cmdline(command) + '\n')
-            command = ['cmd', '/d', '/c', str(run_script)]
-        result = subprocess.run(command, cwd=build,
-                                capture_output=bool(control), text=True, timeout=60)
+        _run_with_tree_kill(args, cwd=build, env=env, capture_output=False, timeout=120).check_returncode()
+        result = _run_with_tree_kill(
+            [str(exe), *arguments],
+            cwd=build, env=env, capture_output=bool(control), timeout=300 if asan else 180,
+        )
         if control:
             expected = ({'retire_missing': '!background_find_id(id)',
                          'retire_generation': '!app_background_schedule_claim("demo", old_generation, now)',
@@ -128,4 +160,9 @@ def main(test_source=None, arguments=(), *, activity=False, rate=1000, control=N
 
 
 if __name__ == '__main__':
-    main()
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--asan', action='store_true', help='Enable MSVC AddressSanitizer')
+    parser.add_argument('--rate', type=int, default=1000, help='Tick rate in Hz (default: 1000)')
+    cli = parser.parse_args()
+    main(rate=cli.rate, asan=cli.asan)

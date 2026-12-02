@@ -87,18 +87,20 @@ static void closed_owner(void)
 {
     app_memory_init();
     epd_memory_owner_t owner = epd_memory_owner_create("json-client");
-    epd_memory_owner_t previous = epd_memory_owner_enter(owner);
+    epd_memory_owner_t previous = epd_memory_owner_enter_trusted(owner);
     size_t before = heaps[0]->available_size;
     cJSON *json = NULL;
     assert(epd_json_parse(document, sizeof(document) - 1, &json) == EPD_JSON_OK);
     tree_owner(json, owner);
-    epd_memory_owner_leave(previous);
-    epd_memory_owner_close(owner);
-    epd_memory_owner_release(owner);
+    epd_memory_owner_leave_trusted(previous);
+    assert(epd_memory_owner_close_trusted(owner));
+    epd_memory_owner_release_trusted(owner);
+    epd_memory_owner_snapshot_t snapshot;
+    assert(epd_memory_owner_get(owner, &snapshot));
+    assert(snapshot.closed && snapshot.allocations > 0 && snapshot.references == 0);
     assert(account_bytes(owner, backends[0]) > 0);
     epd_json_delete(json);
     assert(heaps[0]->available_size == before);
-    epd_memory_owner_snapshot_t snapshot;
     assert(!epd_memory_owner_get(owner, &snapshot));
     audit();
 }

@@ -1,0 +1,6 @@
+#ifndef READER_FONT_REMOTE_TEST_RTM_H
+#define READER_FONT_REMOTE_TEST_RTM_H
+
+#define RTM_EXPORT(symbol)
+
+#endif

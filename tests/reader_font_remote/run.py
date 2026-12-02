@@ -100,7 +100,7 @@ if args.epub or args.text_fixture:
     (body_directory / "fixture.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"Body fixture: {len(encoded)} bytes, {len(text)} codepoints, {len(set(text))} unique; {body_directory}", flush=True)
 cc, env = compiler_environment(os.environ.get("CC"))
-includes = [HERE, ROOT / "SiFli-SDK/external/lvgl_v9", ROOT / "src/ui", ROOT / "src/platform",
+includes = [HERE, ROOT / "tests/font_cache", ROOT / "SiFli-SDK/external/lvgl_v9", ROOT / "src/ui", ROOT / "src/platform",
             ROOT / "src/services", ROOT / "src/thirdparty/miniz", ROOT / "components/compute/include"]
 with tempfile.TemporaryDirectory(prefix="host-", dir=tmp) as directory:
     exe = Path(directory) / "host.exe"

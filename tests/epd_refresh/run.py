@@ -33,23 +33,43 @@ def find_cmake_tools():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, help="Isolated CMake build directory")
+    parser.add_argument("--asan", action="store_true", help="Enable ASan/UBSan on GCC/Clang")
+    parser.add_argument("--both-drivers", action="store_true",
+                        help="Run both V1.1 chunked (OFF) and SDK full-frame (ON) paths")
     args = parser.parse_args()
     here = Path(__file__).resolve().parent
     cmake, ctest = find_cmake_tools()
 
-    def run_in(build):
-        subprocess.run([cmake, "-S", str(here), "-B", str(build), "-A", "x64",
-                        "-DEPD_TEST_SDK_DRIVER=OFF"], check=True)
-        subprocess.run([cmake, "--build", str(build), "--config", "Release",
-                        "--parallel", "4"], check=True)
-        subprocess.run([ctest, "--test-dir", str(build), "-C", "Release",
-                        "--output-on-failure"], check=True)
+    def run_variant(build, sdk_driver):
+        cmd = [cmake, "-S", str(here), "-B", str(build),
+               f"-DEPD_TEST_SDK_DRIVER={'ON' if sdk_driver else 'OFF'}",
+               f"-DREFRESH_ASAN={'ON' if args.asan else 'OFF'}"]
+        if os.name == "nt":
+            cmd += ["-A", "x64"]
+        subprocess.run(cmd, check=True)
+        build_cmd = [cmake, "--build", str(build), "--parallel", "4"]
+        test_cmd = [ctest, "--test-dir", str(build), "--output-on-failure"]
+        if os.name == "nt":
+            build_cmd += ["--config", "Release"]
+            test_cmd += ["-C", "Release"]
+        subprocess.run(build_cmd, check=True)
+        run_env = os.environ.copy()
+        if args.asan and os.name != "nt":
+            run_env.setdefault("ASAN_OPTIONS", "detect_leaks=1:halt_on_error=1")
+            run_env.setdefault("UBSAN_OPTIONS", "print_stacktrace=1:halt_on_error=1")
+        subprocess.run(test_cmd, env=run_env, check=True)
+
+    def execute(base):
+        variants = (False, True) if args.both_drivers else (False,)
+        for sdk_driver in variants:
+            sub = base / ("sdk" if sdk_driver else "chunked") if len(variants) > 1 else base
+            run_variant(sub, sdk_driver)
 
     if args.build_dir:
-        run_in(args.build_dir.resolve())
+        execute(args.build_dir.resolve())
     else:
         with tempfile.TemporaryDirectory(prefix="epd-refresh-") as tmp:
-            run_in(Path(tmp))
+            execute(Path(tmp))
 
 
 if __name__ == "__main__":

@@ -11,7 +11,10 @@ from pathlib import Path
 import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
+
+sys.dont_write_bytecode = True
 import zipfile
 import struct
 import zlib
@@ -172,7 +175,8 @@ def build_variant(build, cc, compute, sanitize):
     sources.append(str(HERE / "host_test.c"))
     flags = ["-std=c11", "-D_DEFAULT_SOURCE", "-DLIBXML_STATIC", "-g", "-O1"]
     if sanitize:
-        flags += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-pie"]
+        flags += ["-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
+                  "-fno-omit-frame-pointer", "-fno-pie"]
     if compute:
         flags.append("-DBOOK_FORMAT_ACPU")
     flags += ["-I" + p for p in config["includes"]]
@@ -210,7 +214,12 @@ def main():
     parser.add_argument("--epub", type=Path, action="append", default=[])
     parser.add_argument("--no-sanitize", action="store_true")
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="build-", dir=HERE) as temporary:
+    san_env = {
+        **os.environ,
+        "ASAN_OPTIONS": os.environ.get("ASAN_OPTIONS", "detect_leaks=1:halt_on_error=1"),
+        "UBSAN_OPTIONS": os.environ.get("UBSAN_OPTIONS", "print_stacktrace=1:halt_on_error=1"),
+    }
+    with tempfile.TemporaryDirectory(prefix="reader-doc-compute-") as temporary:
         build = Path(temporary)
         cases = fixtures(build, args.epub)
         info = build / "info"
@@ -218,13 +227,13 @@ def main():
                         "-I" + str(ROOT / "modules/books/formats"),
                         str(ROOT / "modules/books/formats/formats_info.c"),
                         str(HERE / "info_test.c"), "-o", str(info)], check=True)
-        subprocess.run([str(info)], cwd=build, check=True)
+        subprocess.run([str(info)], cwd=build, env=san_env, check=True)
         print("Lightweight format detection/name linked without converter or XML", flush=True)
         original = build_variant(build, args.cc, False, not args.no_sanitize)
         compute = build_variant(build, args.cc, True, not args.no_sanitize)
         for case in cases:
             for exe, output in ((original, "original.events"), (compute, "compute.events")):
-                subprocess.run([str(exe), case, output], cwd=build, check=True, timeout=60)
+                subprocess.run([str(exe), case, output], cwd=build, env=san_env, check=True, timeout=60)
             a, b = (build / "original.events").read_bytes(), (build / "compute.events").read_bytes()
             assert a == b, f"Event mismatch: {case}"
             expected = b"result:0\n" if case not in ("fixtures/invalid.epub", "fixtures/crc.epub") else b"result:-1\n"
@@ -233,18 +242,18 @@ def main():
                 assert b"4:link\n16:OPS/one.xhtml#fn\n0\n4:text\n0\n13:ordinary text\n" in a
             print(f"identical events: {case} ({len(a)} bytes)", flush=True)
         for case in ("fixtures/deflated.epub", "fixtures/book.md", "fixtures/split"):
-            subprocess.run([str(compute), "--selftest", case], cwd=build, check=True, timeout=120)
+            subprocess.run([str(compute), "--selftest", case], cwd=build, env=san_env, check=True, timeout=120)
         for expected in sorted((build / "fixtures").glob("*.txt.expected")):
             case = str(expected.relative_to(build)).removesuffix(".expected")
-            subprocess.run([str(compute), case, "txt.events"], cwd=build, check=True, timeout=60)
+            subprocess.run([str(compute), case, "txt.events"], cwd=build, env=san_env, check=True, timeout=60)
             assert text_events((build / "txt.events").read_bytes()) == expected.read_bytes(), case
             print("normalized UTF-8 matches: " + case, flush=True)
-        subprocess.run([str(compute), "--selftest", "fixtures/text-utf-8-sig.txt"], cwd=build, check=True, timeout=120)
+        subprocess.run([str(compute), "--selftest", "fixtures/text-utf-8-sig.txt"], cwd=build, env=san_env, check=True, timeout=120)
         for case in ("fixtures/book.mobi", "fixtures/compressed.mobi", "fixtures/chapter.html", "fixtures/chapter.xhtml"):
-            subprocess.run([str(compute), case, "extra.events"], cwd=build, check=True, timeout=60)
+            subprocess.run([str(compute), case, "extra.events"], cwd=build, env=san_env, check=True, timeout=60)
             data = (build / "extra.events").read_bytes()
             assert data.endswith(b"result:0\n"), (case, data[-100:])
-            subprocess.run([str(compute), "--selftest", case], cwd=build, check=True, timeout=180)
+            subprocess.run([str(compute), "--selftest", case], cwd=build, env=san_env, check=True, timeout=180)
         print("All callback converter tests passed", flush=True)
 
 

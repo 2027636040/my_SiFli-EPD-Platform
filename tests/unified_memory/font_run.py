@@ -12,12 +12,13 @@ build.mkdir(exist_ok=True)
 for rate in (1000,100):
     exe = build / f'font-recovery-{rate}'
     sources = [HERE/'font_recovery.c', ROOT/'src/platform/epd_memory_manager.c',
-               ROOT/'src/platform/epd_memory_sdk.c', ROOT/'src/ui/platform/app_memory.c',
+               ROOT/'src/platform/epd_memory_sdk.c', ROOT/'src/platform/epd_resource_runtime.c',
+               ROOT/'src/ui/platform/app_memory.c',
                *(SDK/'src'/name for name in ('memheap.c','thread.c','idle.c'))]
     subprocess.run(['gcc','-std=c11','-O1','-g','-ffunction-sections','-fdata-sections',
         '-fno-pie','-no-pie','-fsanitize=address,undefined','-fno-sanitize=alignment',
         '-Wno-pointer-to-int-cast','-Wno-int-to-pointer-cast','-DEPD_MEMORY_HOST',
-        '-DEPD_MEMORY_DIAGNOSTIC_HOST',f'-DRT_TICK_PER_SECOND={rate}',
-        *(f'-I{p}' for p in (HERE,SDK/'include',ROOT/'src/platform',ROOT/'src/ui/platform')),
+        '-DEPD_MEMORY_DIAGNOSTIC_HOST','-DRT_USING_MUTEX',f'-DRT_TICK_PER_SECOND={rate}',
+        *(f'-I{p}' for p in (HERE,SDK/'include',ROOT/'src/platform',ROOT/'src/ui/platform',ROOT/'SiFli-SDK/middleware/app_fwk')),
         *map(str,sources),'-Wl,--gc-sections','-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=1'})

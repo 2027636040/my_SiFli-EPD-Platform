@@ -9,11 +9,17 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
+
+sys.dont_write_bytecode = True
 
 
 def compiler_environment(requested):
     env = os.environ.copy()
+    if os.name != "nt":
+        env.setdefault("ASAN_OPTIONS", "detect_leaks=1:halt_on_error=1")
+        env.setdefault("UBSAN_OPTIONS", "print_stacktrace=1:halt_on_error=1")
     if requested and Path(requested).stem.lower() != "cl":
         return requested, env
     compiler = shutil.which(requested or "cl")
@@ -62,7 +68,7 @@ def main():
     compiler, env = compiler_environment(args.cc)
     tests = Path(__file__).resolve().parent
     reader = tests.parents[1] / "modules/common/reader"
-    with tempfile.TemporaryDirectory(prefix="cache_build_", dir=tests) as output:
+    with tempfile.TemporaryDirectory(prefix="cache_build_") as output:
         build = Path(output)
         executable = build / ("cache_host.exe" if os.name == "nt" else "cache_host")
         sources = [str(tests / "cache_host.c"), str(reader / "reader_page_cache.c")]
@@ -74,7 +80,8 @@ def main():
                        *(f"/I{path}" for path in includes), *sources, f"/Fe{executable}"]
         else:
             command = [compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O1", "-g",
-                       "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                       "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
+                       "-fno-omit-frame-pointer",
                        *(f"-I{path}" for path in includes), *sources, "-o", str(executable)]
         print(f"Compiler: {compiler}", flush=True)
         subprocess.run(command, cwd=build, env=env, check=True, timeout=60)

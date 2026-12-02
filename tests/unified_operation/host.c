@@ -477,10 +477,12 @@ static void cold_capacity(void)
     epd_cold_state_spec_t spec=cold_spec("key",1,false); epd_cold_state_t ids[EPD_COLD_STATE_JOBS], id;
     fail_alloc=true; CHECK(!epd_cold_state_put(&spec,"a",2,&id) && !refs[4]); fail_alloc=false;
     for(unsigned batch=0;batch<2;++batch) {
+        char key[32];
         for(unsigned i=0;i<EPD_COLD_STATE_JOBS;++i) {
-            char key[32]; snprintf(key,sizeof(key),"key%u",batch*EPD_COLD_STATE_JOBS+i); spec.key=key;
+            snprintf(key,sizeof(key),"key%u",batch*EPD_COLD_STATE_JOBS+i); spec.key=key;
             CHECK(epd_cold_state_put(&spec,"a",2,&ids[i]));
         }
+        spec.key="overflow";
         CHECK(!epd_cold_state_put(&spec,"b",2,&id)); cold_pump();
         for(unsigned i=0;i<EPD_COLD_STATE_JOBS;++i) CHECK(epd_cold_state_release(ids[i]));
     }
@@ -595,7 +597,8 @@ static void runtime_ui_wake(void)
     CHECK(power_wakes>before);before=power_wakes;current=&threads[0];
     CHECK(epd_operation_runtime_ui_pump(1)==1 && receives==1 && power_wakes>before);
     drain();CHECK(receives==2 && users==2);
-    for(unsigned i=0;i<2;++i) CHECK(epd_operation_release(ids[i]));finish_scopes();
+    for(unsigned i=0;i<2;++i) CHECK(epd_operation_release(ids[i]));
+    finish_scopes();
 }
 static void owner_close(void)
 {

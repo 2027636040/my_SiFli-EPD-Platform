@@ -12,7 +12,11 @@ static const test_t chain_cases[] = {
     {"reader_async_sizes", reader_async_sizes},
     {"reader_async_error_cleanup", reader_async_error_cleanup},
     {"reader_revoked_cached_source", reader_revoked_cached_source},
-    {"reader_remote_oblique", reader_remote_oblique}
+    {"reader_remote_oblique", reader_remote_oblique},
+    {"reader_mid_reading_self_evict", reader_mid_reading_self_evict},
+    {"reader_bg_oom_no_fg_poison", reader_bg_oom_no_fg_poison},
+    {"reader_shrink_batch_64", reader_shrink_batch_64},
+    {"reader_credit_uses_shared_cache", reader_credit_uses_shared_cache}
 };
 int main(int argc, char **argv)
 {

@@ -123,6 +123,7 @@ static lv_obj_t *epd_app_icon(lv_obj_t *p,const lv_image_dsc_t *src,int x,int y)
     ++icons; lv_obj_t *o=lv_image_create(p); lv_image_set_src(o,src); lv_obj_set_pos(o,x,y); return o;
 }
 static bool epd_app_text(lv_obj_t *o,const char *t) { if(strcmp(lv_label_get_text(o),t))lv_label_set_text(o,t); return true; }
+static void epd_app_toast(const char *t, uint32_t ms) { (void)t; (void)ms; }
 static lv_group_t *epd_app_input_group(lv_obj_t *o) { (void)o; if(group_fail)return NULL; ++groups; return lv_group_create(); }
 static void epd_input_set_ops(lv_group_t *g,const epd_input_ops_t *ops) { (void)g; (void)ops; }
 static bool ui_shell_locked(void) { return locked; }

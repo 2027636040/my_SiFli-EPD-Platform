@@ -129,10 +129,20 @@ int main(void)
     pg_at = hot_start + 4;
     CHECK(tps_wait_powerup() == RT_EOK);
     tps_finish_standby(tps_disable_vcom());
+    CHECK(tps_get_vcom() == 2100);
+    CHECK(tps_set_vcom(1100) != RT_EOK && tps_set_vcom(2900) != RT_EOK && tps_get_vcom() == 2100);
+    unsigned writes_before_vcom = config_writes;
+    CHECK(tps_set_vcom(1920) == RT_EOK && tps_get_vcom() == 1920);
+    CHECK(config_writes == writes_before_vcom + 2 && regs[0x03] == 192 && regs[0x04] == 0);
     rt_tick_t drop_at = tick;
     tps_drop_standby();
     CHECK(tick == drop_at && !pins[EPD_TPS_WAKEUP_PIN] && !tps_in_standby());
+    /* Cold-sleep VCOM update stores value and writes it on next power-up restore. */
+    writes_before_vcom = config_writes;
+    CHECK(tps_set_vcom(2250) == RT_EOK && tps_get_vcom() == 2250 && config_writes == writes_before_vcom);
+    CHECK(tps_start_powerup() == RT_EOK && regs[0x03] == 225 && regs[0x04] == 0);
+    tps_enter_sleep();
 
-    puts("PASS: TPS production ramp, power-good polling, VCOM ordering, STANDBY_HOT and discharge guards");
+    puts("PASS: TPS production ramp, power-good polling, VCOM ordering, STANDBY_HOT, runtime VCOM and discharge guards");
     return 0;
 }
