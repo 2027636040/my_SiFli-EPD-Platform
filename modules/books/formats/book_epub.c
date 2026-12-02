@@ -4,11 +4,17 @@
 #include "../compute/book_compute_internal.h"
 #endif
 
+enum {
+    EPUB_ITEM_HTML = 1u << 0,
+    EPUB_ITEM_NAV = 1u << 1,
+    EPUB_ITEM_NCX = 1u << 2,
+    EPUB_ITEM_COVER = 1u << 3
+};
 typedef struct epub_item
 {
     char *id, *href;
-    int html, nav, ncx, cover;
     uint32_t next_id;
+    uint8_t flags;
 } epub_item;
 #define EPUB_ITEMS_PER_BLOCK 64u
 #define EPUB_ID_BUCKETS 256u
@@ -35,7 +41,7 @@ typedef struct epub
     char opf[BF_PATH], title[512], author[512], toc[256];
     char cover_id[256], cover_path[BF_PATH];
     epub_item **items;
-    epub_strings *strings;
+    epub_strings *strings, *id_strings;
     uint32_t ids[EPUB_ID_BUCKETS];
     size_t count;
     uint32_t *spine;
@@ -72,22 +78,38 @@ static size_t item_index(const epub *e, const char *id)
         if (!strcmp(item_at(e, n - 1)->id, id)) found = n - 1;
     return found;
 }
-static char *epub_string(epub *e, const char *text)
+static char *epub_string_into(epub_strings **head, const char *text)
 {
     size_t n = strlen(text) + 1;
-    epub_strings *block = e->strings;
+    epub_strings *block = *head;
     if (n > sizeof(block->data)) return NULL;
     if (!block || n > sizeof(block->data) - block->used) {
         block = bf_alloc(sizeof(*block));
         if (!block) return NULL;
-        block->next = e->strings; e->strings = block;
+        block->next = *head; *head = block;
     }
     char *result = block->data + block->used;
     memcpy(result, text, n); block->used += n;
     return result;
 }
+static void clear_ids(epub *e)
+{
+    for (size_t i = 0; i < e->count; ++i) {
+        epub_item *item = item_at(e, i);
+        if (!(item->flags & EPUB_ITEM_NCX)) item->id = NULL;
+    }
+    while (e->id_strings) {
+        epub_strings *block = e->id_strings;
+        e->id_strings = block->next; bf_free(block);
+    }
+    memset(e->ids, 0, sizeof(e->ids));
+}
 static void clear_package(epub *e)
 {
+    while (e->id_strings) {
+        epub_strings *block = e->id_strings;
+        e->id_strings = block->next; bf_free(block);
+    }
     for (size_t i = 0; i < e->count; i += EPUB_ITEMS_PER_BLOCK)
         bf_free(e->items[i / EPUB_ITEMS_PER_BLOCK]);
     bf_free(e->items); e->items = NULL; e->count = 0;
@@ -193,14 +215,20 @@ static int opf_event(void *u, int event, const char *name, const char *ns, const
             if (!items[blocks]) return BOOK_NO_MEMORY;
         }
         p = item_at(e, e->count++);
-        p->id = epub_string(e, id);
-        p->href = epub_string(e, path);
-        if (!p->id || !p->href)
-            return BOOK_NO_MEMORY;
-        p->html = !strcmp(media, "application/xhtml+xml") || !strcmp(media, "text/html");
-        p->nav = strstr(props, "nav") != NULL;
-        p->ncx = !strcmp(media, "application/x-dtbncx+xml");
-        p->cover = property(props, "cover-image");
+        uint8_t flags = 0;
+        if (!strcmp(media, "application/xhtml+xml") || !strcmp(media, "text/html")) flags |= EPUB_ITEM_HTML;
+        if (strstr(props, "nav") != NULL) flags |= EPUB_ITEM_NAV;
+        if (!strcmp(media, "application/x-dtbncx+xml")) flags |= EPUB_ITEM_NCX;
+        if (property(props, "cover-image")) flags |= EPUB_ITEM_COVER;
+        p->flags = flags;
+        p->id = epub_string_into((flags & EPUB_ITEM_NCX) ? &e->strings : &e->id_strings, id);
+        if (!p->id) return BOOK_NO_MEMORY;
+        if (flags & (EPUB_ITEM_HTML | EPUB_ITEM_NAV | EPUB_ITEM_NCX)) {
+            p->href = epub_string_into(&e->strings, path);
+            if (!p->href) return BOOK_NO_MEMORY;
+        } else {
+            p->href = NULL;
+        }
         unsigned bucket = id_bucket(id);
         p->next_id = e->ids[bucket]; e->ids[bucket] = (uint32_t)e->count;
     }
@@ -452,8 +480,8 @@ typedef struct nav_state
 {
     epub *e;
     const char *base;
-    nav_frame f[32];
-    unsigned depth, ol;
+    nav_frame *f;
+    unsigned depth, capacity, ol;
     int ncx, in_text, in_a, in_toc, nav_depth;
 } nav_state;
 #ifdef BOOK_FORMAT_ACPU
@@ -555,6 +583,15 @@ static int nav_event(void *u, int event, const char *name, const char *ns, const
         {
             if (v->depth >= 32)
                 return BOOK_UNSUPPORTED;
+            if (v->depth >= v->capacity)
+            {
+                unsigned next_cap = v->capacity ? v->capacity * 2u : 4u;
+                if (next_cap > 32u) next_cap = 32u;
+                nav_frame *frames = bf_realloc(v->f, next_cap * sizeof(*frames));
+                if (!frames) return BOOK_NO_MEMORY;
+                v->f = frames;
+                v->capacity = next_cap;
+            }
             memset(&v->f[v->depth++], 0, sizeof(v->f[0]));
         }
         if (!v->depth)
@@ -629,14 +666,14 @@ static int read_navigation(epub *e)
     nav_state *n;
     int r;
     for (i = 0; i < e->count; ++i)
-        if (item_at(e, i)->nav)
+        if (item_at(e, i)->flags & EPUB_ITEM_NAV)
         {
             item = item_at(e, i);
             break;
         }
     if (!item)
         for (i = 0; i < e->count; ++i)
-            if (item_at(e, i)->ncx && (!*e->toc || !strcmp(e->toc, item_at(e, i)->id)))
+            if ((item_at(e, i)->flags & EPUB_ITEM_NCX) && (!*e->toc || !strcmp(e->toc, item_at(e, i)->id)))
             {
                 item = item_at(e, i);
                 break;
@@ -649,10 +686,18 @@ static int read_navigation(epub *e)
     n = bf_alloc(sizeof(*n));
     if (!n)
         return BOOK_NO_MEMORY;
+    n->capacity = (item->flags & EPUB_ITEM_NCX) ? 4u : 1u;
+    n->f = bf_alloc(n->capacity * sizeof(*n->f));
+    if (!n->f)
+    {
+        bf_free(n);
+        return BOOK_NO_MEMORY;
+    }
     n->e = e;
     n->base = item->href;
-    n->ncx = item->ncx;
+    n->ncx = (item->flags & EPUB_ITEM_NCX) != 0;
     r = bf_xml_entry(&e->base, item->href, e->sink, nav_event, n);
+    bf_free(n->f);
     bf_free(n);
     return r;
 }
@@ -774,7 +819,7 @@ static int render_selected(epub *e, const char *path)
     for (i = 0; i < e->spine_count; ++i)
     {
         epub_item *item = item_at(e, e->spine[i]);
-        if (!item || !item->html) { rc = item ? BOOK_UNSUPPORTED : BOOK_ERROR; goto done; }
+        if (!item || !(item->flags & EPUB_ITEM_HTML)) { rc = item ? BOOK_UNSUPPORTED : BOOK_ERROR; goto done; }
         plan[count].href = item->href;
         for (j = 0; j < e->part_count; ++j)
             if (!e->parts[j].used && !strcmp(e->parts[j].href, item->href))
@@ -790,8 +835,49 @@ static int render_selected(epub *e, const char *path)
     bool nav_only = (e->selection->flags & BOOK_COMPUTE_NAV_ONLY) != 0;
     book_compute_selection_t selected = *e->selection;
     bool first_requested = (selected.flags & BOOK_COMPUTE_FIRST_BODY) != 0;
-    if (body_only && !first_requested && selected.spine < count)
-        e->body_href = plan[selected.spine].href;
+    if (body_only && !first_requested && count && selected.spine < count) {
+        char *href = bf_strdup(plan[selected.spine].href);
+        epub_part *part = plan[selected.spine].part;
+        epub_item *nav = entry_navigation(e);
+        char *nav_href = nav ? bf_strdup(nav->href) : NULL;
+        int nav_ncx = nav && (nav->flags & EPUB_ITEM_NCX) != 0;
+        if (!href || (nav && !nav_href)) {
+            bf_free(nav_href); bf_free(href);
+            rc = BOOK_NO_MEMORY; goto done;
+        }
+        /* Free manifest items, strings, spine and plan before inflating the
+         * navigation file so giant-manifest omnibuses stay well inside budget. */
+        bf_free(plan); plan = NULL;
+        clear_package(e);
+        if (nav_href) {
+            e->body_href = href;
+            rc = read_body_navigation_path(e, nav_href, nav_ncx);
+            e->body_href = NULL;
+        }
+        if (rc == BOOK_OK) rc = bf_metadata(e->sink, e->title, e->author);
+        if (rc == BOOK_OK && e->observer && e->observer->chapter) {
+            char stable[BF_PATH]; e->active_part = part;
+            if ((rc = bf_cancel(e->sink)) == BOOK_OK && (rc = map_id(e, href, stable, sizeof(stable))) == BOOK_OK) {
+                uint32_t source_bytes = part ? part->source_bytes : 0;
+                if (!part) {
+                    mz_zip_archive_file_stat stat;
+                    int entry = mz_zip_reader_locate_file(&e->base.zip, href, NULL, MZ_ZIP_FLAG_CASE_SENSITIVE);
+                    if (entry >= 0 && mz_zip_reader_file_stat(&e->base.zip, (unsigned)entry, &stat))
+                        source_bytes = stat.m_uncomp_size > INT32_MAX ? INT32_MAX : (uint32_t)stat.m_uncomp_size;
+                }
+                rc = e->observer->chapter(e->observer->user, selected.spine, (uint32_t)count,
+                    e->split ? BOOK_FORMAT_SPLIT_EPUB : BOOK_FORMAT_EPUB,
+                    true, source_bytes ? source_bytes : 1u, stable, href);
+            }
+            e->active_part = NULL;
+        }
+        e->selected_index = selected.spine;
+        if (rc == BOOK_OK) rc = entry_export_nav(e, href, nav_href, &selected, false);
+        bf_free(nav_href);
+        if (rc == BOOK_OK) rc = render_part(e, path, href, part);
+        bf_free(href);
+        goto done;
+    }
     if (body_only && (rc = read_navigation(e)) < 0) goto done;
     e->body_href = NULL;
     if (selected.flags & BOOK_COMPUTE_FIRST_BODY) {
@@ -1099,6 +1185,7 @@ static int epub_convert(const char *path, const book_sink_t *sink, int split,
 #endif
     if ((r = package_xml(e, e->opf, opf_event)) < 0)
         goto done;
+    clear_ids(e);
 #ifdef BOOK_FORMAT_ACPU
     if (e->selection) { r = render_selected(e, path); goto done; }
 #endif
@@ -1113,7 +1200,7 @@ static int epub_convert(const char *path, const book_sink_t *sink, int split,
             r = BOOK_ERROR;
             goto done;
         }
-        if (!item->html)
+        if (!(item->flags & EPUB_ITEM_HTML))
         {
             r = BOOK_UNSUPPORTED;
             goto done;

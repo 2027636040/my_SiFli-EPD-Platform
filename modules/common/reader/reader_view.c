@@ -4076,11 +4076,13 @@ static void frame_trim(void)
         else { *at = frame->next; frame_release(frame); }
     }
 }
+static view_frame_t *frame_struct_allocate(const view_frame_t *keep, const char *reason);
 static view_frame_t *frame_create(const epd_reader_page_t *page, unsigned number, uint32_t generation)
 {
     size_t charge = view.window_state_charge ? sizeof(view_frame_t) : 0;
     if (charge && !window_charge(charge)) return NULL;
     view_frame_t *frame = view_allocate(sizeof(*frame), EPD_APP_PSRAM);
+    if (!frame && view.selected) frame = frame_struct_allocate(NULL, "frame_create");
     if (!frame) { window_uncharge_bytes(charge); return NULL; }
     memset(frame, 0, sizeof(*frame)); frame->window_charge = charge;
     frame->owner = state; frame->references = 1; frame->number = number;
@@ -4208,14 +4210,23 @@ static bool frame_reclaim_pages(size_t bytes)
     }
     return bytes && pending_check && view_memory_room(bytes);
 }
+/* Allocate a uniform full-canvas capacity for every reader frame so text pages
+ * (across all margin settings) and full-bleed illustration pages share one slab
+ * size, guaranteeing zero-alloc reuse and preventing cross-size fragmentation. */
+static size_t frame_alloc_bytes(const view_frame_t *frame)
+{
+    size_t full_stride = (frame->owner->font_area.width + 3u) & ~(size_t)3u;
+    size_t full_bytes = full_stride * frame->owner->font_area.height;
+    return full_bytes > frame->image.data_size ? full_bytes : frame->image.data_size;
+}
 static size_t frame_storage_minimum(const view_frame_t *frame)
 {
-    return ((frame->image.data_size + 31u) & ~(size_t)31u) + 31u + VIEW_RENDER_WORKSPACE;
+    return ((frame_alloc_bytes(frame) + 31u) & ~(size_t)31u) + 31u + VIEW_RENDER_WORKSPACE;
 }
 static bool frame_nearby_growth(const view_frame_t *frame)
 {
     if (!allocation_activity || frame_retention_distance(frame_distance(frame)) > 3) return false;
-    size_t bytes = (frame->image.data_size + 31u) & ~(size_t)31u;
+    size_t bytes = (frame_alloc_bytes(frame) + 31u) & ~(size_t)31u;
     rt_enter_critical(); size_t resident = frame_bytes; rt_exit_critical();
     if (bytes > VIEW_FRAME_BUDGET || resident > VIEW_FRAME_BUDGET - bytes) return false;
     epd_resource_activity_snapshot_t activity;
@@ -4344,7 +4355,7 @@ static view_frame_t **frame_pixel_victim(const view_frame_t *incoming, bool matc
 static bool frame_reserve(view_frame_t *incoming)
 {
     frame_spare_trim(incoming);
-    size_t bytes = (incoming->image.data_size + 31u) & ~(size_t)31u;
+    size_t bytes = (frame_alloc_bytes(incoming) + 31u) & ~(size_t)31u;
     size_t minimum = frame_storage_minimum(incoming);
     if (bytes > VIEW_FRAME_BUDGET) return frame_admission_error(incoming, "frame_budget", 0, bytes);
     for (;;) {
@@ -4453,7 +4464,8 @@ static bool frame_allocate_pixels(view_frame_t *frame)
     /* Recycle storage outside the six-page window first. Within the window,
      * grow under the same credit/budget before sacrificing a reverse page. */
     if (donor && frame_retention_distance(frame_distance(*donor)) > 3 && frame_reuse_pixels(frame)) return true;
-    size_t bytes = (frame->image.data_size + 31u) & ~(size_t)31u;
+    size_t alloc_bytes = frame_alloc_bytes(frame);
+    size_t bytes = (alloc_bytes + 31u) & ~(size_t)31u;
     rt_enter_critical(); size_t resident = frame_bytes; rt_exit_critical();
     bool admitted = bytes <= VIEW_FRAME_BUDGET && resident <= VIEW_FRAME_BUDGET - bytes &&
         view_memory_room(frame_storage_minimum(frame));
@@ -4465,7 +4477,7 @@ static bool frame_allocate_pixels(view_frame_t *frame)
             budget ? 0 : view_reserve_result, epd_app_allocation_peak(frame_storage_minimum(frame)));
     }
     frame->allocation_attempted = true;
-    if (!epd_compute_buffer_alloc(&frame->pixels, frame->image.data_size)) {
+    if (!epd_compute_buffer_alloc(&frame->pixels, alloc_bytes)) {
         frame_admission_error(frame, "pixels_alloc", 0, epd_app_allocation_peak(bytes + 31u));
         /* A fragmented heap can still supply an intact lower-priority buffer.
          * Transfer it directly: freeing it can lose the alignment padding. */
@@ -4480,7 +4492,7 @@ static bool frame_allocate_pixels(view_frame_t *frame)
         if (frame_spare_take(frame)) return true;
         /* Total free bytes do not prove that a contiguous block fits. Retry
          * once after a real release; do not wait for unrelated pressure work. */
-        if (!epd_compute_buffer_alloc(&frame->pixels, frame->image.data_size)) return false;
+        if (!epd_compute_buffer_alloc(&frame->pixels, alloc_bytes)) return false;
     }
     int adopted = epd_resource_cache_adopt(&view_resource, frame->pixels.allocation);
     if (adopted != EPD_RESOURCE_OK) {
@@ -4962,13 +4974,50 @@ static int frame_render(view_frame_t *frame, bool required)
         (unsigned)frame->image.data_size);
     return 1;
 }
-static void frame_publish(view_frame_t *cached)
+static view_frame_t *frame_struct_allocate(const view_frame_t *keep, const char *reason)
 {
-    if (!cached->pixels.data || cached->cold.first) return;
-    if (view.frame_published && view.published_intent == view.intent &&
-        view.published_generation == cached->generation) return;
     view_frame_t *frame = view_allocate(sizeof(*frame), EPD_APP_PSRAM);
-    if (!frame) { fail(READER_ERROR_IMAGE_MEMORY); return; }
+    if (frame) return frame;
+    size_t need = epd_app_allocation_peak(sizeof(*frame));
+    frame_trim();
+    frame = view_allocate(sizeof(*frame), EPD_APP_PSRAM);
+    if (frame) return frame;
+    frame_spare_clear(reason, true);
+    frame = view_allocate(sizeof(*frame), EPD_APP_PSRAM);
+    if (frame) return frame;
+    (void)frame_reclaim_layout(need, 0);
+    frame = view_allocate(sizeof(*frame), EPD_APP_PSRAM);
+    if (frame) return frame;
+    view_frame_t **victim;
+    while (!frame && (victim = frame_emergency_pixel_victim(keep)) != NULL) {
+        view_frame_t *old = *victim; *victim = old->next;
+        old->discard_pixels = true;
+        frame_reclaim_note(old, state, window_number(state), 0, reason);
+        frame_release(old);
+        frame = view_allocate(sizeof(*frame), EPD_APP_PSRAM);
+    }
+    if (!frame) {
+        (void)frame_reclaim_pages(need);
+        frame = view_allocate(sizeof(*frame), EPD_APP_PSRAM);
+    }
+    return frame;
+}
+static bool frame_publish(view_frame_t *cached)
+{
+    if (!cached->pixels.data || cached->cold.first) return true;
+    if (view.frame_published && view.published_intent == view.intent &&
+        view.published_generation == cached->generation) return true;
+    view_frame_t *frame = view_allocate(sizeof(*frame), EPD_APP_PSRAM);
+    if (!frame) {
+        frame_ref(cached);
+        frame = frame_struct_allocate(cached, "publish");
+        frame_release(cached);
+    }
+    if (!frame) {
+        epd_memory_recovery_t recovery = {0};
+        (void)view_memory_recover(&recovery, epd_app_allocation_peak(sizeof(*frame)), true);
+        return false;
+    }
     *frame = *cached; frame->window_charge = 0;
     frame->backing = cached; frame->next = NULL; frame->references = 1; frame->renderer = NULL;
     frame->intent = view.intent; frame->pins = NULL;
@@ -5010,6 +5059,7 @@ static void frame_publish(view_frame_t *cached)
         epd_reader_ui_wake();
         first_font_ready(view.session, view.intent, view.font_id);
     }
+    return true;
 }
 static void frame_accept(view_frame_t *frame);
 static bool optional_pixels_ready(void)
@@ -5112,7 +5162,8 @@ static void frame_prepare(void)
             }
             if (view.selected) {
                 int ready = frame_materialize(cached, true);
-                if (ready > 0) frame_publish(cached);
+                if (ready > 0 && !frame_publish(cached))
+                    page_memory_block(view.building, "frame_publish", READER_ERROR_IMAGE_MEMORY);
                 else if (ready == -3) { frame_admission_report(cached, ready); page_memory_block(view.building, "frame_restore", READER_ERROR_IMAGE_MEMORY); }
                 else if (ready < 0 && ready != -2) fail(READER_ERROR_IMAGE_READ);
             } else if (frame_pixels_ready(cached) || frame_prewarm(cached) > 0) frame_accept(cached);
@@ -5201,7 +5252,14 @@ static void frame_prepare(void)
         frame_release(old);
     }
     frame->next = view.frames; view.frames = frame;
-    if (target) { if (view.selected) frame_publish(frame); else frame_accept(frame); }
+    if (target) {
+        if (view.selected) {
+            if (!frame_publish(frame))
+                page_memory_block(view.building, "frame_publish", READER_ERROR_IMAGE_MEMORY);
+        } else {
+            frame_accept(frame);
+        }
+    }
     frame_trim();
 }
 static void layout_accept(void)

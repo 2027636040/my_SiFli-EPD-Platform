@@ -66,13 +66,17 @@ static int body_nav_event(void *user, int event, const char *name, const char *n
     return BOOK_OK;
 }
 
-static int read_body_navigation(epub *e, const epub_item *item)
+static int read_body_navigation_path(epub *e, const char *href, int ncx)
 {
     body_nav *v = bf_alloc(sizeof(*v));
     if (!v) return BOOK_NO_MEMORY;
-    v->e = e; v->base = item->href; v->ncx = item->ncx;
+    v->e = e; v->base = href; v->ncx = ncx;
     v->prefix = strlen(e->body_href);
-    int r = bf_xml_entry(&e->base, item->href, e->sink, body_nav_event, v);
+    int r = bf_xml_entry(&e->base, href, e->sink, body_nav_event, v);
     bf_free(v);
     return r;
+}
+static int read_body_navigation(epub *e, const epub_item *item)
+{
+    return read_body_navigation_path(e, item->href, (item->flags & EPUB_ITEM_NCX) != 0);
 }

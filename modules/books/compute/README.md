@@ -42,7 +42,7 @@ int book_compute_convert_at(const char *path, const book_sink_t *sink,
 | --- | --- |
 | `path` | 以 `\0` 结尾的源文件路径 |
 | `values[0]` | `wire_version = 6` |
-| `values[1]` | 会话私有内存预算，`0` 表示默认 `1 MiB`，硬上限 `1 MiB`（`NOTE` 模式下封顶 `512 KiB`，即 `BOOK_DOCUMENT_NOTE_BUDGET`） |
+| `values[1]` | 会话私有内存预算，`0` 表示默认 `1.75 MiB`，硬上限 `1.75 MiB`（`NOTE` 模式下封顶 `512 KiB`，即 `BOOK_DOCUMENT_NOTE_BUDGET`） |
 | `values[2..3]` | 插图最大目标宽高，`0` 默认 `684` / `1216` |
 | `values[4]` | 目标 `spine`（从 `0` 起始） |
 | `values[5]` | 请求的 `source_offset` / `anchor_byte` |
