@@ -63,11 +63,13 @@ void epd_app_back_button_layout(lv_obj_t *button, int32_t x, int32_t center_y);
 
 bool epd_app_text(lv_obj_t *label, const char *text);
 bool epd_app_status_text(lv_obj_t *label, const char *text);
+void epd_app_status_begin(void);
+void epd_app_status_end(void);
 ```
 
 - `epd_app_button()` 创建高对比度墨水屏按钮并自动加入最近的受管输入组。
 - `epd_app_text()` 内部缓存原文并做变更比对，避免内容未变时触发无效重绘。**返回 `false` 表示复制文本缓冲分配失败，此时应保留脏标记待下次重试。**
-- `epd_app_status_text()` 面向自动更新的状态标签，受局部刷新预算约束。
+- `epd_app_status_text()` 面向自动更新的状态标签，受局部刷新预算约束；若需批量更新高频状态/进度控件（如播放时钟与进度条）且不推进全局周期性全刷计数，可在 UI 线程成对包裹 `epd_app_status_begin()` 与 `epd_app_status_end()`。
 - 字体获取：`epd_app_font()`（正文）、`epd_app_font_role(role)`（`epd_font_role_t` 共 7 个独立角色 + 1 个别名：`EPD_FONT_BODY`、`EPD_FONT_SMALL`、`EPD_FONT_TITLE`、`EPD_FONT_CAPTION`、`EPD_FONT_TEMPERATURE`、`EPD_FONT_HEADLINE`、`EPD_FONT_SUBTITLE`，以及别名 `EPD_FONT_DISPLAY = EPD_FONT_TEMPERATURE`）、`epd_app_font_style(role, flags)`（组合 `EPD_FONT_STYLE_BOLD` / `EPD_FONT_STYLE_ITALIC`）。返回字体均由平台持有，切勿手动销毁。
 
 ## 轻提示、42 Hz 交互动画与休眠封面

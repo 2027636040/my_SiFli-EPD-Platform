@@ -74,11 +74,11 @@ description: ".sap 归档二进制帧结构、files.sha256 索引规范、设备
 
 ```powershell
 # 仅验证包格式、SHA-256、清单约束、私有符号黑名单与入口符号
-python tools/check_community_sap.py path/to/myapp.sap
+python tools/check_community_sap.py "C:/work/my app/output/myapp.sap"
 
-# 同时针对目标固件 exports.json 与目标板执行完整符号与 target 核验
-python tools/check_community_sap.py path/to/myapp.sap `
-  --exports path/to/epd-app-sdk/firmware/exports.json `
+# 在解压后的独立 epd-app-sdk 目录下针对 firmware/exports.json 与目标板执行完整核验
+python tools/check_community_sap.py "C:/work/my app/output/myapp.sap" `
+  --exports firmware/exports.json `
   --target sf32lb57-epd-gyd7n6_hcpu
 ```
 

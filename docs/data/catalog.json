@@ -3,7 +3,9 @@
     {
       "id": "getting-started",
       "title": "开始使用",
+      "titleEn": "Get Started",
       "description": "按角色选择入门路径：5 分钟用独立 App SDK 开发动态应用，或从源码编译并烧录平台固件。",
+      "descriptionEn": "Choose your onboarding track: build a dynamic app in 5 minutes with the standalone App SDK, or compile and flash platform firmware from source.",
       "groups": [
         "tutorials",
         "device"
@@ -12,7 +14,9 @@
     {
       "id": "guides",
       "title": "应用开发",
+      "titleEn": "Guides",
       "description": "面向动态应用开发者的任务型指南：工程结构、生命周期、界面输入、存储内存、平台服务与可运行示例。",
+      "descriptionEn": "Task-oriented guides for dynamic app developers: project layout, lifecycle, UI & input, storage & memory, platform services, and runnable examples.",
       "groups": [
         "development",
         "services"
@@ -21,7 +25,9 @@
     {
       "id": "reference",
       "title": "接口参考",
+      "titleEn": "Reference",
       "description": "单一事实来源的技术参考：自动同步的固件导出符号表、核心 C API、应用清单、SAP 格式、Portal HTTP API 与术语表。",
+      "descriptionEn": "Single-source-of-truth technical reference: auto-synced firmware export index, core C APIs, app manifest, SAP package spec, Portal HTTP API, and glossary.",
       "groups": [
         "api",
         "specs"
@@ -30,7 +36,9 @@
     {
       "id": "architecture",
       "title": "系统架构",
+      "titleEn": "Architecture",
       "description": "深入理解双核协同、HCPU 本地阅读渲染与墨水屏刷新快路径、记账内存模型与计算组件协议。",
+      "descriptionEn": "Deep dive into multi-core collaboration, HCPU-local reader rendering and E-Ink refresh fast paths, accounted memory governance, and compute wire protocols.",
       "groups": [
         "subsystems",
         "components"
@@ -39,7 +47,9 @@
     {
       "id": "troubleshooting",
       "title": "调试与排错",
+      "titleEn": "Troubleshooting",
       "description": "覆盖构建变体选择、串口与 Portal 诊断、安装器错误码字典、崩溃符号还原、恢复模式与高频 FAQ。",
+      "descriptionEn": "Build variant selection, serial & Web Portal diagnostics, installer error-code dictionary, crash symbolication, App Recovery Mode, and FAQs.",
       "groups": [
         "troubleshooting"
       ]
@@ -47,7 +57,9 @@
     {
       "id": "platform",
       "title": "固件与构建",
+      "titleEn": "Platform",
       "description": "面向平台固件与板级开发者：SCons 构建变体、发布打包与版本配套、平台导出表扩展与贡献指南。",
+      "descriptionEn": "For firmware and board developers: SCons build variants, release packaging & SDK pairing, platform export table extension, and contribution guidelines.",
       "groups": [
         "build",
         "contributing"
@@ -59,27 +71,37 @@
       "id": "tutorials",
       "section": "getting-started",
       "title": "快速入门",
+      "titleEn": "Quick Start",
       "description": "从零完成环境准备、应用构建推送或固件首次烧录。",
+      "descriptionEn": "Set up your environment, build and push your first dynamic app, or compile and flash firmware from scratch.",
       "documents": [
         [
           "getting-started/quick-start.md",
           "应用开发快速开始",
-          "使用便携式 epd-app-sdk 与 epd_dev.py 在 5 分钟内创建、编译并推送第一个动态应用。"
+          "使用便携式 epd-app-sdk 与 epd_dev.py 在 5 分钟内创建、编译并推送第一个动态应用。",
+          "App Development Quick Start",
+          "Create, compile, and push your first dynamic app in 5 minutes with the portable epd-app-sdk and epd_dev.py."
         ],
         [
           "getting-started/getting-started.md",
           "固件编译与首次烧录",
-          "面向平台固件开发者：初始化 SiFli-SDK、编译主固件与预装镜像并通过串口完成首次烧录与验收。"
+          "面向平台固件开发者：初始化 SiFli-SDK、编译主固件与预装镜像并通过串口完成首次烧录与验收。",
+          "Firmware Build & Initial Flash",
+          "For platform firmware developers: initialize SiFli-SDK, build main firmware and preload images, and flash over serial."
         ],
         [
           "getting-started/core-concepts.md",
           "平台核心概念",
-          "快速建立双核协作、动态应用模型、存储卷布局、记账内存与多语言机制的整体认知。"
+          "快速建立双核协作、动态应用模型、存储卷布局、记账内存与多语言机制的整体认知。",
+          "Core Platform Concepts",
+          "Understand multi-core division of labor, the dynamic app model, storage volume layout, accounted memory, and localization."
         ],
         [
           "getting-started/device-management.md",
           "设备连接与网页管理",
-          "通过设备 Web Portal、USB 读卡器与 epd_dev.py CLI 管理文件、应用、字体与诊断信息。"
+          "通过设备 Web Portal、USB 读卡器与 epd_dev.py CLI 管理文件、应用、字体与诊断信息。",
+          "Device Connectivity & Web Portal",
+          "Manage files, dynamic apps, fonts, and diagnostics via the on-device Web Portal, USB card reader, and epd_dev.py CLI."
         ]
       ]
     },
@@ -87,17 +109,23 @@
       "id": "device",
       "section": "getting-started",
       "title": "设备使用",
+      "titleEn": "Device Manuals",
       "description": "面向终端用户与测试人员的真机操作及官方应用说明。",
+      "descriptionEn": "On-device operation guides and official application manuals for end users and QA engineers.",
       "documents": [
         [
           "user/user-guide.md",
           "设备使用手册",
-          "开关机、桌面手势、系统设置、网络与网页管理、字体导入及固件更新指南。"
+          "开关机、桌面手势、系统设置、网络与网页管理、字体导入及固件更新指南。",
+          "Device User Guide",
+          "Power controls, launcher gestures, system settings, Wi-Fi & Web Portal management, font import, and firmware updates."
         ],
         [
           "user/application-guide.md",
           "内置与官方应用手册",
-          "书架、笔记、日历、内容看板、天气、AI 对话、音乐、图库与单词应用的使用说明。"
+          "书架、笔记、日历、内容看板、天气、AI 对话、音乐、图库与单词应用的使用说明。",
+          "Built-in & Official Apps Guide",
+          "User manual for Bookshelf, Notes, Calendar, Content Board, Weather, AI Chat, Music, Gallery, and Vocabulary apps."
         ]
       ]
     },
@@ -105,82 +133,114 @@
       "id": "development",
       "section": "guides",
       "title": "应用开发指南",
+      "titleEn": "App Development Guides",
       "description": "围绕具体开发目标组织的实用操作指南。",
+      "descriptionEn": "Practical task-focused guides covering every aspect of dynamic app engineering.",
       "documents": [
         [
           "development/first-application.md",
           "第一个动态应用",
-          "从模板初始化到真机运行，完整掌握应用结构、界面缩放、状态保存与推送验收。"
+          "从模板初始化到真机运行，完整掌握应用结构、界面缩放、状态保存与推送验收。",
+          "Your First Dynamic App",
+          "Walk through template initialization, project anatomy, UI scaling, checkpoint persistence, and on-device verification."
         ],
         [
           "development/application-development.md",
           "工程结构与开发工作流",
-          "独立 epd-app-sdk 与仓内开发双轨工作流、头文件地图、IDE 索引与符号核验。"
+          "独立 epd-app-sdk 与仓内开发双轨工作流、头文件地图、IDE 索引与符号核验。",
+          "Project Structure & Workflow",
+          "Dual-track workflow for standalone epd-app-sdk and in-repo builds, header map, IDE compile_commands, and import verification."
         ],
         [
           "development/application-lifecycle.md",
           "应用生命周期与后台服务",
-          "页面回调（ONSTART/ONRESUME/ONPAUSE/ONSTOP）、受管后台线程、UI 分步服务与留存策略。"
+          "页面回调（ONSTART/ONRESUME/ONPAUSE/ONSTOP）、受管后台线程、UI 分步服务与留存策略。",
+          "App Lifecycle & Background Services",
+          "Page callbacks (ONSTART/ONRESUME/ONPAUSE/ONSTOP), managed background workers, bounded UI steps, and retention policies."
         ],
         [
           "development/touch-ui.md",
           "界面、输入与系统集成",
-          "墨水屏控件规范、界面缩放、触摸与实体按键、全局输入法、通知、媒体会话与动态锁屏。"
+          "墨水屏控件规范、界面缩放、触摸与实体按键、全局输入法、通知、媒体会话与动态锁屏。",
+          "UI, Input & System Integration",
+          "E-Ink widget conventions, UI scale factors, touch & physical keys, global IME, notifications, media sessions, and lockscreen."
         ],
         [
           "development/multilingual.md",
           "多语言本地化",
-          "使用 i18n/strings.json、epd_get_str() 与动态语言切换构建中英文应用。"
+          "使用 i18n/strings.json、epd_get_str() 与动态语言切换构建中英文应用。",
+          "Multilingual Localization",
+          "Build localized Chinese/English dynamic apps with i18n/strings.json, epd_get_str(), type-safe formatters, and live locale switching."
         ],
         [
           "development/application-storage.md",
           "应用存储与持久化",
-          "Flash/TF 卷路径、安全原子提交、记录保存与拔卡会话保护。"
+          "Flash/TF 卷路径、安全原子提交、记录保存与拔卡会话保护。",
+          "App Storage & Persistence",
+          "Flash/TF volume paths, atomic file commits, versioned record persistence, and card-removal session guards."
         ],
         [
           "development/application-memory.md",
           "应用内存与资源准入",
-          "SRAM/PSRAM 分区预算、记账分配器、活动额度申请与低内存回收契约。"
+          "SRAM/PSRAM 分区预算、记账分配器、活动额度申请与低内存回收契约。",
+          "App Memory & Resource Admission",
+          "SRAM/PSRAM partition budgets, accounted allocators, activity work admission, and low-memory pressure reclamation."
         ],
         [
           "development/application-resources.md",
           "图像、图标与阅读字体",
-          "应用图标转换、受管公共图片组件与平台统一阅读字体接入。"
+          "应用图标转换、受管公共图片组件与平台统一阅读字体接入。",
+          "Images, Icons & Reader Fonts",
+          "App icon ezip conversion, managed shared image widgets, and unified platform reader font integration."
         ],
         [
           "development/http-client.md",
           "HTTPS 网络请求",
-          "在后台工作线程中使用同步及流式 HTTPS 客户端组件访问远程服务。"
+          "在后台工作线程中使用同步及流式 HTTPS 客户端组件访问远程服务。",
+          "HTTPS Client Requests",
+          "Perform synchronous and streaming HTTPS requests safely from background worker threads."
         ],
         [
           "development/content-handlers.md",
           "文件类型关联与内容交接",
-          "声明 file_extensions 与 file_volume，接入文件管理器与跨应用内容打开流程。"
+          "声明 file_extensions 与 file_volume，接入文件管理器与跨应用内容打开流程。",
+          "File Associations & Content Handoff",
+          "Declare file_extensions and file_volume to integrate with File Manager and cross-app content opening."
         ],
         [
           "development/board-templates.md",
           "内容看板模板与配置",
-          "编写符合复杂度边界的内容看板 JSON 布局，并接入设备端导入/导出与摘要卡片。"
+          "编写符合复杂度边界的内容看板 JSON 布局，并接入设备端导入/导出与摘要卡片。",
+          "Content Board Templates & Config",
+          "Author bounded JSON card layouts for Content Board and integrate on-device import/export and summary cards."
         ],
         [
           "development/managed-operations.md",
           "受管异步操作与冷状态",
-          "使用 epd_operation、资源动态扩容与冷状态检查点实现可取消、可恢复的重型任务。"
+          "使用 epd_operation、资源动态扩容与冷状态检查点实现可取消、可恢复的重型任务。",
+          "Managed Async Operations & Cold State",
+          "Build cancellable, resumable heavy tasks using epd_operation, dynamic quota expansion, and cold-state checkpoints."
         ],
         [
           "development/common-components.md",
           "公共源码组件",
-          "复用仓库内 HTTP、Markdown、阅读器与音频公共组件时的接入与打包边界。"
+          "复用仓库内 HTTP、Markdown、阅读器与音频公共组件时的接入与打包边界。",
+          "Shared Source Components",
+          "Integration rules and packaging boundaries when reusing in-repo HTTP, Markdown, reader, and audio source modules."
         ],
         [
           "development/code-examples.md",
           "可验证代码模式集",
-          "经过头文件核验的常用开发模式：页面缩放、配置保存、后台服务、HTTPS 与检查点。"
+          "经过头文件核验的常用开发模式：页面缩放、配置保存、后台服务、HTTPS 与检查点。",
+          "Verified Code Patterns",
+          "Compiler-checked C patterns for responsive UI scaling, record persistence, background HTTPS workers, and cold checkpoints."
         ],
         [
           "development/best-practices.md",
           "开发最佳实践",
-          "墨水屏交互、内存安全、线程模型、存储可靠性和多语言设计的生产级清单。"
+          "墨水屏交互、内存安全、线程模型、存储可靠性和多语言设计的生产级清单。",
+          "Development Best Practices",
+          "Production checklist for E-Ink UX, memory safety, threading discipline, storage durability, and localization."
         ]
       ]
     },
@@ -188,27 +248,37 @@
       "id": "services",
       "section": "guides",
       "title": "平台服务",
+      "titleEn": "Platform Services",
       "description": "接入系统统一托管的网络、AI、语音与电源能力。",
+      "descriptionEn": "Integrate system-managed networking, AI, speech, and power coordination capabilities.",
       "documents": [
         [
           "services/wifi.md",
           "网络服务与状态订阅",
-          "通过 network.h 检查连接状态、订阅网络变化事件，以及 WLAN 与蓝牙 PAN 切换策略。"
+          "通过 network.h 检查连接状态、订阅网络变化事件，以及 WLAN 与蓝牙 PAN 切换策略。",
+          "Network Service & Event Subscription",
+          "Query connectivity snapshots, subscribe to network events via network.h, and handle WLAN / Bluetooth PAN arbitration."
         ],
         [
           "services/ai-services.md",
           "AI 服务",
-          "零密钥接入平台托管 AI 服务、显式授权、请求预检、流式回调与联网搜索。"
+          "零密钥接入平台托管 AI 服务、显式授权、请求预检、流式回调与联网搜索。",
+          "AI Services",
+          "Access platform-managed AI models using device-managed credentials (no API key in the app), with explicit user consent, preflight checks, streaming callbacks, and web search."
         ],
         [
           "services/speech-services.md",
           "语音服务",
-          "接入语音输入面板、在线 ASR/TTS 流式会话、能力探针与录音接口。"
+          "接入语音输入面板、在线 ASR/TTS 流式会话、能力探针与录音接口。",
+          "Speech Services",
+          "Integrate the voice input panel, online streaming ASR/TTS sessions, capability probes, and PCM audio recording."
         ],
         [
           "services/power-management.md",
           "电源管理与休眠锁",
-          "在后台任务期间安全持有与释放休眠锁，响应关机/休眠刷新屏障与前台待机。"
+          "在后台任务期间安全持有与释放休眠锁，响应关机/休眠刷新屏障与前台待机。",
+          "Power Management & Sleep Locks",
+          "Acquire and release sleep locks safely in background workers, implement non-blocking flush() barriers, and adapt to standby states."
         ]
       ]
     },
@@ -216,37 +286,51 @@
       "id": "api",
       "section": "reference",
       "title": "应用接口参考",
+      "titleEn": "App C API Reference",
       "description": "面向动态应用公开的 C API、导出符号表与使用约束。",
+      "descriptionEn": "Public C APIs, firmware export tables, and usage contracts exposed to dynamic applications.",
       "documents": [
         [
           "reference/api-reference.md",
           "平台接口总览与导出规则",
-          "按模块速览全部公开头文件、486 个增量运行库导出符号范围与禁止导入的私有符号清单。"
+          "按模块速览全部公开头文件、486 个增量运行库导出符号范围与禁止导入的私有符号清单。",
+          "Platform API Overview & Export Rules",
+          "Module-by-module map of all 46 public headers, 486 runtime auto-exports, and blocked private memory symbols."
         ],
         [
           "reference/api-index.md",
           "导出符号与头文件索引",
-          "由构建脚本直接从仓库源码与公开头文件自动生成，保证与固件 RTM 导出表零漂移。"
+          "由构建脚本直接从仓库源码与公开头文件自动生成，保证与固件 RTM 导出表零漂移。",
+          "Exported Symbols & Header Index",
+          "Auto-generated directly from public headers and repository RTM_EXPORT tables with zero drift against firmware."
         ],
         [
           "reference/api-ui-controls.md",
           "界面控件与刷新 API",
-          "epd_app.h 提供的标题栏、按钮、返回键、文本更新、局部/全刷调度与横屏接口。"
+          "epd_app.h 提供的标题栏、按钮、返回键、文本更新、局部/全刷调度与横屏接口。",
+          "UI Controls & Refresh API",
+          "Headers, buttons, back navigation, text updates, partial/full E-Ink refresh scheduling, and orientation APIs in epd_app.h."
         ],
         [
           "reference/api-storage.md",
           "存储与文件 API",
-          "storage.h 与 storage_file.h 的卷信息、应用路径、原子提交、记录存取与会话校验接口。"
+          "storage.h 与 storage_file.h 的卷信息、应用路径、原子提交、记录存取与会话校验接口。",
+          "Storage & File API",
+          "Volume queries, app directory builders, atomic file commits, versioned records, and session guards in storage.h and storage_file.h."
         ],
         [
           "reference/api-network.md",
           "网络状态与事件 API",
-          "network.h 的连接快照、接口状态与网络事件订阅接口。"
+          "network.h 的连接快照、接口状态与网络事件订阅接口。",
+          "Network Status & Event API",
+          "Connectivity snapshots, active bearer queries, and network event subscription interfaces in network.h."
         ],
         [
           "reference/api-http.md",
           "HTTPS 客户端 API",
-          "modules/common/http 中 epd_http.h 与 epd_http_stream.h 的同步及流式 HTTPS 接口。"
+          "modules/common/http 中 epd_http.h 与 epd_http_stream.h 的同步及流式 HTTPS 接口。",
+          "HTTPS Client API",
+          "Synchronous and streaming HTTPS interfaces provided by epd_http.h and epd_http_stream.h in modules/common/http."
         ]
       ]
     },
@@ -254,27 +338,37 @@
       "id": "specs",
       "section": "reference",
       "title": "协议、格式与术语",
+      "titleEn": "Formats, Protocols & Glossary",
       "description": "机器可校验的数据格式、设备 HTTP 协议与平台统一术语。",
+      "descriptionEn": "Machine-verifiable package schemas, on-device HTTP endpoints, and standard platform terminology.",
       "documents": [
         [
           "reference/app-manifest.md",
           "应用清单（app.json）",
-          "源码字段（含 sleep_cover/widgets）、自动生成字段（含 target/build_id）、JSON Schema 约束与校验规则。"
+          "源码字段（含 sleep_cover/widgets）、自动生成字段（含 target/build_id）、JSON Schema 约束与校验规则。",
+          "App Manifest (app.json)",
+          "Source fields (including sleep_cover/widgets), package-injected fields (target/build_id), JSON Schema constraints, and validation rules."
         ],
         [
           "reference/sap-format.md",
           "SAP 安装包格式与预检",
-          ".sap 二进制封包结构、SHA-256 清单、Stage B 流式 ELF32 符号预检与离线校验工具。"
+          ".sap 二进制封包结构、SHA-256 清单、Stage B 流式 ELF32 符号预检与离线校验工具。",
+          "SAP Package Format & Preflight",
+          "Binary .sap container layout, SHA-256 integrity manifest, Stage B streaming ELF32 preflight, and offline verification tools."
         ],
         [
           "reference/portal-api.md",
           "设备 Portal HTTP API",
-          "设备网页与 epd_dev.py 使用的会话认证、/api/info、/api/apps、/api/package 与 /api/layout 协议规范。"
+          "设备网页与 epd_dev.py 使用的会话认证、/api/info、/api/apps、/api/package 与 /api/layout 协议规范。",
+          "Device Portal HTTP API",
+          "Session authentication and /api/info, /api/apps, /api/package, and /api/layout protocol specifications used by Web Portal and epd_dev.py."
         ],
         [
           "reference/glossary.md",
           "术语与缩写",
-          "平台核心概念、硬件核心、构建变体与动态应用相关标准术语表。"
+          "平台核心概念、硬件核心、构建变体与动态应用相关标准术语表。",
+          "Glossary & Abbreviations",
+          "Standard terminology across hardware cores, dynamic app runtime, memory governance, E-Ink refresh modes, and build variants."
         ]
       ]
     },
@@ -282,42 +376,58 @@
       "id": "subsystems",
       "section": "architecture",
       "title": "子系统架构",
+      "titleEn": "Core Subsystems",
       "description": "平台整体分层及六大核心子系统的运行原理与设计边界。",
+      "descriptionEn": "End-to-end layering, operating principles, and design boundaries across the six core platform subsystems.",
       "documents": [
         [
           "architecture/architecture.md",
           "系统架构总览",
-          "HCPU/ACPU/LCPU 分工、动态应用生态、刷新与内存边界及固件构建变体总览。"
+          "HCPU/ACPU/LCPU 分工、动态应用生态、刷新与内存边界及固件构建变体总览。",
+          "System Architecture Overview",
+          "HCPU/ACPU/LCPU division of labor, dynamic app ecosystem, refresh and memory boundaries, and firmware build variants."
         ],
         [
           "architecture/reading-architecture.md",
           "阅读引擎与异构计算",
-          "文档解析、字体字形、分页排版与 HCPU 本地 L8/A8 光栅化的协作流水线。"
+          "文档解析、字体字形、分页排版与 HCPU 本地 L8/A8 光栅化的协作流水线。",
+          "Reading Engine & Heterogeneous Compute",
+          "Collaborative pipeline spanning ACPU document parsing, glyph generation, and pagination with HCPU-local L8/A8 rasterization."
         ],
         [
           "architecture/application-runtime.md",
           "应用运行时与安装事务",
-          "模块加载引用计数、Stage B 预检、原子发布事务、跨卷数据恢复与导出表边界。"
+          "模块加载引用计数、Stage B 预检、原子发布事务、跨卷数据恢复与导出表边界。",
+          "App Runtime & Install Transactions",
+          "Dynamic module reference counting, Stage B ELF32 preflight, atomic publish transactions, cross-volume recovery, and export boundaries."
         ],
         [
           "architecture/memory-storage.md",
           "内存治理与存储体系",
-          "SRAM/PSRAM/Flash 分区、记账式内存作用域、资源准入余量、冷状态与双存储卷隔离。"
+          "SRAM/PSRAM/Flash 分区、记账式内存作用域、资源准入余量、冷状态与双存储卷隔离。",
+          "Memory Governance & Storage System",
+          "SRAM/PSRAM/Flash layout, accounted memory scopes, resource admission headroom, cold-state slots, and dual-volume isolation."
         ],
         [
           "architecture/display-input.md",
           "显示快路径、输入与调度",
-          "原生 L8/EPIC 条带渲染、L8 旁路直写、6 种刷新模式与 DU_FAST/A2、85.4 Hz Ring-LUT 动画与 HV/VCOM 保活。"
+          "原生 L8/EPIC 条带渲染、L8 旁路直写、6 种刷新模式与 DU_FAST/A2、85.4 Hz Ring-LUT 动画与 HV/VCOM 保活。",
+          "Display Fast Path, Input & Scheduling",
+          "Native L8/EPIC strip rendering, L8 direct bypass, 6 refresh modes with DU_FAST/A2, 85.4 Hz Ring-LUT animation, and HV/VCOM keep-alive."
         ],
         [
           "architecture/power-architecture.md",
           "电源状态机与恢复",
-          "锁屏、前台待机、空闲与深度休眠、外设挂起恢复、关机墙纸与唤醒恢复路径。"
+          "锁屏、前台待机、空闲与深度休眠、外设挂起恢复、关机墙纸与唤醒恢复路径。",
+          "Power State Machine & Resume",
+          "Screen lock, Foreground Standby, idle & deep sleep, peripheral suspend/resume, shutdown wallpaper, and wake recovery paths."
         ],
         [
           "architecture/network-audio.md",
           "网络、Portal 与音频",
-          "统一网络仲裁、Portal HTTP 控制面、软件混音、蓝牙音频与语音服务架构。"
+          "统一网络仲裁、Portal HTTP 控制面、软件混音、蓝牙音频与语音服务架构。",
+          "Networking, Portal & Audio",
+          "Unified WLAN/PAN arbitration, Portal HTTP control plane, software mixing, Bluetooth audio, and speech service architecture."
         ]
       ]
     },
@@ -325,32 +435,44 @@
       "id": "components",
       "section": "architecture",
       "title": "计算组件协议",
+      "titleEn": "Compute Component Protocols",
       "description": "随源码同步收录的阅读计算组件接口、内存预算与线协议。",
+      "descriptionEn": "Interfaces, memory budgets, and wire protocols for the reading compute components.",
       "documents": [
         [
           "components/document/README.md",
           "文档转换组件",
-          "TXT、Markdown、EPUB、MOBI 解压与解析线协议（v6）及内存边界。"
+          "TXT、Markdown、EPUB、MOBI 解压与解析线协议（v6）及内存边界。",
+          "Document Conversion Component",
+          "TXT, Markdown, EPUB, and MOBI decompression/parsing wire protocol (v6) and memory boundaries."
         ],
         [
           "components/font/README.md",
           "阅读字体组件",
-          "静态 TrueType 字体度量、字形生成、缓存预算与远程剖析线协议（v3）。"
+          "静态 TrueType 字体度量、字形生成、缓存预算与远程剖析线协议（v3）。",
+          "Reader Font Component",
+          "Static TrueType metrics, glyph rasterization, cache budgets, and remote profiling wire protocol (v3)."
         ],
         [
           "components/image/README.md",
           "阅读图像组件",
-          "嵌入式图像解码接口、资源预算与主机回归验证说明。"
+          "嵌入式图像解码接口、资源预算与主机回归验证说明。",
+          "Reader Image Component",
+          "Embedded book image decoding interfaces, memory budgets, and host regression verification."
         ],
         [
           "components/render/README.md",
           "页面合成组件",
-          "阅读页软件合成协议（RR v5 / 组件注册 v4）、HCPU 本地 L8 热点行混合快路径与暗色/单色渲染标志。"
+          "阅读页软件合成协议（RR v5 / 组件注册 v4）、HCPU 本地 L8 热点行混合快路径与暗色/单色渲染标志。",
+          "Page Composition Component",
+          "Reading page software composition protocol (RR v5 / registration v4), HCPU-local L8 hot-row blending, and dark/monochrome flags."
         ],
         [
           "components/data/README.md",
           "阅读数据组件",
-          "书签、批注与阅读进度数据结构及序列化规范。"
+          "书签、批注与阅读进度数据结构及序列化规范。",
+          "Reading Data Component",
+          "Data structures, CRC integrity, and serialization format for bookmarks, annotations, and reading progress."
         ]
       ]
     },
@@ -358,32 +480,44 @@
       "id": "troubleshooting",
       "section": "troubleshooting",
       "title": "诊断、排错与 FAQ",
+      "titleEn": "Diagnostics, Recovery & FAQ",
       "description": "面向应用与固件开发者的日常排障工具链、错误码速查与恢复流程。",
+      "descriptionEn": "Day-to-day diagnostic tooling, installer error-code reference, crash symbolication, and recovery workflows.",
       "documents": [
         [
           "troubleshooting/development-debugging.md",
           "日常调试与构建变体",
-          "区分 4 种固件变体、读取 epd_boot 启动横幅、使用 epd_dev.py logs/diag 与调试控制台。"
+          "区分 4 种固件变体、读取 epd_boot 启动横幅、使用 epd_dev.py logs/diag 与调试控制台。",
+          "Daily Debugging & Build Variants",
+          "Choose among the 4 firmware variants, inspect the epd_boot banner, and run epd_dev.py logs/diag and debug console commands."
         ],
         [
           "troubleshooting/troubleshooting.md",
           "问题排查与安装错误码字典",
-          "按现象快速定位构建、安装、网络、存储与内存问题，附完整 reason_code 错误码手册。"
+          "按现象快速定位构建、安装、网络、存储与内存问题，附完整 reason_code 错误码手册。",
+          "Troubleshooting & Installer Error Codes",
+          "Symptom-driven diagnosis across build, install, network, storage, and memory issues, with the complete reason_code dictionary."
         ],
         [
           "troubleshooting/dynamic-app-debugging.md",
           "崩溃取证与符号还原",
-          "使用 J-Link、GDB 与 .so.nostrip load_bias 定位动态应用硬故障与调用栈。"
+          "使用 J-Link、GDB 与 .so.nostrip load_bias 定位动态应用硬故障与调用栈。",
+          "Crash Forensics & Symbolication",
+          "Pinpoint dynamic app hard faults and call stacks using J-Link, GDB, and .so.nostrip with runtime load_bias."
         ],
         [
           "troubleshooting/recovery.md",
           "应用恢复模式与故障隔离",
-          "在动态应用导致无法进入桌面时启用恢复模式卸载异常包并恢复系统。"
+          "在动态应用导致无法进入桌面时启用恢复模式卸载异常包并恢复系统。",
+          "App Recovery Mode & Fault Isolation",
+          "Boot into App Recovery Mode to isolate and uninstall faulty dynamic packages when the launcher cannot start."
         ],
         [
           "troubleshooting/faq.md",
           "常见问题（FAQ）",
-          "环境配置、构建打包、API 使用、存储权限、多语言与版本升级高频问答。"
+          "环境配置、构建打包、API 使用、存储权限、多语言与版本升级高频问答。",
+          "Frequently Asked Questions (FAQ)",
+          "Answers to frequent questions on environment setup, packaging, blocked private symbols, storage, localization, and upgrades."
         ]
       ]
     },
@@ -391,22 +525,30 @@
       "id": "build",
       "section": "platform",
       "title": "固件构建与发布",
+      "titleEn": "Firmware Build & Release",
       "description": "完整固件编译、配置矩阵、DFU 打包与版本发布自动化。",
+      "descriptionEn": "Full firmware compilation, Kconfig matrix, TF-card DFU packaging, and automated release bundling.",
       "documents": [
         [
           "build/building.md",
           "固件与应用构建指南",
-          "SCons 全仓编译、动态应用构建、预装镜像生成、便携 SDK 产出与 TF 卡 DFU 打包。"
+          "SCons 全仓编译、动态应用构建、预装镜像生成、便携 SDK 产出与 TF 卡 DFU 打包。",
+          "Firmware & App Build Guide",
+          "Full-repo SCons compilation, dynamic app builds, preload image generation, portable SDK bundling, and TF DFU packaging."
         ],
         [
           "build/build-configuration.md",
           "构建配置与分区表",
-          "Kconfig 合并顺序、4 种构建变体、ptab.json 分区地址与 app-profile 构建溯源说明。"
+          "Kconfig 合并顺序、4 种构建变体、ptab.json 分区地址与 app-profile 构建溯源说明。",
+          "Build Configuration & Partition Table",
+          "Kconfig merge order, the 4 build variants, ptab.json partition map, and app-profile.json build provenance."
         ],
         [
           "build/release.md",
           "版本发布与配套打包",
-          "使用 build_release.py 一键产出校验版固件包与配套 epd-app-sdk，以及社区包验签流程。"
+          "使用 build_release.py 一键产出校验版固件包与配套 epd-app-sdk，以及社区包验签流程。",
+          "Release Bundling & SDK Pairing",
+          "Produce verified firmware bundles and paired epd-app-sdk archives with build_release.py, plus community .sap verification."
         ]
       ]
     },
@@ -414,22 +556,30 @@
       "id": "contributing",
       "section": "platform",
       "title": "平台扩展与贡献",
+      "titleEn": "Platform Extension & Contributing",
       "description": "向平台新增公开能力、维护板级适配与参与开源协作的工程规范。",
+      "descriptionEn": "Engineering standards for exposing new platform APIs, maintaining board support, and contributing upstream.",
       "documents": [
         [
           "contributing/platform-development.md",
           "扩展平台能力与导出规范",
-          "新增 RTM 导出接口、使用 gen_platform_exports.py、EPD_DEBUG_CONSOLE 门控与测试要求。"
+          "新增 RTM 导出接口、使用 gen_platform_exports.py、EPD_DEBUG_CONSOLE 门控与测试要求。",
+          "Extending Platform APIs & Exports",
+          "Add RTM_EXPORT symbols, run gen_platform_exports.py, enforce EPD_DEBUG_CONSOLE gating, and write host regression suites."
         ],
         [
           "contributing/sdk-board.md",
           "SDK 配套与板级适配",
-          "SiFli-SDK 固定提交同步机制、板级配置结构、屏幕与外设移植检查项。"
+          "SiFli-SDK 固定提交同步机制、板级配置结构、屏幕与外设移植检查项。",
+          "SiFli-SDK Pinning & Board Bring-Up",
+          "Pinned SiFli-SDK commit synchronization, board directory layout, and display/peripheral porting checklist."
         ],
         [
           "contributing/contributing.md",
           "参与贡献指南",
-          "社区动态应用贡献者与平台固件贡献者的提交流程、检查清单与问题反馈模板。"
+          "社区动态应用贡献者与平台固件贡献者的提交流程、检查清单与问题反馈模板。",
+          "Contributing Guide",
+          "Submission workflows, preflight checklists, and issue templates for community dynamic app authors and platform contributors."
         ]
       ]
     }

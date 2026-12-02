@@ -34,6 +34,7 @@ void epd_service_sleep_release(epd_service_t *service);
 当系统准备进入关机或存储交接时，平台会在 **UI 线程** 调用 `epd_app_background.flush()`：
 
 - **禁止在 `flush()` 中阻塞等待工作线程**；应只提交取消/落盘意图并唤醒 worker，如果数据尚未持久化完成则返回 `false`，待所有脏数据落盘后再在后续轮询中返回 `true`。
+- **向服务框架登记待写状态并处理停服排空**：接受新变更前应先获取 `epd_service_reclaim_hold()` 并调用 `epd_service_mark_dirty()` 登记待写版本；当收到 `STOP` 信号进入停服阶段后，`epd_service_sleep_acquire()` 会返回 `false`，此时必须通过 `epd_service_owner_acquire(service, true)` 切入清理作用域并持有 `epd_service_cleanup_hold()` 完成最后一次落盘，直至持久化成功后再退出。
 - 休眠期间平台仍会在原 UI 线程调度 `epd_service_ui_request()` 显式申请的有界维护步骤（保持墙纸不提交普通页面绘制），回调必须短小有界。
 
 ### 完整可编译示例
@@ -42,6 +43,7 @@ void epd_service_sleep_release(epd_service_t *service);
 #define LOG_TAG "pmapp"
 #include <stdbool.h>
 #include <stdint.h>
+#include <rtthread.h>
 #include <rtdbg.h>
 #include "services/app_service.h"
 #include "services/storage_file.h"
@@ -50,32 +52,94 @@ void epd_service_sleep_release(epd_service_t *service);
 
 static epd_service_t *g_service;
 static volatile bool g_dirty;
+static volatile bool g_saving;
 static uint32_t g_counter;
+static uint32_t g_saved_counter;
 
-static void save_snapshot(epd_service_t *service)
+/* 业务状态变更入口：持有 reclaim_hold 防止取消竞态，向框架登记 dirty 后唤醒后台 worker */
+bool pmapp_record_step(uint32_t delta)
+{
+    rt_enter_critical();
+    epd_service_t *svc = g_service;
+    rt_exit_critical();
+    if (!svc || !epd_service_reclaim_hold(svc)) {
+        return false; /* 服务未运行或已进入停止排空阶段，拒绝新业务写入 */
+    }
+    rt_enter_critical();
+    g_counter += delta;
+    g_dirty = true;
+    rt_exit_critical();
+
+    (void)epd_service_mark_dirty(svc);
+    epd_service_reclaim_release(svc);
+    epd_service_wake(svc);
+    return true;
+}
+
+static bool write_snapshot_payload(void)
 {
     char dir[STORAGE_PATH_MAX];
     char path[STORAGE_PATH_MAX];
-    if (!epd_service_sleep_acquire(service)) {
-        LOG_I("system sleeping or service stopping, defer save");
-        return;
-    }
+    rt_enter_critical();
+    uint32_t val = g_counter;
+    g_saving = true;
+    rt_exit_critical();
+
+    bool ok = false;
     /* storage_mkdirs 会把传入路径的最后一级也创建为目录，因此必须先对 "" 根目录调用 */
     if (storage_app_path(dir, sizeof(dir), "pmapp", STORAGE_APP_DATA, "") &&
         storage_mkdirs(dir) &&
         storage_app_path(path, sizeof(path), "pmapp", STORAGE_APP_DATA, "state.bin")) {
-        uint32_t val = g_counter;
-        if (storage_record_save(path, PMAPP_CFG_MAGIC, 1u, &val, sizeof(val))) {
+        ok = storage_record_save(path, PMAPP_CFG_MAGIC, 1u, &val, sizeof(val));
+    }
+
+    rt_enter_critical();
+    g_saving = false;
+    if (ok) {
+        g_saved_counter = val;
+        if (g_counter == g_saved_counter) {
             g_dirty = false;
         }
     }
-    /* 无论成功或失败，确保成对释放休眠锁 */
-    epd_service_sleep_release(service);
+    rt_exit_critical();
+    return ok;
+}
+
+static void save_snapshot(epd_service_t *service)
+{
+    /* 运行态优先持有普通休眠锁 */
+    if (epd_service_sleep_acquire(service)) {
+        (void)write_snapshot_payload();
+        epd_service_sleep_release(service);
+        return;
+    }
+    if (!epd_service_cancelled(service)) {
+        LOG_I("system sleeping, defer save until wakeup");
+        return;
+    }
+    /* 停服排空阶段：切入服务 cleanup 作用域并持有 cleanup_hold 完成最后一次持久化 */
+    epd_memory_owner_t scope = epd_service_owner_acquire(service, true);
+    if (scope == EPD_MEMORY_OWNER_INVALID) {
+        return;
+    }
+    epd_memory_owner_t prev = epd_memory_owner_enter(scope);
+    epd_memory_owner_release(scope);
+    if (prev == EPD_MEMORY_OWNER_INVALID) {
+        return;
+    }
+    if (epd_service_cleanup_hold(service)) {
+        (void)write_snapshot_payload();
+        epd_service_cleanup_release(service);
+    }
+    epd_memory_owner_leave(prev);
 }
 
 static void my_worker(epd_service_t *service)
 {
+    rt_enter_critical();
     g_service = service;
+    rt_exit_critical();
+
     while (!epd_service_cancelled(service)) {
         uint32_t ev = epd_service_wait(service, RT_TICK_PER_SECOND * 10);
         if (ev & EPD_SERVICE_STOP) {
@@ -85,17 +149,28 @@ static void my_worker(epd_service_t *service)
             save_snapshot(service);
         }
     }
-    if (g_dirty) {
+    /* 停服排空：配合框架 cleanup_hold 的 500 ms 退避窗口重试有界次数，确保已登记脏数据落盘 */
+    for (int attempt = 0; attempt < 3 && g_dirty && storage_app_available("pmapp"); ++attempt) {
         save_snapshot(service);
+        if (!g_dirty) {
+            break;
+        }
+        rt_thread_mdelay(500);
     }
+    rt_enter_critical();
     g_service = NULL;
+    rt_exit_critical();
 }
 
 static bool my_flush(void)
 {
-    if (g_dirty) {
-        if (g_service) {
-            epd_service_wake(g_service);
+    rt_enter_critical();
+    bool pending = g_dirty || g_saving;
+    epd_service_t *svc = g_service;
+    rt_exit_critical();
+    if (pending) {
+        if (svc) {
+            epd_service_wake(svc);
         }
         return false; /* 尚未落盘，非阻塞返回等待下轮确认 */
     }

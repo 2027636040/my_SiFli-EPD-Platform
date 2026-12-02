@@ -32,7 +32,7 @@ description: "设备端 Web Portal 提供给网页前端与 tools/epd_dev.py CLI
 
 ## 设备快照与应用查询
 
-::: note 并发互斥
+::: info 并发互斥
 当设备正在执行应用安装或卸载任务时（`app_installer_busy()`），`/api/info`、`/api/apps`、`/api/files`、`/api/file` 与 `/api/folders` 会返回 HTTP **`409 Conflict`**，以确保单工作线程优先服务 `/api/package` 状态轮询。
 :::
 
@@ -71,8 +71,11 @@ description: "设备端 Web Portal 提供给网页前端与 tools/epd_dev.py CLI
 }
 ```
 
-关键字段说明：
-- `target`、`abi`、`build_id`：供 `epd_dev.py push` 在上传前预检目标板与 ABI 匹配性。
+关键字段与校验分工说明：
+- `target`：**上传前主机预检字段**。`epd_dev.py push` 在上传前对比 `/api/info.target` 与 `.sap` 内 `app.json.target`，不匹配时直接在主机侧终止上传；设备端安装器也会二次校验并在不匹配时返回 `wrong_target`。
+- `abi`：**设备端解包校验字段**（当前固定为 `2`）。`epd_dev.py push` 上传前不拦截该字段；上传完成后由设备端 `app_sap.c` 校验，不兼容时返回 `reason_code: "incompatible_abi"`。
+- `build_id`：**固件构建溯源标识**（用于崩溃符号还原与固件配套核对），安装兼容性**不要求**应用包的 `build_id` 与设备 `build_id` 字面相等。
+- `GET /api/apps?id=<app_id>` 的 `version` 与 `volume`：**上传前主机预检字段**。若目标应用已安装，`epd_dev.py push` 要求本次目标卷与已安装卷一致且新包 `version` 严格大于已安装版本。
 - `boot_session`：每次启动生成的 8 位十六进制随机标识，与串口 `epd_boot:` 横幅一一对应。
 - `uptime`：单位为**分钟**；`battery.percent` 在电量暂不可读时可为 `null`。
 - `memory`：当内存快照成功时返回 2 项数组（索引 `0` 为 SRAM、索引 `1` 为 PSRAM，字段为 `total` / `available`）；快照失败时省略该键，不会返回空数组 `[]`。

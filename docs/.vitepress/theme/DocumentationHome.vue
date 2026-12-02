@@ -3,7 +3,49 @@ import { computed, onUnmounted, ref } from 'vue';
 import { useData, withBase } from 'vitepress';
 import SapBuddyHero from './SapBuddyHero.vue';
 
-const { frontmatter } = useData();
+const { frontmatter, lang } = useData();
+
+const isEn = computed(() => (lang.value || '').toLowerCase().startsWith('en'));
+
+const ui = computed(() => (isEn.value
+  ? {
+      specAria: 'Hardware and runtime baseline',
+      actionsAria: 'Quick start actions',
+      terminalAria: 'Three-step standalone app build commands',
+      copyBtn: 'Copy',
+      copiedBtn: 'Copied',
+      copyAria: 'Copy three-step build commands',
+      copiedAria: 'Commands copied',
+      c1: '# 1. Initialize a dynamic app from template',
+      c2: '# 2. Compile .so, verify imports, and pack .sap',
+      c3: '# 3. Push and hot-install via device Web Portal',
+      statExports: 'Firmware Exports',
+      statHeaders: 'Public Headers',
+      statPreflight: 'Stage B Preflight',
+      journeysEyebrow: 'Choose Your Track',
+      journeysTitle: 'Get Started by Role',
+      sectionsEyebrow: 'Complete Technical Reference',
+      sectionsTitle: 'Documentation Pillars'
+    }
+  : {
+      specAria: '硬件与运行时基线',
+      actionsAria: '快速开始',
+      terminalAria: '独立应用构建三步命令',
+      copyBtn: '复制命令',
+      copiedBtn: '已复制',
+      copyAria: '复制三步构建命令',
+      copiedAria: '已复制命令',
+      c1: '# 1. 初始化动态应用模板',
+      c2: '# 2. 编译 .so、核验导入符号并打包 .sap',
+      c3: '# 3. 通过设备 Portal 推送并热装到真机',
+      statExports: '固件导出符号',
+      statHeaders: '公开平台头',
+      statPreflight: 'Stage B 预检',
+      journeysEyebrow: '快速定位路径',
+      journeysTitle: '按角色快速进入',
+      sectionsEyebrow: '完整技术手册',
+      sectionsTitle: '文档体系导航'
+    }));
 
 const HERO_COMMANDS = [
   'python tools/epd_dev.py init myai --template ai --dir ./myai',
@@ -45,6 +87,9 @@ onUnmounted(() => {
 });
 
 const titleLines = computed(() => {
+  if (Array.isArray(frontmatter.value.hero?.titleLines) && frontmatter.value.hero.titleLines.length) {
+    return frontmatter.value.hero.titleLines;
+  }
   const raw = (frontmatter.value.hero?.name || 'SiFli EPD Platform 开发者文档').trim();
   const splitAt = raw.lastIndexOf(' ');
   return splitAt > 0 ? [raw.slice(0, splitAt), raw.slice(splitAt + 1)] : [raw];
@@ -60,7 +105,7 @@ const sectionIcons = ['rocket', 'layers', 'code', 'cpu', 'wrench', 'package'];
     <section class="home-hero-band" aria-labelledby="documentation-title">
       <div class="home-inner hero-grid">
         <div class="hero-copy">
-          <div class="hero-spec-strip" aria-label="硬件与运行时基线">
+          <div class="hero-spec-strip" :aria-label="ui.specAria">
             <span class="spec-item">SF32LB57</span>
             <span class="spec-sep" aria-hidden="true">/</span>
             <span class="spec-item">RT-Thread</span>
@@ -78,7 +123,7 @@ const sectionIcons = ['rocket', 'layers', 'code', 'cpu', 'wrench', 'package'];
             <SapBuddyHero class="hero-buddy" />
           </div>
           <p class="intro-tagline">{{ frontmatter.hero.tagline }}</p>
-          <nav class="documentation-actions" aria-label="快速开始">
+          <nav class="documentation-actions" :aria-label="ui.actionsAria">
             <a
               v-for="action in frontmatter.hero.actions"
               :key="action.link"
@@ -90,32 +135,32 @@ const sectionIcons = ['rocket', 'layers', 'code', 'cpu', 'wrench', 'package'];
           </nav>
         </div>
 
-        <aside class="hero-terminal" aria-label="独立应用构建三步命令">
+        <aside class="hero-terminal" :aria-label="ui.terminalAria">
           <div class="terminal-bar">
             <span class="terminal-dots" aria-hidden="true"><i></i><i></i><i></i></span>
             <span class="terminal-title">epd-app-sdk · PowerShell</span>
             <button
               type="button"
               class="terminal-copy-btn"
-              :aria-label="copied ? '已复制命令' : '复制三步构建命令'"
+              :aria-label="copied ? ui.copiedAria : ui.copyAria"
               @click="copyHeroCommands"
             >
-              {{ copied ? '已复制' : '复制命令' }}
+              {{ copied ? ui.copiedBtn : ui.copyBtn }}
             </button>
           </div>
-          <pre class="terminal-code"><code><span class="t-comment"># 1. 初始化动态应用模板</span>
+          <pre class="terminal-code"><code><span class="t-comment">{{ ui.c1 }}</span>
 <span class="t-cmd">python tools/epd_dev.py init myai --template ai --dir ./myai</span>
 
-<span class="t-comment"># 2. 编译 .so、核验导入符号并打包 .sap</span>
+<span class="t-comment">{{ ui.c2 }}</span>
 <span class="t-cmd">python tools/epd_dev.py build --dir ./myai --compile-commands</span>
 
-<span class="t-comment"># 3. 通过设备 Portal 推送并热装到真机</span>
+<span class="t-comment">{{ ui.c3 }}</span>
 <span class="t-cmd">python tools/epd_dev.py push myai/output/myai.sap `</span>
     --host 192.168.169.1 --volume sd --user admin</code></pre>
           <div class="terminal-stats">
-            <span><strong>{{ frontmatter.stats?.firmwareExports || '1,570' }}</strong> 固件导出符号</span>
-            <span><strong>{{ frontmatter.stats?.publicHeaders || 46 }}</strong> 公开平台头</span>
-            <span><strong>ABI v2</strong> Stage B 预检</span>
+            <span v-if="frontmatter.stats?.firmwareExports"><strong>{{ frontmatter.stats.firmwareExports }}</strong> {{ ui.statExports }}</span>
+            <span v-if="frontmatter.stats?.publicHeaders"><strong>{{ frontmatter.stats.publicHeaders }}</strong> {{ ui.statHeaders }}</span>
+            <span><strong>ABI v2</strong> {{ ui.statPreflight }}</span>
           </div>
         </aside>
       </div>
@@ -125,8 +170,8 @@ const sectionIcons = ['rocket', 'layers', 'code', 'cpu', 'wrench', 'package'];
     <section v-if="frontmatter.journeys" class="home-band band-surface" aria-labelledby="journeys-title">
       <div class="home-inner">
         <div class="band-header">
-          <span class="band-eyebrow">快速定位路径</span>
-          <h2 id="journeys-title">按角色快速进入</h2>
+          <span class="band-eyebrow">{{ ui.journeysEyebrow }}</span>
+          <h2 id="journeys-title">{{ ui.journeysTitle }}</h2>
         </div>
         <div class="card-grid four">
           <a
@@ -151,8 +196,8 @@ const sectionIcons = ['rocket', 'layers', 'code', 'cpu', 'wrench', 'package'];
     <section v-if="frontmatter.sections" class="home-band band-alt" aria-labelledby="sections-title">
       <div class="home-inner">
         <div class="band-header">
-          <span class="band-eyebrow">完整技术手册</span>
-          <h2 id="sections-title">文档体系导航</h2>
+          <span class="band-eyebrow">{{ ui.sectionsEyebrow }}</span>
+          <h2 id="sections-title">{{ ui.sectionsTitle }}</h2>
         </div>
         <div class="card-grid three">
           <div v-for="(sec, idx) in frontmatter.sections" :key="sec.link" class="doc-card static-card">

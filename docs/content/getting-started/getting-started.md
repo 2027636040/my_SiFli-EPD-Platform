@@ -71,7 +71,7 @@ scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=../boards 
 | `fs_root.bin` | `0x12B60000` | 4.375 MiB 内部 LittleFS 文件系统（带 `STORAGE_IMAGE=1` 时烧录） |
 | `dfu/dfu.bin` | `0x12FC0000` | TF 卡裸机 DFU 升级程序（256 KiB） |
 
-::: note 配套烧录与保留区
+::: info 配套烧录与保留区
 - `ER_IROM1.bin` 与 `ER_IROM2.bin` 必须取自同一次构建。
 - `0x12B1C000` 起的 16 KiB 为 BLE 配对保存区（`ble_store`），普通串口下载不擦写该区域。
 :::

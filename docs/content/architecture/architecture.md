@@ -9,7 +9,7 @@ SiFli EPD Platform 是面向 SiFli SF32LB57 墨水屏设备构建的嵌入式应
 - **主控与多核**：SF32LB57GYD7N6（HCPU 主核 + ACPU 计算协处理核 + LCPU 低功耗无线核）
 - **软件底座**：SiFli SDK 2.5.x、RT-Thread、LVGL 9、lwIP、LittleFS、CherryUSB
 - **显示面板**：684 × 1216 电子墨水屏（支持竖屏默认视图与动态横屏旋转）
-- **动态应用 ABI**：ABI v2，主固件 `main.elf` 共导出 1,570 个运行期符号（含 `app_runtime_exports.c` 486 项零代码膨胀增量运行库导出与 439 个公开头文件平台 API）
+- **动态应用 ABI**：ABI v2，主固件 `main.elf` 通过 `RTMSymTab` 导出平台公开头文件 API、RT-Thread/SDK 基础符号及 `app_runtime_exports.c` 零代码膨胀增量运行库导出（实时导出总数与明细由 [导出符号与头文件索引](../reference/api-index.md) 单源同步）
 
 ::: tip 相关术语
 不熟悉的专有术语和缩写可随时查阅[术语与缩写](../reference/glossary.md)。
@@ -17,7 +17,9 @@ SiFli EPD Platform 是面向 SiFli SF32LB57 墨水屏设备构建的嵌入式应
 
 ## 系统分层
 
-![SiFli EPD Platform 系统分层与异构协作](../../public/assets/system-architecture.svg)
+[![SiFli EPD Platform 系统分层与异构协作](../../public/assets/system-architecture.svg)](../../public/assets/system-architecture.svg)
+
+*提示：在小屏设备上可在框内左右滑动或直接在正文页面双指放大浏览细节，桌面与平板端亦可[在新标签页打开全尺寸矢量原图](../../public/assets/system-architecture.svg)查看。*
 
 | 层级 | 主要职责 | 核心源码目录 |
 | --- | --- | --- |

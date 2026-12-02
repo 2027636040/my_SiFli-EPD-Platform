@@ -34,7 +34,7 @@ description: "按模块速览全部公开头文件、486 个增量零膨胀运�
 
 ## 运行库导出范围（核心导出 + 486 项增量自动导出）
 
-主固件 `main.elf` `RTMSymTab` 共通过 `RTM_EXPORT` 导出 **1,570** 个符号，其中包括平台核心接口、RT-Thread / SiFli-SDK 导出，以及由 [gen_platform_exports.py](../../../tools/gen_platform_exports.py) 自动维护的 [app_runtime_exports.c](../../../src/ui/platform/app_runtime_exports.c)（486 项零代码膨胀增量导出）。**动态应用实际可用的完整导出清单以配套 `epd-app-sdk/firmware/exports.json` 为准**：
+主固件 `main.elf` 的 `RTMSymTab` 通过 `RTM_EXPORT` 导出平台核心接口、RT-Thread / SiFli-SDK 导出，以及由 [gen_platform_exports.py](../../../tools/gen_platform_exports.py) 自动维护的 [app_runtime_exports.c](../../../src/ui/platform/app_runtime_exports.c) 零代码膨胀增量导出（实时导出总数与符号明细统一由 [导出符号与头文件索引](api-index.md) 自动生成）。**动态应用实际可用的完整导出清单以配套 `epd-app-sdk/firmware/exports.json` 为准**：
 
 | 类别 | 固件实际导出范围 | 使用约束与未导出项 |
 | --- | --- | --- |

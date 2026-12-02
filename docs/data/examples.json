@@ -4,7 +4,9 @@
       "id": "hello",
       "template": "hello",
       "title": "触摸与状态示例",
+      "titleEn": "Touch & Checkpoint State Sample",
       "description": "最小动态应用模板：页面缩放、触摸反馈、子页返回、多语言与检查点状态恢复。",
+      "descriptionEn": "Minimal dynamic app template demonstrating UI scaling, touch feedback, subpage navigation, localization, and cold-state checkpoint recovery.",
       "source": "modules/hello/",
       "sdkTemplate": true
     },
@@ -12,7 +14,9 @@
       "id": "cfgdemo",
       "template": "cfgdemo",
       "title": "异步配置存储示例",
+      "titleEn": "Async Configuration Storage Sample",
       "description": "使用受管异步操作与 storage_record 持久化应用配置。",
+      "descriptionEn": "Persists application settings safely via managed asynchronous operations and storage_record.",
       "source": "modules/cfgdemo/",
       "sdkTemplate": true
     },
@@ -20,7 +24,9 @@
       "id": "memdemo",
       "template": "managed",
       "title": "标准受管应用示例",
+      "titleEn": "Standard Managed App Sample",
       "description": "公共图片、受管异步操作、资源额度动态扩容、取消结算与冷状态检查点。",
+      "descriptionEn": "Covers shared image loading, managed asynchronous operations, dynamic quota expansion, cancellation settlement, and cold-state checkpoints.",
       "source": "docs/examples/managed_app/",
       "sdkTemplate": true
     },
@@ -28,7 +34,9 @@
       "id": "aisum",
       "template": "ai",
       "title": "AI 摘要与语音朗读示例",
-      "description": "零密钥受管 AI 流式摘要、内容看板摘要发布与受控 TTS 语音朗读。",
+      "titleEn": "AI Summary & TTS Playback Sample",
+      "description": "使用设备托管凭据（应用内不存 API Key）的受管 AI 流式摘要、内容看板摘要发布与受控 TTS 语音朗读。",
+      "descriptionEn": "Demonstrates managed AI streaming summaries using device-managed credentials (no API key in the app), Content Board summary publishing, and controlled TTS playback.",
       "source": "docs/examples/ai_summary/",
       "sdkTemplate": true
     },
@@ -36,7 +44,9 @@
       "id": "managed_operation",
       "template": null,
       "title": "受管操作与常驻冷状态参考实现",
+      "titleEn": "Managed Operation & Resident Cold-State Reference",
       "description": "演示 epd_operation 状态机与固件常驻侧 epd_cold_state 落盘模式（由主机测试直接编译验证；动态应用持久化请改用 epd_checkpoint_*）。",
+      "descriptionEn": "Demonstrates the epd_operation state machine and resident-firmware epd_cold_state persistence (compiled by host regression suites; dynamic apps must use epd_checkpoint_* instead).",
       "source": "docs/examples/managed_operation/",
       "sdkTemplate": false
     }
@@ -45,61 +55,81 @@
     {
       "id": "netdemo",
       "title": "网络状态示例",
+      "titleEn": "Network Status Sample",
       "description": "受管后台服务监听网络事件并通过 UI 步进刷新页面。",
+      "descriptionEn": "Managed background service subscribing to network events and updating UI via bounded UI steps.",
       "source": "modules/netdemo/"
     },
     {
       "id": "books",
       "title": "书架",
+      "titleEn": "Bookshelf",
       "description": "TXT/Markdown/EPUB/MOBI 阅读、异构计算排版、本地 L8 渲染、朗读与 AI 伴读。",
+      "descriptionEn": "TXT/Markdown/EPUB/MOBI reader with heterogeneous layout compute, HCPU-local L8 rendering, TTS read-aloud, and AI reading assistant.",
       "source": "modules/books/"
     },
     {
       "id": "weather",
       "title": "天气",
+      "titleEn": "Weather",
       "description": "后台 HTTPS 定时拉取、自定义设置页与看板摘要发布。",
+      "descriptionEn": "Periodic background HTTPS weather fetching, custom settings page, and Content Board summary publishing.",
       "source": "modules/weather/"
     },
     {
       "id": "ai_demo",
       "title": "AI 对话",
+      "titleEn": "AI Chat",
       "description": "多模型流式对话、会话历史管理、联网搜索与语音交互。",
+      "descriptionEn": "Multi-model streaming chat, session history persistence, web search grounding, and voice interaction.",
       "source": "modules/ai_demo/"
     },
     {
       "id": "board",
       "title": "内容看板",
+      "titleEn": "Content Board",
       "description": "JSON 卡片布局引擎、设备端设置页导入导出与多服务摘要聚合。",
+      "descriptionEn": "JSON card layout engine, on-device template import/export, and multi-service summary aggregation.",
       "source": "modules/board/"
     },
     {
       "id": "calendr",
       "title": "日历",
+      "titleEn": "Calendar",
       "description": "年/月/周/日视图、农历与重复规则、常驻提醒与 ICS 导入导出。",
+      "descriptionEn": "Year/month/week/day views, lunar calendar and recurrence rules, persistent reminders, and ICS import/export.",
       "source": "modules/calendr/"
     },
     {
       "id": "gallery",
       "title": "图库",
+      "titleEn": "Gallery",
       "description": "TF 卡图片解码与浏览，声明 file_volume 卷绑定文件关联。",
+      "descriptionEn": "TF-card image decoding and browsing with file_volume-bound file extension associations.",
       "source": "modules/gallery/"
     },
     {
       "id": "music",
       "title": "音乐",
+      "titleEn": "Music",
       "description": "媒体会话、播放队列与 M3U8，支持 USB 读卡器切换时保留 Flash 播放。",
+      "descriptionEn": "Media session integration, playback queues, and M3U8 playlists with Flash playback retention during TF USB card-reader export.",
       "source": "modules/music/"
     },
     {
       "id": "notes",
       "title": "笔记",
+      "titleEn": "Notes",
       "description": "笔记本管理、正文编辑、图片/录音附件、语音转写与 AI 整理。",
+      "descriptionEn": "Notebook management, rich text editing, image and audio attachments, speech transcription, and AI summarization.",
       "source": "modules/notes/"
     },
     {
       "id": "words",
       "title": "单词",
+      "titleEn": "Vocabulary",
       "description": "本地词库检索、记忆学习曲线与学习进度记录。",
+      "descriptionEn": "Offline dictionary lookup, spaced-repetition learning curves, and study progress tracking.",
       "source": "modules/words/"
     }
   ]

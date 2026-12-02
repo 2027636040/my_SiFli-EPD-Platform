@@ -5,46 +5,24 @@ on:
     branches: [main]
     paths:
       - 'docs/**'
-      - 'modules/books/compute/README.md'
-      - 'modules/books/compute/assets/**'
-      - 'components/compute_reader_*/README.md'
-      - 'components/compute_reader_*/assets/**'
-      - 'components/compute_reading_data/README.md'
-      - 'components/compute_reading_data/assets/**'
-      - 'components/compute/include/*.h'
-      - 'src/platform/*.h'
-      - 'src/ui/platform/*.h'
-      - 'src/ui/platform/app_runtime_exports.c'
-      - 'src/services/*.h'
-      - 'src/services/net/*.h'
-      - 'src/ui/ui_settings.h'
-      - 'src/ui/apps/app_files.h'
-      - 'src/ui/apps/ui_ai_settings.h'
-      - 'src/ui/apps/ui_speech_settings.h'
-      - 'tools/check_app_imports.py'
-      - 'tools/app.schema.json'
+      - 'README.md'
+      - 'src/**'
+      - 'components/**'
+      - 'modules/**'
+      - 'boards/**'
+      - 'project/sf32lb57-epd-gyd7n6_hcpu/ptab.json'
+      - 'tools/**'
       - '.github/workflows/deploy-docs.yml'
   pull_request:
     paths:
       - 'docs/**'
-      - 'modules/books/compute/README.md'
-      - 'modules/books/compute/assets/**'
-      - 'components/compute_reader_*/README.md'
-      - 'components/compute_reader_*/assets/**'
-      - 'components/compute_reading_data/README.md'
-      - 'components/compute_reading_data/assets/**'
-      - 'components/compute/include/*.h'
-      - 'src/platform/*.h'
-      - 'src/ui/platform/*.h'
-      - 'src/ui/platform/app_runtime_exports.c'
-      - 'src/services/*.h'
-      - 'src/services/net/*.h'
-      - 'src/ui/ui_settings.h'
-      - 'src/ui/apps/app_files.h'
-      - 'src/ui/apps/ui_ai_settings.h'
-      - 'src/ui/apps/ui_speech_settings.h'
-      - 'tools/check_app_imports.py'
-      - 'tools/app.schema.json'
+      - 'README.md'
+      - 'src/**'
+      - 'components/**'
+      - 'modules/**'
+      - 'boards/**'
+      - 'project/sf32lb57-epd-gyd7n6_hcpu/ptab.json'
+      - 'tools/**'
       - '.github/workflows/deploy-docs.yml'
   workflow_dispatch:
 
@@ -63,6 +41,12 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: carlosperate/arm-none-eabi-gcc-action@v1
+        with:
+          version: '14.2.Rel1'
+          cache: true
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -71,11 +55,20 @@ jobs:
       - name: Install documentation dependencies
         working-directory: docs
         run: npm ci --no-fund --no-audit
-      - name: Check build tooling
+      - name: Check build tooling and schema contracts
         working-directory: docs
         run: npm test
-      - name: Collect component documentation and build
+      - name: Compile C documentation examples and run stop-time host regressions
         working-directory: docs
+        env:
+          DOCS_REQUIRE_C_CHECK: '1'
+        run: |
+          python3 scripts/check-c-examples.py
+          python3 scripts/test-power-example-host.py
+      - name: Collect component documentation, build, and run verification gates
+        working-directory: docs
+        env:
+          DOCS_REQUIRE_C_CHECK: '1'
         run: npm run build
       - uses: actions/upload-artifact@v4
         with:

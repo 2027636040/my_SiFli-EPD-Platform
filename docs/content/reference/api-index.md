@@ -8,15 +8,15 @@ description: "由文档构建流水线直接从仓库公开头文件、src/ 与 
 本页由 `docs/scripts/gen-api-index.mjs` 在构建阶段直接从平台公开头文件、`src/` 与 `components/` 的 `RTM_EXPORT` 声明及 `tools/check_app_imports.py` 自动生成，确保与固件真实导出契约零漂移。机器可读 JSON 版本同步发布于 `/api-index.json`。
 
 ::: info 与完整 `main.elf` 导出表的关系
-本页统计仅扫描本仓库跟踪源码（`src/` + `components/`），以便在无 `SiFli-SDK` 固件构建产物的 CI 环境中可确定性复现。完整链接后的固件 `main.elf`（以及独立 `epd-app-sdk` 内的 `firmware/exports.json`）除本页符号外，还包含 RT-Thread 内核与 SiFli-SDK 导出的底层符号（当前目标板 `RTMSymTab` 总计 **1,570** 项）。其中 `src/ui/platform/epd_app.c` 导出的 `lv_log_add` 在 `RELEASE_SLIM=1` 变体中因关闭 `CONFIG_LV_USE_LOG` 而不可用；最终构建与 Stage B 预检均以配套固件的 `exports.json` / `main.elf` 为准。
+本页统计仅扫描本仓库跟踪源码（`src/` + `components/`），以便在无 `SiFli-SDK` 固件构建产物的 CI 环境中可确定性复现。完整链接后的固件 `main.elf`（以及独立 `epd-app-sdk` 内的 `firmware/exports.json` 与文档受控基线 `docs/data/firmware-exports-baseline.json`）除本页符号外，还包含 RT-Thread 内核与 SiFli-SDK 导出的底层符号（当前目标板 `RTMSymTab` 总计 **1,573** 项）。其中 `src/ui/platform/epd_app.c` 导出的 `lv_log_add` 在 `RELEASE_SLIM=1` 变体中因关闭 `CONFIG_LV_USE_LOG` 而不可用；最终构建与 Stage B 预检均以配套固件的 `exports.json` / `main.elf` 为准。
 :::
 
 ## 统计概览
 
 | 指标 | 数量 | 说明 |
 | --- | ---: | --- |
-| 仓库 `RTM_EXPORT` 导出符号（`src/` + `components/`） | **1273** | `src/` 1227 项 + `components/` 46 项（其中 `epd_compute_pipe.h` 10 项，其余 36 项为仓内计算组件客户端导出；已排除未编译源与测试门控符号） |
-| 平台公开头文件可调用 API | **439** | 分布于 **46** 个已镜像的公开 `.h` 头文件（含 `epd_compute_pipe.h` 与外部数据符号） |
+| 仓库 `RTM_EXPORT` 导出符号（`src/` + `components/`） | **1276** | `src/` 1230 项 + `components/` 46 项（其中 `epd_compute_pipe.h` 10 项，其余 36 项为仓内计算组件客户端导出；已排除未编译源与测试门控符号） |
+| 平台公开头文件可调用 API | **442** | 分布于 **46** 个已镜像的公开 `.h` 头文件（含 `epd_compute_pipe.h` 与外部数据符号） |
 | 运行库增量自动导出（`app_runtime_exports.c`） | **486** | cJSON 4 + libc/POSIX/math 22 + LVGL v9 460（其余核心 LVGL/cJSON 符号由平台其他 `.c` 导出） |
 | 禁止导入的平台私有内存原语（`PRIVATE_MEMORY_IMPORTS`） | **32** | 平台内部记账结算与受信任上下文原语，构建期与 Stage B 预检强制拦截 |
 
@@ -24,11 +24,11 @@ description: "由文档构建流水线直接从仓库公开头文件、src/ 与 
 
 ### 应用入口、界面控件、输入与显示
 
-#### `platform/epd_app.h`（46）
+#### `platform/epd_app.h`（48）
 
 源码：`src/ui/platform/epd_app.h`
 
-`epd_app_animation_begin` · `epd_app_animation_end` · `epd_app_animation_ready` · `epd_app_back_button` · `epd_app_back_button_cb` · `epd_app_back_button_layout` · `epd_app_button` · `epd_app_centered_label` · `epd_app_clean_draw_buffer` · `epd_app_clear_cover` · `epd_app_defer_first_frame` · `epd_app_font` · `epd_app_font_role` · `epd_app_font_style` · `epd_app_header` · `epd_app_header_refresh` · `epd_app_icon` · `epd_app_input_back` · `epd_app_input_group` · `epd_app_input_listen` · `epd_app_input_unlisten` · `epd_app_label` · `epd_app_lut_load` · `epd_app_object_init` · `epd_app_open_font_install` · `epd_app_open_reading_fonts` · `epd_app_open_text_settings` · `epd_app_page_start_failed` · `epd_app_panel` · `epd_app_publish_cover_file` · `epd_app_publish_cover_l8` · `epd_app_publish_cover_poster` · `epd_app_reader_landscape` · `epd_app_refresh_can_prepare` · `epd_app_refresh_done` · `epd_app_refresh_submission` · `epd_app_request_full_refresh` · `epd_app_set_immersive` · `epd_app_set_lock_wallpaper` · `epd_app_set_recent_reading` · `epd_app_status` · `epd_app_status_text` · `epd_app_text` · `epd_app_toast` · `epd_app_ui_available` · `epd_app_ui_listen`
+`epd_app_animation_begin` · `epd_app_animation_end` · `epd_app_animation_ready` · `epd_app_back_button` · `epd_app_back_button_cb` · `epd_app_back_button_layout` · `epd_app_button` · `epd_app_centered_label` · `epd_app_clean_draw_buffer` · `epd_app_clear_cover` · `epd_app_defer_first_frame` · `epd_app_font` · `epd_app_font_role` · `epd_app_font_style` · `epd_app_header` · `epd_app_header_refresh` · `epd_app_icon` · `epd_app_input_back` · `epd_app_input_group` · `epd_app_input_listen` · `epd_app_input_unlisten` · `epd_app_label` · `epd_app_lut_load` · `epd_app_object_init` · `epd_app_open_font_install` · `epd_app_open_reading_fonts` · `epd_app_open_text_settings` · `epd_app_page_start_failed` · `epd_app_panel` · `epd_app_publish_cover_file` · `epd_app_publish_cover_l8` · `epd_app_publish_cover_poster` · `epd_app_reader_landscape` · `epd_app_refresh_can_prepare` · `epd_app_refresh_done` · `epd_app_refresh_submission` · `epd_app_request_full_refresh` · `epd_app_set_immersive` · `epd_app_set_lock_wallpaper` · `epd_app_set_recent_reading` · `epd_app_status` · `epd_app_status_begin` · `epd_app_status_end` · `epd_app_status_text` · `epd_app_text` · `epd_app_toast` · `epd_app_ui_available` · `epd_app_ui_listen`
 
 #### `platform/epd_widget.h`（4）
 
@@ -284,11 +284,11 @@ description: "由文档构建流水线直接从仓库公开头文件、src/ 与 
 
 `epd_record_close` · `epd_record_open` · `epd_record_pause` · `epd_record_pump` · `epd_record_recover` · `epd_record_resume` · `epd_record_status` · `epd_record_transcribe`
 
-#### `platform/epd_pcm_output.h`（4）
+#### `platform/epd_pcm_output.h`（5）
 
 源码：`src/platform/epd_pcm_output.h`
 
-`epd_pcm_output_cached_ms` · `epd_pcm_output_close` · `epd_pcm_output_open` · `epd_pcm_output_write`
+`epd_pcm_output_cached_ms` · `epd_pcm_output_close` · `epd_pcm_output_open` · `epd_pcm_output_open_channels` · `epd_pcm_output_write`
 
 #### `platform/epd_tls_config.h`（1）
 

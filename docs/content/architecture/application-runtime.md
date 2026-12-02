@@ -14,7 +14,7 @@ SiFli EPD Platform 的动态应用子系统基于 RT-Thread `dlmodule` 机制构
 
 平台通过两类符号供动态应用在运行时动态链接：
 
-1. **平台接口导出**：分布在 `src/` 与 `components/` 中的公开平台 API（共 439 个公开头文件导出符号，通过 `RTM_EXPORT` 注册，完整 `main.elf` 含 RT-Thread/SDK 总计 **1,570** 项）。
+1. **平台接口导出**：分布在 `src/` 与 `components/` 中的公开平台 API（通过 `RTM_EXPORT` 注册进主固件 `main.elf` `RTMSymTab`，实时统计与完整符号表见自动生成的 [导出符号与头文件索引](../reference/api-index.md)）。
 2. **标准运行库与图形库增量导出**：集中在 `src/ui/platform/app_runtime_exports.c`，由 `tools/gen_platform_exports.py` 维护，通过 `RTM_EXPORT` 增量导出 **486 个** LVGL v9、cJSON、libc、POSIX 与 libm 核心符号（另有常用核心 LVGL 与只读 cJSON 符号由 `epd_app.c` 等核心模块导出）。由于这些符号仅复用主固件已链接的函数地址表，不会产生额外的包装函数代码膨胀。
 
 同时，为了防止动态应用篡改平台记账归属或绕过受信任作用域治理，构建期工具（`tools/check_app_imports.py`、`tools/check_community_sap.py`）与设备端 Stage B 预检均明令拦截 **32 个平台内部记账结算与受信任上下文原语**（`PRIVATE_MEMORY_IMPORTS`，如 `epd_memory_init`、`epd_memory_credit_*`、`epd_memory_*_trusted`、`epd_activity_work_*_trusted`、`rt_thread_mem_context_set`、`rt_memheap_owner_transfer*`）。未记账的标准 libc `malloc`/`free` 则不纳入固件导出表；应用大块业务缓冲应统一通过 `epd_app_alloc(..., EPD_APP_PSRAM)` 分配。

@@ -65,10 +65,14 @@ python tools/epd_dev.py device-info --host 192.168.169.1 --user admin
 向维护者或社区反馈问题时，可使用 `epd_dev.py diag` 导出 JSON 诊断报告。`sanitize_diag()` 会按敏感键名（`password`、`secret`、`token`、`csrf`、`cookie`、`authorization`、`api_key`、`psk`、`credential` 等）递归剔除结构化 JSON 字段；**普通自由文本与原始串口输出按原样保留，公开发送前仍请人工浏览确认串口日志未打印私有信息**：
 
 ```powershell
-# 通过 Portal 采集（可选附带失败的上传任务 ID，如 up_01，以获取 reason_code 与 missing_symbol）
-python tools/epd_dev.py diag --host 192.168.169.1 --user admin --upload up_01 --output diag.json
+# 1. 默认通过 Portal 采集设备快照与已装应用诊断
+python tools/epd_dev.py diag --host 192.168.169.1 --user admin --output diag.json
 
-# 同时采集串口状态（加 --reboot 可在 TEST_DEBUG=1 或 DEBUG_CONSOLE=1 唤醒态下重启捕获 epd_boot 横幅；注意 DEBUG_CONSOLE=1 空闲为 LIGHT 睡眠会屏蔽 UART RX）
+# 2. 若需附带某次安装任务的 reason_code 与 missing_symbol，粘贴 epd_dev.py push 输出 JSON 中的 upload 字段值
+$UploadId = Read-Host "粘贴 epd_dev.py push 输出的 32 位十六进制 upload ID"
+python tools/epd_dev.py diag --host 192.168.169.1 --user admin --upload $UploadId --output diag.json
+
+# 3. 同时采集串口状态（加 --reboot 可在 TEST_DEBUG=1 或 DEBUG_CONSOLE=1 唤醒态下重启捕获 epd_boot 横幅；注意 DEBUG_CONSOLE=1 空闲为 LIGHT 睡眠会屏蔽 UART RX）
 python tools/epd_dev.py diag --host 192.168.169.1 --user admin --port COM9 --output diag.json
 ```
 

@@ -4,15 +4,47 @@ import { useData, useRoute, withBase } from 'vitepress';
 import DefaultTheme from 'vitepress/theme';
 
 const { Layout } = DefaultTheme;
-const { frontmatter, theme } = useData();
+const { frontmatter, theme, lang } = useData();
 const route = useRoute();
 
 const repository = 'https://github.com/OpenSiFli/SiFli-EPD-Platform';
 const STORAGE_KEY = 'epd-docs-sidebar-collapsed';
 
-const navSection = computed(() =>
-  theme.value.nav.find((entry) => entry.link === `/${frontmatter.value.section}/`)
-);
+const isEn = computed(() => (lang.value || '').toLowerCase().startsWith('en'));
+const homeHref = computed(() => (isEn.value ? '/en/' : '/'));
+
+const ui = computed(() => (isEn.value
+  ? {
+      home: 'Docs Home',
+      collapseSidebar: 'Collapse sidebar',
+      expandSidebar: 'Expand sidebar',
+      filterPlaceholder: 'Filter sidebar…',
+      filterAria: 'Filter sidebar navigation',
+      clearFilterAria: 'Clear sidebar filter',
+      breadcrumbAria: 'Breadcrumb',
+      machineAria: 'Machine-readable indexes',
+      backToTop: 'Back to top',
+      llmsTxt: '/en/llms.txt',
+      llmsFullTxt: '/en/llms-full.txt'
+    }
+  : {
+      home: '文档首页',
+      collapseSidebar: '收起侧边导航栏',
+      expandSidebar: '展开侧边导航栏',
+      filterPlaceholder: '过滤目录…',
+      filterAria: '过滤侧边栏目录',
+      clearFilterAria: '清除过滤条件',
+      breadcrumbAria: '当前位置',
+      machineAria: '机器可读索引',
+      backToTop: '返回顶部',
+      llmsTxt: '/llms.txt',
+      llmsFullTxt: '/llms-full.txt'
+    }));
+
+const navSection = computed(() => {
+  const prefix = isEn.value ? '/en' : '';
+  return theme.value.nav?.find((entry) => entry.link === `${prefix}/${frontmatter.value.section}/`);
+});
 
 const showTop = ref(false);
 const sidebarCollapsed = ref(false);
@@ -169,17 +201,17 @@ const scrollTop = () => {
     <template #sidebar-nav-before>
       <div class="sidebar-toolbar">
         <div class="sidebar-toolbar-row">
-          <a class="sidebar-home" :href="withBase('/')">
+          <a class="sidebar-home" :href="withBase(homeHref)">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M19 12H5M12 19l-7-7 7-7" />
             </svg>
-            <span>文档首页</span>
+            <span>{{ ui.home }}</span>
           </a>
           <button
             type="button"
             class="sidebar-collapse-btn"
-            title="收起侧边导航栏"
-            aria-label="收起侧边导航栏"
+            :title="ui.collapseSidebar"
+            :aria-label="ui.collapseSidebar"
             @click="toggleSidebar"
           >
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -196,14 +228,14 @@ const scrollTop = () => {
             type="text"
             inputmode="search"
             class="sidebar-filter-input"
-            placeholder="过滤目录…"
-            aria-label="过滤侧边栏目录"
+            :placeholder="ui.filterPlaceholder"
+            :aria-label="ui.filterAria"
           />
           <button
             v-if="filterQuery"
             type="button"
             class="sidebar-filter-clear"
-            aria-label="清除过滤条件"
+            :aria-label="ui.clearFilterAria"
             @click="clearFilter"
           >
             ×
@@ -213,8 +245,8 @@ const scrollTop = () => {
     </template>
 
     <template #doc-before>
-      <nav v-if="navSection" class="document-breadcrumb" aria-label="当前位置">
-        <a :href="withBase('/')">文档首页</a>
+      <nav v-if="navSection" class="document-breadcrumb" :aria-label="ui.breadcrumbAria">
+        <a :href="withBase(homeHref)">{{ ui.home }}</a>
         <span class="crumb-sep" aria-hidden="true">›</span>
         <a :href="withBase(navSection.link)">{{ navSection.text }}</a>
         <template v-if="frontmatter.groupTitle && frontmatter.sourcePath">
@@ -242,9 +274,9 @@ const scrollTop = () => {
           <span class="repo-ext" aria-hidden="true">↗</span>
         </a>
       </div>
-      <div class="documentation-machine-links" aria-label="机器可读索引">
-        <a :href="withBase('/llms.txt')">llms.txt</a>
-        <a :href="withBase('/llms-full.txt')">llms-full.txt</a>
+      <div class="documentation-machine-links" :aria-label="ui.machineAria">
+        <a :href="withBase(ui.llmsTxt)">llms.txt</a>
+        <a :href="withBase(ui.llmsFullTxt)">llms-full.txt</a>
         <a :href="withBase('/api-index.json')">api-index.json</a>
         <a :href="withBase('/schema/app.schema.json')">schema</a>
       </div>
@@ -255,8 +287,8 @@ const scrollTop = () => {
         v-show="sidebarCollapsed && hasSidebarLayout"
         type="button"
         class="sidebar-expand-fab"
-        title="展开侧边导航栏"
-        aria-label="展开侧边导航栏"
+        :title="ui.expandSidebar"
+        :aria-label="ui.expandSidebar"
         @click="toggleSidebar"
       >
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -267,8 +299,8 @@ const scrollTop = () => {
         v-show="showTop"
         type="button"
         class="back-to-top"
-        title="返回顶部"
-        aria-label="返回顶部"
+        :title="ui.backToTop"
+        :aria-label="ui.backToTop"
         @click="scrollTop"
       >
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

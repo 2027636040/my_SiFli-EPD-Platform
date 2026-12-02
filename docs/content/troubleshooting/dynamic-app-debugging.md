@@ -22,7 +22,7 @@ description: "保留发布符号（main.elf 与 .so.nostrip），通过 J-Link �
 | 私有库未剥离符号 | `<app-dir>/output/<lib>.so.nostrip` | 对应私有库 `output/<lib>.so.nostrip` |
 | 应用安装包 | `<app-dir>/output/<id>.sap` | `project/build_sf32lb57-epd-gyd7n6_hcpu/app-packages/<id>.sap` |
 
-::: note 关于 `RELEASE_SLIM=1` 固件
+::: info 关于 `RELEASE_SLIM=1` 固件
 `RELEASE_SLIM=1` 裁剪了 HAL/LVGL 断言与日志字符串，但构建输出的 `main.elf` 仍包含完整调试符号，离线 J-Link/GDB 还原流程完全一致。
 :::
 

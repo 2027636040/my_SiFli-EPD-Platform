@@ -2,26 +2,31 @@
   {
     "source": "modules/books/compute/README.md",
     "page": "components/document/README.md",
-    "label": "文档转换"
+    "label": "文档转换",
+    "labelEn": "Document Conversion"
   },
   {
     "source": "components/compute_reader_font/README.md",
     "page": "components/font/README.md",
-    "label": "阅读字体"
+    "label": "阅读字体",
+    "labelEn": "Reader Font"
   },
   {
     "source": "components/compute_reader_image/README.md",
     "page": "components/image/README.md",
-    "label": "阅读图像"
+    "label": "阅读图像",
+    "labelEn": "Reader Image"
   },
   {
     "source": "components/compute_reader_render/README.md",
     "page": "components/render/README.md",
-    "label": "页面合成"
+    "label": "页面合成",
+    "labelEn": "Page Composition"
   },
   {
     "source": "components/compute_reading_data/README.md",
     "page": "components/data/README.md",
-    "label": "阅读数据"
+    "label": "阅读数据",
+    "labelEn": "Reading Data"
   }
 ]

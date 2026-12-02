@@ -79,7 +79,7 @@ scons -C modules APPS=hello,notes -j8
 | `platform/epd_app_font.h` / `platform/epd_reader_font.h` / `platform/app_image.h` / `platform/epd_image.h` | 阅读字体、公共 EZIP 图片与硬件 JPEG/EPIC/EZIP 加速 |
 | `platform/epd_system.h` / `platform/epd_sound.h` / `platform/epd_lock.h` / `services/frontlight.h` / `ui_settings.h` | 通知、媒体会话、音量提示音、前光控制、动态锁屏与系统设置查询 |
 | `platform/epd_file_picker.h` / `platform/epd_date_picker.h` / `platform/epd_calendar.h` / `platform/epd_reminder.h` | 系统文件选择器、日期选择器、日历计算与常驻提醒 |
-| `platform/epd_ai.h` / `platform/epd_speech.h` / `platform/epd_record.h` / `platform/epd_pcm_output.h` / `platform/epd_tls_config.h` | 零密钥托管 AI、在线 ASR/TTS、录音、PCM 输出与 TLS 时间配置 |
+| `platform/epd_ai.h` / `platform/epd_speech.h` / `platform/epd_record.h` / `platform/epd_pcm_output.h` / `platform/epd_tls_config.h` | 使用设备托管凭据（应用不存 API Key）的受管 AI、在线 ASR/TTS、录音、PCM 输出与 TLS 时间配置 |
 | `platform/epd_activity_work.h` / `platform/epd_compute.h` / `platform/epd_render_profile.h` | 大块任务资源准入、跨核计算客户端与渲染耗时采样 |
 | `platform/app_content.h` / `platform/epd_app_library.h` | 文件内容交接与私有库 `codecs/<lib>.so` 加载 |
 | `services/app_service.h` | 受管后台服务、事件等待、休眠锁与看板摘要发布 |
@@ -88,7 +88,7 @@ scons -C modules APPS=hello,notes -j8
 
 ### 运行库自动导出与二进制兼容规则
 
-1. **运行库增量导出（486 符号）**：主固件 `main.elf` `RTMSymTab` 总计导出 **1,570** 个符号；其中 [app_runtime_exports.c](../../../src/ui/platform/app_runtime_exports.c) 零代码膨胀增量导出了 486 个 LVGL v9 控件/绘图 API、只读 cJSON 助手与 libc/POSIX/math 函数（完整可用列表见 [导出符号与头文件索引](../reference/api-index.md) 与 `epd-app-sdk/firmware/exports.json`）。
+1. **运行库增量导出**：主固件 `main.elf` 的 `RTMSymTab` 汇集了平台核心 API 与 RT-Thread/SDK 导出，其中 [app_runtime_exports.c](../../../src/ui/platform/app_runtime_exports.c) 零代码膨胀增量导出了常用 LVGL v9 控件/绘图 API、只读 cJSON 助手与 libc/POSIX/math 函数（实时导出计数与完整可用列表见 [导出符号与头文件索引](../reference/api-index.md) 与 `epd-app-sdk/firmware/exports.json`）。
 2. **`build_id` 溯源与跨版本兼容**：[tools/app_profile.py](../../../tools/app_profile.py) 对包含 `platform_commit`、`sdk_commit`、编译器与参数、`rtconfig.h`/`cconfig.h`、56 个公开 `.h` 及计算组件接口的完整 profile 计算 `build_id`（同提交下的 `release`、`DEBUG_CONSOLE=1` 与 `TEST_DEBUG=1` 共享同一 `build_id`）。固件升级后存量 `.sap` 的兼容性由 `abi == 2`、`target` 核对与 Stage B 符号解析保障，不要求 `build_id` 逐字一致。
 3. **三道符号安全防线**：
    - 构建期：`epd_dev.py build` / `tools/check_app_imports.py` 对照 `exports.json`（或 `main.elf`）拦截未导出符号与 32 个平台内部记账结算/受信任上下文原语；

@@ -44,11 +44,11 @@ python tools/epd_dev.py push "C:/work/myapp/output/myapp.sap" `
   --volume sd `
   --user admin
 
-# 3. 导出零凭据脱敏诊断 JSON（自动剥离密码、Token、CSRF、Cookie 与 API Key；也可传 --port COM9 附加串口日志采集）
+# 3. 导出结构化脱敏诊断 JSON（按键名过滤 password/token/csrf/cookie/api_key 等结构化字段；自由文本与原始串口日志原样保留，公开分享前请人工复核）
 python tools/epd_dev.py diag --host 192.168.169.1 --user admin --output diag.json
 ```
 
-::: note 安装期间的并发提示
+::: info 安装期间的并发提示
 设备正在安装或卸载应用期间，Portal 会对 `/api/info`、`/api/apps` 和文件接口返回 HTTP `409`，优先保障安装进度轮询；待安装完成后即可恢复查询。
 :::
 

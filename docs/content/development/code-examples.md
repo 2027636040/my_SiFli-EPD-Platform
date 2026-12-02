@@ -237,6 +237,32 @@ static bool http_is_cancelled(void *user)
     return epd_service_cancelled((epd_service_t *)user);
 }
 
+/* 按完整 UTF-8 码点边界截断至 <= 95 字节有效文本，防止多字节中文在末尾被截成半个字符 */
+static void format_utf8_summary(char *dst, size_t cap, const char *src)
+{
+    if (!dst || cap == 0) return;
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
+    size_t max_len = cap - 1u;
+    if (max_len > 95u) max_len = 95u;
+    size_t n = 0;
+    while (src[n] != '\0' && n < max_len) {
+        n++;
+    }
+    if (src[n] != '\0' && ((unsigned char)src[n] & 0xC0u) == 0x80u) {
+        while (n > 0 && ((unsigned char)src[n - 1] & 0xC0u) == 0x80u) {
+            n--;
+        }
+        if (n > 0) n--; /* 退回被截断多字节字符的起始字节 */
+    }
+    for (size_t i = 0; i < n; i++) {
+        dst[i] = (src[i] == '\r' || src[i] == '\n') ? ' ' : src[i];
+    }
+    dst[n] = '\0';
+}
+
 static void fetch_remote_summary(epd_service_t *service)
 {
     if (!network_ready()) {
@@ -258,8 +284,9 @@ static void fetch_remote_summary(epd_service_t *service)
     epd_http_response_t resp = {0};
 
     if (epd_http_perform(&req, &resp) && resp.status == 200 && resp.body) {
-        /* 平台摘要上限 95 字节有效 UTF-8：实际业务应先解析出精简摘要再发布 */
-        epd_service_publish_summary(service, resp.body);
+        char summary[96];
+        format_utf8_summary(summary, sizeof(summary), resp.body);
+        epd_service_publish_summary(service, summary);
         epd_service_ui_request(service, 0u);
     } else {
         LOG_W("request failed status=%d stage=%s detail=%d",

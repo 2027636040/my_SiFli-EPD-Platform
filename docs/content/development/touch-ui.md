@@ -171,6 +171,7 @@ static void drain_media_commands(epd_service_t *service)
 3. 用户触发解锁动作时，在 UI 线程调用 `epd_lock_unlock()` 请求系统退出锁屏；解锁将在当前回调返回后的主循环中执行，随后应用按正常页面生命周期走 `ONPAUSE` → `ONSTOP`。
 
 ```c
+#include "lvgl.h"
 #include "platform/epd_lock.h"
 
 static void on_unlock_pressed(lv_event_t *e)

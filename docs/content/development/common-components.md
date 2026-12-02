@@ -18,7 +18,7 @@ description: "了解仓库内可复用的 Markdown、阅读器、HTTPS 源码组
 | 阅读器通用视图 | 仓内源码组件（`modules/common/reader`） | `modules/common/reader/reader.h` |
 | 受管工作清理与低内存重试助手 | 仅头文件工具（`modules/common/`） | `app_work.h`、`app_cleanup.h`、`memory_retry.h` |
 | 跨核计算客户端 | 固件导出 | `platform/epd_compute.h` |
-| PCM 音频输出 | 固件导出（4 个基础函数） | `platform/epd_pcm_output.h` |
+| PCM 音频输出 | 固件导出（5 个基础函数） | `platform/epd_pcm_output.h` |
 
 ## 一、Markdown 解析组件（`modules/common/markdown`）
 
@@ -82,9 +82,9 @@ static bool parse_markdown(const char *text, size_t len)
 
 ## 五、PCM 音频输出（`platform/epd_pcm_output.h`）
 
-面向动态应用导出的 4 个基础接口为：`epd_pcm_output_open()`、`epd_pcm_output_write()`、`epd_pcm_output_cached_ms()` 与 `epd_pcm_output_close()`（注：头文件中 `epd_pcm_output_open_controlled()` 等受控变体仅供常驻语音服务内部使用，未向动态模块导出）：
+面向动态应用导出的 5 个基础接口为：`epd_pcm_output_open()`、`epd_pcm_output_open_channels()`、`epd_pcm_output_write()`、`epd_pcm_output_cached_ms()` 与 `epd_pcm_output_close()`（注：头文件中 `epd_pcm_output_open_controlled()` 等受控变体仅供常驻语音服务内部使用，未向动态模块导出）：
 
-- 在单一供数线程串行调用 `open` / `write` / `close`，输入为指定采样率的有符号 16 位单声道 PCM。
+- 在单一供数线程串行调用 `open`（单声道）或 `open_channels`（`1` 单声道或 `2` 交错立体声）/ `write` / `close`，输入为指定采样率的有符号 16 位 PCM。
 - `epd_pcm_output_write()` 返回已接受字节数：`0` 表示缓存已满需保留原数据稍后重试，`-1` 表示输出挂起，`-2` 表示参数/状态无效。
 - 与系统语音服务共享音频通道时，请配合 [媒体会话](touch-ui.md#六媒体会话platformepd_systemh) 协调暂停与恢复。
 

@@ -8,7 +8,7 @@
 
 ## 一、增量文件签名（FNV-1a）
 
-公共头文件为 [include/epd_reading_data.h](include/epd_reading_data.h)。调用 `epd_reading_data_create()` 不会阻塞等待计算槽位；首次执行非空哈希时才通过可取消的 `epd_compute_open_wait()` 申请准入，同一客户端可连续处理多个存储分块直至显式关闭：
+公共头文件为仓内组件头 [include/epd_reading_data.h](include/epd_reading_data.h)（供仓内模块通过 `CPPPATH` 引入 `components/compute_reading_data/include` 编译使用；该专用头未镜像进独立便携包 `epd-app-sdk`）。调用 `epd_reading_data_create()` 不会阻塞等待计算槽位；首次执行非空哈希时才通过可取消的 `epd_compute_open_wait()` 申请准入，同一客户端可连续处理多个存储分块直至显式关闭：
 
 ```c
 #include <stdbool.h>
@@ -16,20 +16,25 @@
 #include "epd_reading_data.h"
 #include "services/storage_file.h"
 
-static bool compute_book_signature(const char *path, uint32_t *out_sig)
+typedef struct {
+    epd_reading_data_t client; /* 由寿命长于单次调用的任务上下文持有，确保关闭重试不丢句柄 */
+} book_sig_ctx_t;
+
+static bool compute_book_signature(book_sig_ctx_t *ctx, const char *path, uint32_t *out_sig)
 {
-    epd_reading_data_t client = NULL;
-    if (epd_reading_data_create(EPD_COMPUTE_BACKGROUND, &client) != EPD_COMPUTE_OK) {
+    if (!ctx->client &&
+        epd_reading_data_create(EPD_COMPUTE_BACKGROUND, &ctx->client) != EPD_COMPUTE_OK) {
         return false;
     }
-    /* 在开始哈希前可将 client 发布给任务取消持有者以便调用 epd_reading_data_cancel(client) */
-    bool ok = storage_file_signature_with(path, out_sig,
-                                          epd_reading_data_signature_update, client);
-    /* 工作线程与取消调用方均退出后关闭会话；若返回非 EPD_COMPUTE_OK 须保留 client 供后续重试关闭 */
-    if (epd_reading_data_close(&client) != EPD_COMPUTE_OK) {
-        return false;
-    }
-    return ok;
+    /* 在开始哈希前可将 ctx->client 发布给任务取消持有者以便调用 epd_reading_data_cancel(ctx->client) */
+    return storage_file_signature_with(path, out_sig,
+                                       epd_reading_data_signature_update, ctx->client);
+}
+
+static bool close_book_sig_ctx(book_sig_ctx_t *ctx)
+{
+    /* 工作线程与取消调用方均退出后调用：成功时置空 ctx->client；传输忙失败时原样保留 ctx->client 供后续轮询重试 */
+    return epd_reading_data_close(&ctx->client) == EPD_COMPUTE_OK;
 }
 ```
 
