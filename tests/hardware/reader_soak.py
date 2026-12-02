@@ -383,8 +383,58 @@ class LiveConsole:
                     break
                 sleep(0.04)
             if tx_corrupted:
-                self.on_event("uart_tx_retry", {"cmd": cmd, "attempt": attempt + 1})
+                self.on_event("uart_tx_retry", {"cmd": cmd, "attempt": attempt + 1, "reason": "command_not_found"})
                 continue
+            if attempt < retries:
+                # 1Mbps USB-UART without flow control occasionally drops the trailing '\r'
+                # (leaving the command sitting in finsh's line buffer) or corrupts bytes
+                # without triggering 'command not found.'. Probe with a bare '\r':
+                # - If the buffered command executes and matches `expected`, recover in place
+                #   without re-sending (prevents duplicate taps/swipes).
+                # - If the shell responds with a prompt or 'command not found.', the shell is
+                #   alive and the previous TX was lost/corrupted -> retry.
+                # - If the shell doesn't even respond to bare '\r', fail fast as a real hang.
+                with self._lock:
+                    flush_abs = self._rx_base + len(self._rx_buf)
+                flush_ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
+                self.log_file.write(f"[{flush_ts}] >>> <flush \\r after timeout for {cmd}>\n".encode("utf-8"))
+                self.log_file.flush()
+                self.ser.write(b"\r")
+                self.ser.flush()
+                flush_deadline = monotonic() + 1.2
+                flush_last_len = last_len
+                flush_last_change = monotonic()
+                flush_matched_at = None
+                shell_alive = False
+                while monotonic() < flush_deadline:
+                    self.check_fatal()
+                    with self._lock:
+                        rel_all = max(0, start_abs - self._rx_base)
+                        chunk_all = bytes(self._rx_buf[rel_all:])
+                        rel_flush = max(0, flush_abs - self._rx_base)
+                        chunk_flush = bytes(self._rx_buf[rel_flush:])
+                    now = monotonic()
+                    if len(chunk_all) != flush_last_len:
+                        flush_last_len = len(chunk_all)
+                        flush_last_change = now
+                    decoded_all = chunk_all.decode("utf-8", errors="replace")
+                    decoded_flush = chunk_flush.decode("utf-8", errors="replace")
+                    m = re.search(expected, decoded_all)
+                    if m:
+                        if flush_matched_at is None:
+                            flush_matched_at = now
+                            flush_deadline = max(flush_deadline, now + max(settle, 0.5) + 0.1)
+                        prompt_after = re.search(r"msh [^\r\n>]*>", decoded_all[m.end():]) is not None
+                        if prompt_after or (now - flush_last_change) >= settle or (now - flush_matched_at) >= max(settle, 0.5):
+                            self.on_event("uart_tx_flush_recovered", {"cmd": cmd, "attempt": attempt})
+                            return decoded_all
+                    elif "command not found." in decoded_flush or re.search(r"msh [^\r\n>]*>", decoded_flush):
+                        shell_alive = True
+                        break
+                    sleep(0.04)
+                if shell_alive:
+                    self.on_event("uart_tx_retry", {"cmd": cmd, "attempt": attempt + 1, "reason": "timeout_flush"})
+                    continue
             with self._lock:
                 rel = max(0, start_abs - self._rx_base)
                 decoded = bytes(self._rx_buf[rel:]).decode("utf-8", errors="replace")
@@ -615,7 +665,12 @@ class ReaderSoakRunner:
     def tap(self, x, y, wait=0.65, settle=0.15):
         x = max(10, min(674, int(x)))
         y = max(10, min(1206, int(y)))
-        self.console.command(f"tp_ctrl click {x} {y}", r"msh [^\r\n>]*>", timeout=6, settle=settle)
+        self.console.command(
+            f"tp_ctrl click {x} {y}",
+            r"Clicked at \d+,\d+[\s\S]*?msh [^\r\n>]*>",
+            timeout=6,
+            settle=settle,
+        )
         self.taps_used += 1
         if wait > 0:
             self.console.dwell(wait)
@@ -623,7 +678,9 @@ class ReaderSoakRunner:
     def swipe(self, x1, y1, x2, y2, wait=0.75, settle=0.2):
         self.console.command(
             f"tp_ctrl slide {int(x1)} {int(y1)} {int(x2)} {int(y2)}",
-            r"msh [^\r\n>]*>", timeout=6, settle=settle,
+            r"Slide frome \d+,\d+[\s\S]*?msh [^\r\n>]*>",
+            timeout=6,
+            settle=settle,
         )
         self.swipes_used += 1
         if wait > 0:
