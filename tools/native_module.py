@@ -36,6 +36,11 @@ def _portable_include_paths(sdk_bundle, firmware, original_paths, rtt_root):
         if candidate.is_dir():
             result.append(str(candidate))
     raw = original_paths(str(firmware), rtt_root)
+    allowed_roots = tuple(
+        str(Path(p).resolve()).replace('\\', '/').lower()
+        for p in (firmware, rtt_root, sdk_bundle, sifli_sdk)
+        if p is not None
+    )
     for item in raw:
         norm = item.replace('\\', '/')
         if sifli_sdk is not None and '/sifli-sdk/' in norm.lower():
@@ -50,8 +55,11 @@ def _portable_include_paths(sdk_bundle, firmware, original_paths, rtt_root):
             if mapped.is_dir():
                 result.append(str(mapped))
                 continue
-        if Path(item).is_dir():
-            result.append(item)
+        candidate_path = Path(item)
+        if candidate_path.is_dir():
+            resolved_norm = str(candidate_path.resolve()).replace('\\', '/').lower()
+            if any(resolved_norm == root or resolved_norm.startswith(root + '/') for root in allowed_roots):
+                result.append(item)
     return without_platform_tables(list(dict.fromkeys(result)))
 
 

@@ -25,12 +25,25 @@ INCLUDE_TREES = (
 # Internal implementation headers that must NOT be exposed in external SDKs or public API index.
 EXCLUDED_HEADER_NAMES = frozenset({
     'epd_audio_alloc.h',
+    'epd_audio_control_alloc.h',
     'epd_wlan_alloc.h',
+    'epd_shared_service.h',
+    'frontlight_store.h',
+    'sound_tone.h',
+    'sound_tone_decode.h',
+    'system_reset.h',
+    'system_reset_store.h',
+    'app_catalog.h',
+    'app_icon_cache.h',
     'app_installer_io.h',
+    'app_module.h',
+    'app_package.h',
     'app_package_io.h',
+    'app_sap.h',
     'epd_svg.h',
 })
 EXTRA_HEADERS = (
+    'src/boards/frontlight_device.h',
     'src/ui/ui_settings.h',
     'src/ui/apps/app_files.h',
     'src/ui/apps/ui_ai_settings.h',
@@ -160,7 +173,64 @@ def extract_api_index(include_root, exported_symbols):
     }
 
 
-def agents_markdown(profile, export_count):
+def read_flash_fs_mib(firmware_dir, board='sf32lb57-epd-gyd7n6_hcpu'):
+    """Read FS_REGION_SIZE from firmware ptab.h or board ptab.json (fail fast if missing or malformed)."""
+    ptab_h = Path(firmware_dir) / 'ptab.h'
+    if ptab_h.is_file():
+        text = ptab_h.read_text(encoding='utf-8', errors='replace')
+        m = re.search(
+            r'^[ \t]*#[ \t]*define[ \t]+FS_REGION_SIZE[ \t]+\(*[ \t]*(0x[0-9A-Fa-f]+|\d+)[uUlL]*[ \t]*\)*',
+            text,
+            flags=re.MULTILINE,
+        )
+        if not m:
+            raise ValueError(f'Cannot parse FS_REGION_SIZE macro in {ptab_h}')
+        size_bytes = int(m.group(1), 0)
+        if size_bytes <= 0:
+            raise ValueError(f'Invalid non-positive FS_REGION_SIZE ({size_bytes}) in {ptab_h}')
+        return f'{size_bytes / (1024 * 1024):g}'
+
+    ptab_json = ROOT / 'project' / board / 'ptab.json'
+    if ptab_json.is_file():
+        entries = json.loads(ptab_json.read_text(encoding='utf-8'))
+        for block in entries:
+            for region in block.get('regions', []) if isinstance(block, dict) else []:
+                if region.get('name') == 'fs_root' or 'FS_REGION' in (region.get('tags') or []):
+                    size_bytes = int(str(region['max_size']), 0)
+                    if size_bytes > 0:
+                        return f'{size_bytes / (1024 * 1024):g}'
+    raise ValueError(f'Cannot determine Flash LittleFS size: missing FS_REGION_SIZE in {ptab_h} and {ptab_json}')
+
+
+def sanitize_rtua_py(rtua_text):
+    """Rewrite build-machine absolute paths in rtua.py into portable virtual /sifli-sdk/ prefixes."""
+    repo_posix = ROOT.resolve().as_posix().rstrip('/')
+    out_lines = []
+    str_re = re.compile(r'^(\s*)(["\'])([^"\']+)\2(\s*,?\s*)$')
+    for line in rtua_text.splitlines():
+        m = str_re.match(line)
+        if m:
+            indent, quote, val, tail = m.groups()
+            norm = val.replace('\\', '/')
+            low = norm.lower()
+            sdk_idx = -1
+            for marker in ('/sifli-sdk/', '/sifli_sdk/', '/sifli-sdk'):
+                pos = low.find(marker)
+                if pos != -1:
+                    sdk_idx = pos + len(marker)
+                    break
+            if sdk_idx != -1:
+                rel = norm[sdk_idx:].lstrip('/')
+                out_lines.append(f'{indent}{quote}/sifli-sdk/{rel}{quote}{tail}')
+                continue
+            if norm.lower().startswith(repo_posix.lower() + '/') or re.match(r'^(?:[A-Za-z]:/|/(?:Users|home|mnt)/)', norm):
+                # Strip non-SDK repository-private or workstation-local paths; public headers live under <sdk>/include/
+                continue
+        out_lines.append(line)
+    return '\n'.join(out_lines) + '\n'
+
+
+def agents_markdown(profile, export_count, fs_mib):
     board = profile.get('board', 'sf32lb57-epd-gyd7n6_hcpu')
     build_id = profile.get('build_id', '')
     sdk_commit = profile.get('sdk_commit', '')
@@ -194,7 +264,7 @@ def agents_markdown(profile, export_count):
 - Allocate large buffers via `epd_app_alloc(..., EPD_APP_PSRAM)` and free on `GUI_APP_MSG_ONSTOP`.
 - Never import platform-private memory settlement symbols (`firmware/exports.json` -> `private_blocked`).
 - External `.sap` packages contain HCPU `.so` code only; use built-in ACPU compute services via `platform/epd_compute.h` rather than shipping ACPU binaries.
-- Internal Flash LittleFS is 4.625 MiB total; keep Flash apps compact or install large apps on TF (`--volume sd`).
+- Internal Flash LittleFS is {fs_mib} MiB total; keep Flash apps compact or install large apps on TF (`--volume sd`).
 """
 
 
@@ -228,7 +298,10 @@ def build_sdk(firmware_dir, output_zip=None, output_dir=None, nm=None):
         for name in FIRMWARE_FILES:
             src = firmware_dir / name
             if src.is_file():
-                shutil.copyfile(src, fw_out / name)
+                if name == 'rtua.py':
+                    (fw_out / name).write_text(sanitize_rtua_py(src.read_text(encoding='utf-8')), encoding='utf-8')
+                else:
+                    shutil.copyfile(src, fw_out / name)
         exports_payload = write_exports_json(main_elf, nm_path, fw_out / 'exports.json', profile=profile)
 
         # 2. Mirrored public headers (excluding internal implementation headers)
@@ -277,8 +350,9 @@ def build_sdk(firmware_dir, output_zip=None, output_dir=None, nm=None):
             json.dumps(api_index, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
         (docs_out / 'app.schema.json').write_text(
             json.dumps(load_app_schema(), ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        fs_mib = read_flash_fs_mib(firmware_dir, board=profile.get('board', 'sf32lb57-epd-gyd7n6_hcpu'))
         (docs_out / 'AGENTS.md').write_text(
-            agents_markdown(profile, exports_payload['export_count']), encoding='utf-8')
+            agents_markdown(profile, exports_payload['export_count'], fs_mib=fs_mib), encoding='utf-8')
 
         # 6. SDK manifest
         manifest = {

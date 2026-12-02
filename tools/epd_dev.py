@@ -21,7 +21,9 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 from check_app_imports import verify as verify_imports
+from check_community_sap import RESERVED_IDS
 from i18n import merge_tables, read_json, validate_metadata
+from native_module import configure as configure_native_module
 from package_app import build_sap
 
 
@@ -51,8 +53,8 @@ def resolve_exports_source(firmware):
 
 def cmd_init(args):
     app_id = args.id
-    if not re.fullmatch(r'[a-z0-9_]{1,7}', app_id) or app_id in ('all', 'none'):
-        raise ValueError(f'Invalid app ID {app_id!r}: expected 1-7 lowercase letters, digits or underscores')
+    if not re.fullmatch(r'[a-z0-9_]{1,7}', app_id) or app_id in RESERVED_IDS:
+        raise ValueError(f'Invalid or reserved app ID {app_id!r}: expected 1-7 lowercase letters, digits or underscores')
     sdk = Path(args.sdk).resolve() if args.sdk else BUNDLE_ROOT
     template_map = {
         'managed': 'managed_app',
@@ -131,8 +133,8 @@ def validate_project_static(app_dir):
         raise FileNotFoundError(f'Missing app.json in {app_dir}')
     manifest = read_json(manifest_path)
     app_id = manifest.get('id', '')
-    if not re.fullmatch(r'[a-z0-9_]{1,7}', str(app_id)):
-        raise ValueError(f'Invalid app.json id: {app_id!r}')
+    if not re.fullmatch(r'[a-z0-9_]{1,7}', str(app_id)) or app_id in RESERVED_IDS:
+        raise ValueError(f'Invalid or reserved app.json id: {app_id!r}')
     tables = sorted((app_dir / 'i18n').rglob('*.json')) if (app_dir / 'i18n').is_dir() else []
     default_locale = validate_metadata(manifest, required=bool(tables))
     if tables:
@@ -165,29 +167,213 @@ def convert_icon(icon_png, out_dir, sifli_sdk):
     return generated
 
 
-def write_compile_commands(app_dir, sdk, firmware):
-    """Generate a lightweight compile_commands.json for IDE/clangd."""
-    app_dir = Path(app_dir).resolve()
-    profile = read_json(firmware / 'app-profile.json')
-    cflags = profile.get('module_cflags', '')
-    includes = [str(app_dir), str(app_dir / 'output/i18n'), str(firmware)]
-    for sub in ('src', 'src/platform', 'src/services', 'src/services/net',
-                'src/ui', 'src/ui/apps', 'src/ui/platform', 'components/compute/include'):
-        for base in (sdk / 'include', sdk):
-            d = base / sub
-            if d.is_dir():
-                includes.append(str(d))
-                break
-    inc_flags = ' '.join(f'-I"{p}"' for p in dict.fromkeys(includes))
-    entries = []
-    for src in sorted(app_dir.rglob('*.c')):
-        if 'output' in src.relative_to(app_dir).parts:
+def _quote_cmd_token(token):
+    escaped = token.replace('"', '\\"')
+    if any(ch in token for ch in ' \t<>|&^"'):
+        return f'"{escaped}"'
+    return token
+
+
+def _quote_gcc_rsp_token(token):
+    escaped = token.replace('\\', '\\\\').replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+_SCONS_CDB_SITE_INIT = """import atexit
+import json
+import os
+import SCons.Node.FS
+import SCons.Script
+
+
+def _split_scons_cmd(s):
+    tokens = []
+    cur = []
+    in_quote = False
+    i = 0
+    while i < len(s):
+        ch = s[i]
+        if ch == '\\\\' and i + 1 < len(s) and s[i + 1] == '"':
+            cur.append('"')
+            i += 2
             continue
-        entries.append({
-            'directory': str(app_dir),
-            'command': f'arm-none-eabi-gcc {cflags} -DBUILD_DLMODULE -DHAVE_CCONFIG_H {inc_flags} -c "{src}"',
-            'file': str(src),
-        })
+        if ch == '"':
+            in_quote = not in_quote
+            i += 1
+            continue
+        if ch in (' ', '\\t') and not in_quote:
+            if cur:
+                tokens.append(''.join(cur))
+                cur = []
+            i += 1
+            continue
+        cur.append(ch)
+        i += 1
+    if cur:
+        tokens.append(''.join(cur))
+    return tokens
+
+
+def _dump():
+    out_file = os.environ.get('EPD_SCONS_UNITS_OUT')
+    target_so = os.environ.get('EPD_SCONS_TARGET_SO')
+    if not out_file or not target_so:
+        return
+    fs = SCons.Node.FS.get_default_fs()
+    seen_nodes = set()
+    seen_objs = set()
+    units = []
+    stack = [fs.File(target_so)]
+    while stack:
+        node = stack.pop()
+        nid = id(node)
+        if nid in seen_nodes:
+            continue
+        seen_nodes.add(nid)
+        absp = getattr(node, 'abspath', '')
+        if absp.lower().endswith(('.o', '.obj')) and node.has_builder() and getattr(node, 'sources', None):
+            if absp not in seen_objs:
+                seen_objs.add(absp)
+                src = node.sources[0]
+                real_src = src if os.path.isfile(src.abspath) else src.srcnode()
+                src_abs = real_src.abspath
+                ext = os.path.splitext(src_abs)[1]
+                if ext in ('.c', '.cc', '.cpp', '.cxx', '.S', '.s'):
+                    benv = node.get_build_env()
+                    cc = benv.subst('$CXX' if ext in ('.cc', '.cpp', '.cxx') else '$CC').strip()
+                    flags_expr = (
+                        '$CXXFLAGS $CCFLAGS' if ext in ('.cc', '.cpp', '.cxx')
+                        else ('$ASFLAGS' if ext in ('.S', '.s') else '$CFLAGS $CCFLAGS')
+                    )
+                    cflags = _split_scons_cmd(benv.subst(flags_expr, target=[node], source=[real_src]).strip())
+                    defines = []
+                    for item in (benv.get('CPPDEFINES') or []):
+                        if isinstance(item, (tuple, list)):
+                            k = item[0]
+                            v = item[1] if len(item) > 1 else None
+                            defines.append(f'{k}={v}' if v is not None else str(k))
+                        else:
+                            defines.append(str(item))
+                    includes = []
+                    for p in (benv.get('CPPPATH') or []):
+                        try:
+                            includes.append(benv.Dir(p).abspath)
+                        except Exception:
+                            includes.append(str(p))
+                    units.append({
+                        'file': src_abs,
+                        'cc': cc,
+                        'cflags': cflags,
+                        'defines': defines,
+                        'includes': includes,
+                    })
+        for child in list(getattr(node, 'sources', []) or []) + list(node.children(scan=False) or []):
+            stack.append(child)
+    units.sort(key=lambda u: u['file'])
+    os.makedirs(os.path.dirname(out_file), exist_ok=True)
+    with open(out_file, 'w', encoding='utf-8') as f:
+        json.dump(units, f, ensure_ascii=False, indent=2)
+
+
+atexit.register(_dump)
+"""
+
+
+def _format_cdb_entry(app_dir, obj_root, idx, gcc_bin, flag_args, src_path):
+    obj_path = obj_root / f'{idx:02d}_{src_path.stem}.o'
+    args_list = [gcc_bin, *flag_args, '-c', str(src_path), '-o', str(obj_path)]
+    inline_cmd = ' '.join(_quote_cmd_token(tok) for tok in args_list)
+    if os.name == 'nt' and len(inline_cmd) > 7000:
+        rsp_path = obj_root / f'compile_flags_{idx:02d}.rsp'
+        rsp_path.write_text('\n'.join(_quote_gcc_rsp_token(tok) for tok in flag_args) + '\n', encoding='utf-8')
+        cmd_tokens = [gcc_bin, f'@{rsp_path.as_posix()}', '-c', str(src_path), '-o', str(obj_path)]
+        shell_cmd = ' '.join(_quote_cmd_token(tok) for tok in cmd_tokens)
+    else:
+        shell_cmd = inline_cmd
+    return {
+        'directory': str(app_dir),
+        'arguments': args_list,
+        'command': shell_cmd,
+        'file': str(src_path),
+        'output': str(obj_path),
+    }
+
+
+def write_compile_commands(app_dir, sdk, firmware, scons_units=None):
+    """Generate an exact compile_commands.json from actual SCons units (or fallback profile)."""
+    import shlex
+    app_dir = Path(app_dir).resolve()
+    sdk = Path(sdk).resolve()
+    firmware = Path(firmware).resolve()
+    obj_root = app_dir / 'output/compile_db_obj'
+    obj_root.mkdir(parents=True, exist_ok=True)
+
+    entries = []
+    if scons_units:
+        for idx, unit in enumerate(scons_units):
+            src_path = Path(unit['file']).resolve()
+            cc_name = unit.get('cc') or 'arm-none-eabi-gcc'
+            gcc_bin = shutil.which(cc_name) or cc_name
+            dedup_incs = []
+            for inc in unit.get('includes', []):
+                inc_path = Path(inc) if Path(inc).is_absolute() else (app_dir / inc)
+                try:
+                    norm_inc = inc_path.resolve().as_posix()
+                except OSError:
+                    norm_inc = inc_path.as_posix()
+                if norm_inc not in dedup_incs:
+                    dedup_incs.append(norm_inc)
+            dedup_defs = list(dict.fromkeys(unit.get('defines', [])))
+            flag_args = [
+                *unit.get('cflags', []),
+                *(f'-D{d}' for d in dedup_defs),
+                *(f'-I{p}' for p in dedup_incs),
+            ]
+            entries.append(_format_cdb_entry(app_dir, obj_root, idx, gcc_bin, flag_args, src_path))
+    else:
+        profile = read_json(firmware / 'app-profile.json')
+        cflags = shlex.split(profile.get('module_cflags', ''))
+        sifli_sdk_env = os.environ.get('SIFLI_SDK') or os.environ.get('SIFLI_SDK_PATH')
+        rtt_root = (Path(sifli_sdk_env).resolve() / 'rtos/rtthread') if sifli_sdk_env else (sdk / 'SiFli-SDK/rtos/rtthread')
+
+        configure_native_module(sdk, firmware, app_dir)
+        rtua = sys.modules['rtua']
+        includes = [str(app_dir)] + list(rtua.GetCPPPATH(str(firmware), str(rtt_root)))
+        for sub in ('src', 'src/platform', 'src/services', 'src/services/net',
+                    'src/ui', 'src/ui/apps', 'src/ui/platform', 'components/compute/include'):
+            for base in (sdk / 'include', sdk):
+                d = base / sub
+                if d.is_dir():
+                    includes.append(str(d))
+                    break
+
+        defines = ['BUILD_DLMODULE', 'HAVE_CCONFIG_H', '_REENT_SMALL']
+        for item in (rtua.GetCPPDEFINES() or []):
+            if isinstance(item, (tuple, list)):
+                key = item[0]
+                val = item[1] if len(item) > 1 else None
+                if key != 'DEFAULT_LANG':
+                    defines.append(f'{key}={val}' if val is not None else str(key))
+            else:
+                s = str(item)
+                if s.split('=')[0] != 'DEFAULT_LANG' and s not in defines:
+                    defines.append(s)
+
+        gcc_bin = shutil.which('arm-none-eabi-gcc') or 'arm-none-eabi-gcc'
+        dedup_includes = [
+            Path(p).resolve().as_posix()
+            for p in dict.fromkeys(includes)
+            if Path(p).is_dir() or Path(p).resolve() == (app_dir / 'output/i18n').resolve()
+        ]
+        flag_args = [*cflags, *(f'-D{d}' for d in defines), *(f'-I{p}' for p in dedup_includes)]
+        sources = [
+            src for src in sorted(app_dir.rglob('*.c'))
+            if 'output' not in src.relative_to(app_dir).parts
+            or ('i18n' in src.relative_to(app_dir).parts and src.is_file())
+        ]
+        for idx, src in enumerate(sources):
+            entries.append(_format_cdb_entry(app_dir, obj_root, idx, gcc_bin, flag_args, src))
+
     out = app_dir / 'compile_commands.json'
     out.write_text(json.dumps(entries, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     return out
@@ -214,21 +400,57 @@ def cmd_build(args):
     manifest = validate_project_static(app_dir)
     app_id = manifest['id']
     sdk, firmware = resolve_sdk_and_firmware(args.sdk, args.firmware)
-    sifli_sdk = os.environ.get('SIFLI_SDK')
+    sifli_sdk = os.environ.get('SIFLI_SDK') or os.environ.get('SIFLI_SDK_PATH')
     nm = shutil.which('arm-none-eabi-nm')
     if not sifli_sdk or not nm:
         raise RuntimeError('Activate SiFli-SDK/export.ps1 first (SIFLI_SDK and arm-none-eabi-nm required)')
 
+    build_env = os.environ.copy()
+    build_env['SIFLI_SDK'] = sifli_sdk
+    sdk_build_tools = str(Path(sifli_sdk).resolve() / 'tools/build')
+    existing_py_path = build_env.get('PYTHONPATH', '')
+    if sdk_build_tools not in existing_py_path.split(os.pathsep):
+        build_env['PYTHONPATH'] = os.pathsep.join(filter(None, [sdk_build_tools, existing_py_path]))
+    build_env.setdefault('RTT_CC', 'gcc')
+    build_env.setdefault('RTT_EXEC_PATH', str(Path(nm).resolve().parent))
+
+    scons_exe = shutil.which('scons')
+    try:
+        import SCons  # noqa: F401
+        scons_cmd = [sys.executable, '-m', 'SCons']
+    except ImportError:
+        if not scons_exe:
+            raise RuntimeError('SCons not found; activate SiFli-SDK/export.ps1 first')
+        scons_cmd = [scons_exe]
+
+    cdb_hook_dir = app_dir / 'output/_scons_cdb'
+    cdb_units_path = cdb_hook_dir / 'units.json'
+    scons_extra = []
+    if args.compile_commands:
+        if cdb_hook_dir.exists():
+            shutil.rmtree(cdb_hook_dir)
+        cdb_hook_dir.mkdir(parents=True, exist_ok=True)
+        (cdb_hook_dir / 'site_init.py').write_text(_SCONS_CDB_SITE_INIT, encoding='utf-8')
+        build_env['EPD_SCONS_UNITS_OUT'] = str(cdb_units_path)
+        build_env['EPD_SCONS_TARGET_SO'] = str(app_dir / 'output' / f'{app_id}.so')
+        scons_extra.append(f'--site-dir={cdb_hook_dir}')
+
     scons_args = [
-        sys.executable, '-m', 'SCons', '-C', str(app_dir),
+        *scons_cmd, '-C', str(app_dir),
+        *scons_extra,
         f'EPD_SDK={sdk}',
         f'PLATFORM_ROOT={sdk}',
         f'FIRMWARE={firmware}',
         f'-j{args.jobs}',
     ]
-    res = subprocess.run(scons_args)
-    if res.returncode != 0:
-        raise SystemExit(res.returncode)
+    try:
+        res = subprocess.run(scons_args, env=build_env)
+        if res.returncode != 0:
+            raise SystemExit(res.returncode)
+        scons_units = json.loads(cdb_units_path.read_text(encoding='utf-8')) if cdb_units_path.is_file() else None
+    finally:
+        if cdb_hook_dir.exists():
+            shutil.rmtree(cdb_hook_dir, ignore_errors=True)
 
     so_path = app_dir / 'output' / f'{app_id}.so'
     if not so_path.is_file():
@@ -264,7 +486,7 @@ def cmd_build(args):
     result['imports'] = 'PASS'
     result['module'] = str(so_path)
     if args.compile_commands:
-        result['compile_commands'] = str(write_compile_commands(app_dir, sdk, firmware))
+        result['compile_commands'] = str(write_compile_commands(app_dir, sdk, firmware, scons_units=scons_units))
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
@@ -398,9 +620,11 @@ def cmd_push(args):
 
     print(f'Uploading {sap_path.name} ({sap_bytes} B, id={app_id}, v{manifest["version"]}) -> {args.host} [{args.volume}]...')
     upload_id, status, result = client.upload_sap(sap_path, volume_index)
+    if isinstance(result, dict):
+        result.setdefault('upload', upload_id)
     if status not in (200, 202):
         print(json.dumps(result, ensure_ascii=False, indent=2))
-        raise SystemExit(f'Upload rejected (HTTP {status})')
+        raise SystemExit(f'Upload rejected (HTTP {status}, upload={upload_id})')
 
     deadline = time.monotonic() + args.timeout
     last_phase = None
@@ -419,6 +643,8 @@ def cmd_push(args):
             last_phase = phase
         state = poll.get('state')
         if state in ('done', 'failed'):
+            if isinstance(poll, dict):
+                poll.setdefault('upload', upload_id)
             print(json.dumps(poll, ensure_ascii=False, indent=2))
             if state == 'done':
                 return
@@ -464,7 +690,7 @@ SENSITIVE_KEY_PARTS = (
 
 
 def sanitize_diag(value):
-    """Recursively strip credentials, tokens, cookies, and private auth fields."""
+    """Recursively filter sensitive keys from structured dict/list payloads (free-form strings preserved)."""
     if isinstance(value, dict):
         cleaned = {}
         for k, v in value.items():
@@ -538,6 +764,7 @@ def cmd_diag(args):
     report = {
         'diag_format': 1,
         'sanitized': True,
+        'sanitization_scope': 'structured_keys_only',
         'collected_at_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
     }
     if args.host:
@@ -622,7 +849,7 @@ def main():
     p_logs.add_argument('--timeout', type=float, default=0, help='0 = stream until Ctrl+C')
     p_logs.set_defaults(func=cmd_logs)
 
-    p_diag = sub.add_parser('diag', help='Export sanitized device & installer diagnostics (zero credentials)')
+    p_diag = sub.add_parser('diag', help='Export structured-key sanitized diagnostics (review free-form text/logs before sharing)')
     p_diag.add_argument('--host', help='Optional Portal IP address')
     p_diag.add_argument('--http-port', type=int, default=80)
     p_diag.add_argument('--user', default='admin')

@@ -9,6 +9,14 @@
     "data_version",
     "name"
   ],
+  "dependentRequired": {
+    "default_locale": [
+      "localized_names"
+    ],
+    "localized_names": [
+      "default_locale"
+    ]
+  },
   "properties": {
     "abi": {
       "type": "integer",
@@ -18,6 +26,16 @@
     "id": {
       "type": "string",
       "pattern": "^[a-z0-9_]{1,7}$",
+      "not": {
+        "enum": [
+          "all",
+          "none",
+          "Main",
+          "settings",
+          "files",
+          "portal"
+        ]
+      },
       "description": "1-7 位小写字母、数字或下划线；禁止使用保留名称（all/none/Main/settings/files/portal）。"
     },
     "version": {
@@ -45,6 +63,10 @@
     },
     "localized_names": {
       "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^[a-z]{2,3}_[a-z]{2}$"
+      },
       "additionalProperties": {
         "type": "string",
         "minLength": 1,
@@ -149,5 +171,36 @@
       "maxLength": 47,
       "description": "打包器自动注入的目标板标识（如 sf32lb57-epd-gyd7n6_hcpu）。"
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "resources"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "settings": {
+            "const": false
+          },
+          "lockscreen": {
+            "const": false
+          },
+          "background": {
+            "const": false
+          },
+          "file_extensions": {
+            "maxItems": 0
+          },
+          "file_volume": false
+        }
+      }
+    }
+  ]
 }

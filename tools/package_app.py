@@ -227,8 +227,9 @@ def build_package(manifest_path, module_path, profile_path, destination, resourc
         raise ValueError('sleep_cover must be boolean')
     if 'widgets' in metadata and not isinstance(metadata['widgets'], list):
         raise ValueError('widgets must be a list')
-    if metadata.get('kind') == 'resources' and metadata.get('lockscreen', False):
-        raise ValueError('Resource packages cannot provide a lock screen')
+    if metadata.get('kind') == 'resources' and (
+            metadata.get('settings', False) or metadata.get('background', False) or metadata.get('lockscreen', False)):
+        raise ValueError('Resource packages cannot enable settings, background, or lockscreen')
     profile = json.loads(Path(profile_path).read_text(encoding='utf-8'))
     data = Path(module_path).read_bytes()
     load_bytes = elf_load_bytes(data)
