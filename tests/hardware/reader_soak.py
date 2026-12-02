@@ -915,18 +915,38 @@ class ReaderSoakRunner:
         self.log_event("open_book_start", {"title": title, "tap": [x, y]})
         self.current_book = title
         self.tap(x, y, wait=1.5)
-        # Wait up to 90s for real TF-card EPUB/TXT/MOBI (including 200-350MB collections)
-        # to enter the reader AND finish initial document preparation.
-        deadline = monotonic() + 90.0
+        # Wait up to 90s by default; if the reader is still on the loading screen
+        # AND ACPU is actively converting a huge uncached collection (e.g. deep
+        # anchor resume in a 328MB MOBI), extend in 30s steps up to 360s.
+        start_ts = monotonic()
+        deadline = start_ts + 90.0
+        hard_deadline = start_ts + 360.0
         ready = False
-        while monotonic() < deadline:
+        labels = []
+        while True:
             _, labels, _ = self.ui_tree(check_errors=True)
             if self.is_in_reader(labels) and not self.is_reader_loading(labels):
                 ready = True
                 break
+            now = monotonic()
+            if now >= deadline:
+                if now < hard_deadline and self.is_reader_loading(labels):
+                    mem_raw = self.console.command("mem_state", r"mem_resources [^\r\n]*", timeout=8, settle=0.2)
+                    mem = parse_mem_state(mem_raw)
+                    acpu_used = mem.get("heaps", {}).get("acpu_algorithm", {}).get("unavailable", 0)
+                    if acpu_used > 4096:
+                        elapsed_s = round(now - start_ts, 1)
+                        self.log_event("open_book_converting_extend", {
+                            "title": title, "elapsed_s": elapsed_s, "acpu_used": acpu_used,
+                        })
+                        deadline = min(hard_deadline, now + 30.0)
+                        self.console.dwell(1.5)
+                        continue
+                break
             self.console.dwell(1.5)
         if not ready:
-            raise SoakFailure("open_book_timeout", f"Book {title!r} did not finish loading within 90s")
+            elapsed_s = int(round(monotonic() - start_ts))
+            raise SoakFailure("open_book_timeout", f"Book {title!r} did not finish loading within {elapsed_s}s")
         # Realistic pause while user reads page 1
         self.console.dwell(self.rng.uniform(2.5, 4.5))
         _, labels, _ = self.ui_tree(check_errors=True)
