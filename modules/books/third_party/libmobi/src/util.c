@@ -1087,26 +1087,22 @@ MOBIPdbRecord * mobi_get_record_by_seqnumber(const MOBIData *m, const size_t num
     if (m->rec == NULL) {
         return NULL;
     }
+#ifdef BOOK_MOBI
+    if (m->ph && num < m->ph->rec_count) {
+        return &m->rec[num];
+    }
+    return NULL;
+#else
     MOBIPdbRecord *curr = m->rec;
     size_t i = 0;
-#ifdef BOOK_MOBI
-    MOBIData *cache = (MOBIData *)m;
-    if (cache->record_cursor && num >= cache->record_cursor_index) {
-        curr = cache->record_cursor;
-        i = cache->record_cursor_index;
-    }
-#endif
     while (curr != NULL) {
         if (i++ == num) {
-#ifdef BOOK_MOBI
-            cache->record_cursor = curr;
-            cache->record_cursor_index = num;
-#endif
             return curr;
         }
         curr = curr->next;
     }
     return NULL;
+#endif
 }
 
 /**

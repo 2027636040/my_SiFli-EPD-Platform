@@ -7,6 +7,7 @@
 #include <rtthread.h>
 #include "book_codec.h"
 #include "mobi.h"
+#include "memory.h"
 #include "index.h"
 #include "util.h"
 #include "parse_rawml.h"
@@ -30,6 +31,8 @@ typedef struct {
     unsigned cover_uid;
     int have_cover, cover_in_body;
     int result;
+    const char *fail_stage;
+    char fail_info[64];
 } conversion_t;
 typedef struct {
     conversion_t *ctx;
@@ -52,6 +55,7 @@ typedef struct {
 typedef struct {
     conversion_t *ctx;
     MOBIPart *part;
+    MOBIPart lazy_part;
     MOBIPdbRecord *record;
     unsigned char *data;
     size_t size, pos;
@@ -71,6 +75,14 @@ static int result_of(MOBI_RET result)
     default: return BOOK_ERROR;
     }
 }
+static int fail_at(conversion_t *ctx, int rc, const char *stage, const char *info)
+{
+    if (rc != BOOK_OK && ctx && !ctx->fail_stage) {
+        ctx->fail_stage = stage;
+        if (info && *info) snprintf(ctx->fail_info, sizeof(ctx->fail_info), "%.63s", info);
+    }
+    return rc;
+}
 static int checked(conversion_t *ctx, int result)
 {
     if (ctx->result == BOOK_OK && result != BOOK_OK) ctx->result = result;
@@ -82,6 +94,13 @@ static int index_parts(conversion_t *ctx)
     MOBIPart *part;
     size_t i = 0;
     ctx->first_part = ctx->raw->markup ? ctx->raw->markup : ctx->raw->flow;
+#ifdef BOOK_MOBI
+    if (ctx->raw->markup && ctx->raw->markup_count > 0) {
+        if (ctx->raw->markup_count > UINT_MAX) return BOOK_NO_MEMORY;
+        ctx->part_count = ctx->raw->markup_count;
+        return BOOK_OK;
+    }
+#endif
     for (part = ctx->first_part; part; part = part->next) {
         if (ctx->part_count == UINT_MAX || ctx->part_count == SIZE_MAX / sizeof(*ctx->parts))
             return BOOK_NO_MEMORY;
@@ -97,6 +116,10 @@ static int index_parts(conversion_t *ctx)
 static MOBIPart *part_at(const conversion_t *ctx, unsigned index)
 {
     if (index >= ctx->part_count) return NULL;
+#ifdef BOOK_MOBI
+    if (ctx->raw && ctx->raw->markup && ctx->raw->markup_count > 0)
+        return &ctx->raw->markup[index];
+#endif
     return ctx->parts ? ctx->parts[index] : ctx->first_part;
 }
 static int add_target(conversion_t *ctx, unsigned part, unsigned offset,
@@ -151,12 +174,12 @@ static int finish_targets(conversion_t *ctx)
     /* In-place heapsort bounds worst-case work to O(n log n). The original
      * collection order makes the first nonempty TOC title win after sorting. */
     for (i = count / 2; i; --i) {
-        if ((i & 1023u) == 0 && mobi_port_status() != BOOK_OK) return mobi_port_status();
+        if ((i & 255u) == 0 && mobi_port_status() != BOOK_OK) return mobi_port_status();
         target_sift(ctx->targets, i - 1, count);
     }
     for (i = count; i > 1; --i) {
         target_t value;
-        if ((i & 1023u) == 0 && mobi_port_status() != BOOK_OK) return mobi_port_status();
+        if ((i & 255u) == 0 && mobi_port_status() != BOOK_OK) return mobi_port_status();
         value = ctx->targets[0];
         ctx->targets[0] = ctx->targets[i - 1];
         ctx->targets[i - 1] = value;
@@ -165,6 +188,7 @@ static int finish_targets(conversion_t *ctx)
     for (i = 0; i < count; ++i) {
         target_t *target = &ctx->targets[i];
         target_t *previous = used ? &ctx->targets[used - 1] : NULL;
+        if ((i & 255u) == 0 && mobi_port_status() != BOOK_OK) return mobi_port_status();
         if (previous && previous->part == target->part && previous->offset == target->offset) {
             if (!previous->title && target->title) {
                 previous->title = target->title;
@@ -384,6 +408,7 @@ static int read_toc(conversion_t *ctx)
         size_t position;
         char *title = NULL;
         int result;
+        if ((i & 31u) == 0 && mobi_port_status() != BOOK_OK) return mobi_port_status();
         if (mobi_is_rawml_kf8(ctx->raw)) {
             if (mobi_get_indxentry_tagvalue(&fid, entry, INDX_TAG_NCX_POSFID) != MOBI_SUCCESS ||
                 mobi_get_indxentry_tagvalue(&off, entry, INDX_TAG_NCX_POSOFF) != MOBI_SUCCESS ||
@@ -441,7 +466,7 @@ static int transform_tag(markup_t *s, size_t *length)
         found = attribute(s->tag, "recindex", value, sizeof(value), &begin, &end);
         if (found == 1) {
             unsigned long record = strtoul(value, NULL, 10);
-            if (!record || record > UINT_MAX) return BOOK_ERROR;
+            if (!record || record > UINT_MAX) return fail_at(s->source.ctx, BOOK_ERROR, "tag_recindex", value);
             snprintf(replacement, sizeof(replacement), "src=\"mobi-resource-%u\"", (unsigned)record - 1);
         }
     }
@@ -452,13 +477,13 @@ static int transform_tag(markup_t *s, size_t *length)
             if (attribute(s->tag, names[i], value, sizeof(value), &begin, &end) != 1) continue;
             if (!strncmp(value, "kindle:embed:", 13)) {
                 unsigned long uid = strtoul(value + 13, NULL, 32);
-                if (!uid || uid > UINT_MAX) return BOOK_ERROR;
+                if (!uid || uid > UINT_MAX) return fail_at(s->source.ctx, BOOK_ERROR, "tag_embed", value);
                 snprintf(replacement, sizeof(replacement), "%s=\"mobi-resource-%u\"", names[i], (unsigned)uid - 1);
                 found = 1; break;
             }
             if (!strncmp(value, "kindle:flow:", 12)) {
                 unsigned long uid = strtoul(value + 12, NULL, 32);
-                if (uid > UINT_MAX) return BOOK_ERROR;
+                if (uid > UINT_MAX) return fail_at(s->source.ctx, BOOK_ERROR, "tag_flow", value);
                 snprintf(replacement, sizeof(replacement), "%s=\"mobi-flow-%u\"", names[i], (unsigned)uid);
                 found = 1; break;
             }
@@ -578,7 +603,7 @@ static int resource_read(void *user, void *buffer, size_t length)
     if (result != BOOK_OK) return result;
     if (length > r->size - r->pos) length = r->size - r->pos;
     if (length > INT_MAX) length = INT_MAX;
-    memcpy(buffer, r->data + r->pos, length); r->pos += length;
+    if (length && r->data) { memcpy(buffer, r->data + r->pos, length); r->pos += length; }
     return (int)length;
 }
 static int resource_seek(void *user, uint64_t offset)
@@ -595,34 +620,64 @@ static void resource_close(void *user)
     else if (r->own_data) mobi_release(r->data);
     mobi_release(r);
 }
+static int resolve_resource_part(conversion_t *ctx, unsigned long uid, MOBIPart *out)
+{
+    MOBIPart *existing = mobi_get_resource_by_uid(ctx->raw, (size_t)uid);
+    if (existing) { *out = *existing; return 1; }
+    size_t first = mobi_get_first_resource_record(ctx->m);
+    if (first == MOBI_NOTSET) first = 0;
+    if (uid > SIZE_MAX - first) return 0;
+    size_t record_index = first + (size_t)uid;
+    MOBIPdbRecord *rec = mobi_get_record_by_seqnumber(ctx->m, record_index);
+    if (!rec || !rec->size) return 0;
+    unsigned char magic[8] = {0};
+    MOBIPdbRecord probe = *rec;
+    size_t length = rec->size < sizeof(magic) ? rec->size : sizeof(magic);
+    if (rec->data) {
+        memcpy(magic, rec->data, length);
+    } else if (mobi_read_at(ctx->m->source_path, rec->offset, magic, length) != BOOK_OK) {
+        return 0;
+    }
+    probe.data = magic;
+    MOBIFiletype type = mobi_determine_resource_type(&probe);
+    if (type == T_UNKNOWN || type == T_BREAK) return 0;
+    memset(out, 0, sizeof(*out));
+    out->uid = (size_t)uid;
+    out->type = type;
+    out->size = rec->size;
+    out->record_index = record_index;
+    out->data = rec->data;
+    return 1;
+}
 static int open_resource(void *user, const char *base, const char *reference, book_stream_t *stream)
 {
     conversion_t *ctx = user;
-    MOBIPart *part = NULL;
     resource_t *r;
     const char *p;
-    unsigned long uid;
+    unsigned long uid = 0;
+    int has_uid = 0;
     (void)base;
     if (mobi_port_status() != BOOK_OK) return mobi_port_status();
     if ((p = strstr(reference, "kindle:embed:")) != NULL) {
         uid = strtoul(p + 13, NULL, 32);
         if (!uid) return BOOK_ERROR;
-        part = mobi_get_resource_by_uid(ctx->raw, uid - 1);
+        uid -= 1; has_uid = 1;
     } else if ((p = strstr(reference, "mobi-resource-")) != NULL) {
-        part = mobi_get_resource_by_uid(ctx->raw, strtoul(p + 14, NULL, 10));
+        uid = strtoul(p + 14, NULL, 10); has_uid = 1;
     } else if ((p = strstr(reference, "resource")) != NULL) {
-        part = mobi_get_resource_by_uid(ctx->raw, strtoul(p + 8, NULL, 10));
+        uid = strtoul(p + 8, NULL, 10); has_uid = 1;
     }
     r = mobi_calloc(1, sizeof(*r));
     if (!r) return result_of(MOBI_MALLOC_FAILED);
     r->ctx = ctx;
-    if (part) {
+    if (has_uid && resolve_resource_part(ctx, uid, &r->lazy_part)) {
+        MOBIPart *part = &r->lazy_part;
         int result;
         if (part->type != T_JPG && part->type != T_PNG && part->type != T_GIF && part->type != T_BMP) {
             mobi_release(r); return BOOK_UNSUPPORTED;
         }
         result = result_of(mobi_load_resource_data(ctx->raw, part));
-        if (result != BOOK_OK) { mobi_release(r); return result; }
+        if (result != BOOK_OK) { mobi_release(r); return fail_at(ctx, result, "res_load", reference); }
         r->part = part;
         r->record = mobi_get_record_by_seqnumber(ctx->m, part->record_index);
         r->data = part->data; r->size = part->size;
@@ -631,13 +686,21 @@ static int open_resource(void *user, const char *base, const char *reference, bo
         MOBIPart *range = NULL;
         int result;
         uid = !strncmp(p, "mobi-flow-", 10) ? strtoul(p + 10, NULL, 10) : strtoul(p + 12, NULL, 32);
-        if (uid >= ctx->raw->fdst->fdst_section_count) { mobi_release(r); return BOOK_ERROR; }
+        if (uid >= ctx->raw->fdst->fdst_section_count) { mobi_release(r); return fail_at(ctx, BOOK_ERROR, "flow_uid", reference); }
         result = result_of(mobi_reconstruct_rawml_range(ctx->raw,
             ctx->raw->fdst->fdst_section_starts[uid], ctx->raw->fdst->fdst_section_ends[uid], &range));
-        if (result != BOOK_OK) { mobi_release(r); return result; }
+        if (result != BOOK_OK) {
+            char detail[64];
+            snprintf(detail, sizeof(detail), "%u:%u..%u/%u", (unsigned)uid,
+                     (unsigned)ctx->raw->fdst->fdst_section_starts[uid],
+                     (unsigned)ctx->raw->fdst->fdst_section_ends[uid],
+                     (unsigned)(ctx->raw->flow ? ctx->raw->flow->size : 0));
+            mobi_release(r);
+            return fail_at(ctx, result, "flow_range", detail);
+        }
         r->data = range->data; r->size = range->size; r->own_data = 1;
         mobi_release(range);
-    } else { mobi_release(r); return BOOK_UNSUPPORTED; }
+    } else { mobi_release(r); return fail_at(ctx, BOOK_UNSUPPORTED, "res_miss", reference); }
     *stream = (book_stream_t){ r, r->size, resource_read, resource_seek, resource_close };
     return BOOK_OK;
 }
@@ -673,16 +736,21 @@ static int proxy_anchor(void *user, const char *id, const char *title, unsigned 
     conversion_t *ctx = user;
     const char *canonical = strstr(id, "mobi:");
     char buffer[1200];
-    const target_t *target;
+    const target_t *target = NULL;
     if (!canonical) {
         const char *fragment = strrchr(id, '#');
         snprintf(buffer, sizeof(buffer), "mobi-id:%u:%s", ctx->part, fragment ? fragment + 1 : id);
         canonical = buffer;
     } else {
         target = find_target(ctx, canonical);
-        if (target && target->title) { title = target->title; level = target->level; }
     }
     if (checked(ctx, BOOK_OK)) return ctx->result;
+    if (target && target->title && (!title || !*title)) {
+        int result = checked(ctx, ctx->sink->anchor ? ctx->sink->anchor(ctx->sink->user, canonical, NULL, 0) : BOOK_OK);
+        if (result != BOOK_OK) return result;
+        title = target->title;
+        level = target->level;
+    }
     return checked(ctx, ctx->sink->anchor ? ctx->sink->anchor(ctx->sink->user, canonical, title, level) : BOOK_OK);
 }
 static int proxy_link(void *user, const char *target, bool begin)
@@ -756,14 +824,24 @@ static int convert(const char *path, const book_sink_t *sink,
     if (result != BOOK_OK) goto done;
     result = read_toc(&ctx);
     if (result != BOOK_OK) goto done;
+    if (ctx.raw->ncx) {
+        MOBIPdbRecord *r = ctx.raw->ncx->cncx_record;
+        size_t ci;
+        for (ci = 0; ci < ctx.raw->ncx->cncx_records_count && r; ++ci, r = r->next) {
+            mobi_release(r->data);
+            r->data = NULL;
+        }
+        mobi_free_indx(ctx.raw->ncx);
+        ctx.raw->ncx = NULL;
+    }
     {
         MOBIExthHeader *cover = mobi_get_exthrecord_by_tag(ctx.m, EXTH_COVEROFFSET);
         if (cover && cover->data && cover->size && cover->size <= 4) {
-            MOBIPart *part;
+            MOBIPart cover_part;
             ctx.cover_uid = mobi_decode_exthvalue(cover->data, cover->size);
-            part = mobi_get_resource_by_uid(ctx.raw, ctx.cover_uid);
-            ctx.have_cover = part && (part->type == T_JPG || part->type == T_PNG ||
-                                     part->type == T_GIF || part->type == T_BMP);
+            ctx.have_cover = resolve_resource_part(&ctx, ctx.cover_uid, &cover_part) &&
+                             (cover_part.type == T_JPG || cover_part.type == T_PNG ||
+                              cover_part.type == T_GIF || cover_part.type == T_BMP);
         }
     }
     html = mobi_calloc(1, sizeof(*html));
@@ -788,6 +866,10 @@ static int convert(const char *path, const book_sink_t *sink,
         for (index = 0, part = ctx.first_part; part; ++index, part = part->next) {
             book_stream_t stream;
             char base[64];
+            if ((index & 15u) == 0 && mobi_port_status() != BOOK_OK) {
+                result = mobi_port_status();
+                goto done;
+            }
             memset(html, 0, sizeof(*html));
             result = init_source(&html->source, &ctx, part);
             if (result != BOOK_OK) goto done;
@@ -801,6 +883,7 @@ static int convert(const char *path, const book_sink_t *sink,
                 snprintf(base, sizeof(base), "part%u.html", index);
                 stream = (book_stream_t){ html, 0, markup_read, NULL, NULL };
                 result = sink->markup(&ctx.proxy, &stream, base, &resources);
+                if (result != BOOK_OK) fail_at(&ctx, result, "markup", base);
                 if (result == BOOK_OK) result = checked(&ctx, BOOK_OK);
                 next_target = html->target;
             }
@@ -817,10 +900,12 @@ done:
     free_targets(&ctx);
     if (result == BOOK_OK) result = mobi_port_status();
     if (error && error_size && result != BOOK_OK)
-        snprintf(error, error_size, "%s", result == BOOK_CANCELLED ? "MOBI conversion cancelled" :
+        snprintf(error, error_size, "%s%s%s%s%s", result == BOOK_CANCELLED ? "MOBI conversion cancelled" :
             result == BOOK_NO_MEMORY ? "MOBI memory allocation failed" :
             result == BOOK_NO_SPACE ? "Document cache storage full" : result == BOOK_IO_ERROR ? "MOBI input/output failed" :
-            result == BOOK_UNSUPPORTED ? "Unsupported or encrypted MOBI content" : "Invalid MOBI document");
+            result == BOOK_UNSUPPORTED ? "Unsupported or encrypted MOBI content" : "Invalid MOBI document",
+            ctx.fail_stage ? " @" : "", ctx.fail_stage ? ctx.fail_stage : "",
+            ctx.fail_info[0] ? ":" : "", ctx.fail_info);
     /* Also covers allocations orphaned by third-party early error returns. */
     mobi_port_finish();
     return result;

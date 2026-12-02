@@ -44,6 +44,8 @@ uint32_t ui_bookshelf_generation(void);
  * retires pixels; rebind widgets immediately when process returns true. */
 void ui_bookshelf_metadata_request(unsigned first, unsigned count);
 void ui_bookshelf_metadata_cancel(void);
+void ui_bookshelf_metadata_cancel_reads(void);
+void ui_bookshelf_reload_visible_covers(unsigned first, unsigned count);
 /* Publish a page's covers together, including fallback for missing covers. */
 bool ui_bookshelf_covers_ready(unsigned first, unsigned count);
 /* Consume a scan failure from the current storage generation once. */

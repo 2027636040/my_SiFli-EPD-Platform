@@ -16,6 +16,7 @@
 #define COVER_MAGIC 0x43544842u
 #define COVER_VERSION 2u
 #define COVER_SLOTS 27u
+#define COVER_PROBES 8u
 #define COVER_CHUNK 4096u
 #define COVER_MAX_BYTES (DOCUMENT_COVER_WIDTH * DOCUMENT_COVER_HEIGHT)
 #define COVER_ALLOCATION ((COVER_MAX_BYTES + 31u) / 32u * 32u + 31u)
@@ -97,12 +98,20 @@ static void cover_key(cover_key_t *key, const bookshelf_item_t *file)
     key->size = file->size; key->modified = file->modified; key->format = file->format;
     key->width_limit = DOCUMENT_COVER_WIDTH; key->height_limit = DOCUMENT_COVER_HEIGHT;
 }
+static unsigned cover_base_slot(const cover_key_t *key)
+{
+    return cover_checksum(2166136261u, key->path, strlen(key->path)) % COVER_SLOTS;
+}
+static bool cover_slot_path(unsigned slot, storage_volume_t volume, char *out, size_t size)
+{
+    int n = snprintf(out, size, "%s/thumb-%u.rgb", volume == STORAGE_SD ?
+        STORAGE_SD_ROOT "/.epd/cache/books/covers" : STORAGE_FLASH_ROOT "/cache/books/covers",
+        slot % COVER_SLOTS);
+    return n > 0 && (size_t)n < size;
+}
 static bool cover_path(const cover_key_t *key, storage_volume_t volume, char *out, size_t size)
 {
-    unsigned slot = cover_checksum(2166136261u, key->path, strlen(key->path)) % COVER_SLOTS;
-    int n = snprintf(out, size, "%s/thumb-%u.rgb", volume == STORAGE_SD ?
-        STORAGE_SD_ROOT "/.epd/cache/books/covers" : STORAGE_FLASH_ROOT "/cache/books/covers", slot);
-    return n > 0 && (size_t)n < size;
+    return cover_slot_path(cover_base_slot(key), volume, out, size);
 }
 static bool cover_source_valid(const cover_job_t *job)
 {
@@ -196,92 +205,113 @@ bool books_cover_cache_load_sync(const bookshelf_item_t *file, char *title, size
     if (title && capacity) title[0] = '\0';
     if (cover) memset(cover, 0, sizeof(*cover));
     if (!file || (file->format != DOCUMENT_EPUB && file->format != DOCUMENT_SPLIT_EPUB)) return false;
+    if (cover && epd_resource_context_reserve(EPD_MEMORY_REGION_HCPU_PSRAM,
+            epd_app_allocation_peak(COVER_ALLOCATION)) != EPD_RESOURCE_OK)
+        return false;
     cover_key_t key;
     cover_key(&key, file);
+    unsigned base = cover_base_slot(&key);
+    uint32_t session = storage_card_session();
     storage_volume_t volumes[2] = {STORAGE_SD, STORAGE_FLASH};
     for (unsigned vi = 0; vi < 2; ++vi) {
         storage_volume_t vol = volumes[vi];
-        char path[STORAGE_PATH_MAX];
-        if (!storage_available(vol) || !cover_path(&key, vol, path, sizeof(path))) continue;
-        cover_header_t h = {0};
-        uint8_t *mem = NULL;
-        uint8_t *aligned = NULL;
-        bool ok = false;
-        storage_lock();
-        if (!storage_changing() && storage_available(vol)) {
-            int fd = open(path, O_RDONLY, 0);
-            if (fd >= 0) {
-                bool hdr_ok = read(fd, &h, sizeof(h)) == (int)sizeof(h) &&
-                    h.magic == COVER_MAGIC && h.version == COVER_VERSION &&
-                    !memcmp(&h.key, &key, sizeof(key)) && memchr(h.title, 0, sizeof(h.title));
-                bool dims_ok = hdr_ok && (
-                    (!h.width && !h.height && !h.stride && !h.bytes) ||
-                    (h.width && h.width <= DOCUMENT_COVER_WIDTH &&
-                     h.height && h.height <= DOCUMENT_COVER_HEIGHT &&
-                     h.stride == ((h.width + 3u) & ~3u) &&
-                     h.bytes == h.stride * h.height && h.bytes <= COVER_MAX_BYTES));
-                if (dims_ok) {
-                    uint32_t expected_sum = h.checksum;
-                    h.checksum = 0;
-                    uint32_t sum = cover_checksum(2166136261u, &h, sizeof(h));
-                    h.checksum = expected_sum;
-                    if (!h.bytes) {
-                        uint8_t extra;
-                        ok = read(fd, &extra, 1) == 0 && sum == expected_sum;
-                    } else if (cover) {
-                        size_t charge = ((size_t)h.bytes + 31u) / 32u * 32u + 31u;
-                        mem = epd_app_alloc(charge, EPD_APP_PSRAM);
-                        if (mem) {
-                            aligned = (uint8_t *)(((uintptr_t)mem + 31u) & ~(uintptr_t)31u);
-                            size_t off = 0;
-                            ok = true;
-                            while (off < h.bytes) {
-                                size_t chunk = h.bytes - off;
-                                if (chunk > COVER_CHUNK) chunk = COVER_CHUNK;
-                                int n = read(fd, aligned + off, chunk);
-                                if (n <= 0) { ok = false; break; }
-                                sum = cover_checksum(sum, aligned + off, (size_t)n);
-                                off += (size_t)n;
+        if (!storage_available(vol)) continue;
+        for (unsigned probe = 0; probe < COVER_PROBES; ++probe) {
+            char path[STORAGE_PATH_MAX];
+            if (!cover_slot_path((base + probe) % COVER_SLOTS, vol, path, sizeof(path))) continue;
+            cover_header_t h = {0};
+            uint8_t *mem = NULL;
+            uint8_t *aligned = NULL;
+            bool ok = false;
+            bool same_path_stale = false;
+            storage_lock();
+            if (!storage_changing() && storage_session_valid(vol, session)) {
+                int fd = open(path, O_RDONLY, 0);
+                if (fd < 0) {
+                    char backup[STORAGE_PATH_MAX];
+                    struct stat st;
+                    if (snprintf(backup, sizeof(backup), "%s.old", path) < (int)sizeof(backup) &&
+                        stat(backup, &st) == 0 && storage_file_recover(path))
+                        fd = open(path, O_RDONLY, 0);
+                }
+                if (fd >= 0) {
+                    bool base_hdr = read(fd, &h, sizeof(h)) == (int)sizeof(h) &&
+                        h.magic == COVER_MAGIC && h.version == COVER_VERSION &&
+                        memchr(h.key.path, 0, sizeof(h.key.path)) &&
+                        memchr(h.title, 0, sizeof(h.title));
+                    bool hdr_ok = base_hdr && !memcmp(&h.key, &key, sizeof(key));
+                    if (base_hdr && !hdr_ok && !strcmp(h.key.path, key.path))
+                        same_path_stale = true;
+                    bool dims_ok = hdr_ok && (
+                        (!h.width && !h.height && !h.stride && !h.bytes) ||
+                        (h.width && h.width <= DOCUMENT_COVER_WIDTH &&
+                         h.height && h.height <= DOCUMENT_COVER_HEIGHT &&
+                         h.stride == ((h.width + 3u) & ~3u) &&
+                         h.bytes == h.stride * h.height && h.bytes <= COVER_MAX_BYTES));
+                    if (dims_ok) {
+                        uint32_t expected_sum = h.checksum;
+                        h.checksum = 0;
+                        uint32_t sum = cover_checksum(2166136261u, &h, sizeof(h));
+                        h.checksum = expected_sum;
+                        if (!h.bytes) {
+                            uint8_t extra;
+                            ok = read(fd, &extra, 1) == 0 && sum == expected_sum;
+                        } else if (cover) {
+                            size_t charge = ((size_t)h.bytes + 31u) / 32u * 32u + 31u;
+                            mem = epd_app_alloc(charge, EPD_APP_PSRAM);
+                            if (mem) {
+                                aligned = (uint8_t *)(((uintptr_t)mem + 31u) & ~(uintptr_t)31u);
+                                size_t off = 0;
+                                ok = true;
+                                while (off < h.bytes) {
+                                    size_t chunk = h.bytes - off;
+                                    if (chunk > COVER_CHUNK) chunk = COVER_CHUNK;
+                                    int n = read(fd, aligned + off, chunk);
+                                    if (n <= 0) { ok = false; break; }
+                                    sum = cover_checksum(sum, aligned + off, (size_t)n);
+                                    off += (size_t)n;
+                                }
+                                if (ok) {
+                                    uint8_t extra;
+                                    ok = read(fd, &extra, 1) == 0 && sum == expected_sum;
+                                }
                             }
-                            if (ok) {
-                                uint8_t extra;
-                                ok = read(fd, &extra, 1) == 0 && sum == expected_sum;
-                            }
+                        } else {
+                            /* Header-only title lookup */
+                            ok = h.title[0] != '\0';
                         }
-                    } else {
-                        /* Header-only title lookup */
-                        ok = h.title[0] != '\0';
                     }
+                    close(fd);
                 }
-                close(fd);
             }
-        }
-        storage_unlock();
-        if (ok) {
-            if (title && capacity && h.title[0]) {
-                size_t len = strlen(h.title);
-                if (len >= capacity) {
-                    len = capacity - 1u;
-                    while (len && ((unsigned char)h.title[len] & 0xc0u) == 0x80u) --len;
+            storage_unlock();
+            if (ok) {
+                if (title && capacity && h.title[0]) {
+                    size_t len = strlen(h.title);
+                    if (len >= capacity) {
+                        len = capacity - 1u;
+                        while (len && ((unsigned char)h.title[len] & 0xc0u) == 0x80u) --len;
+                    }
+                    memcpy(title, h.title, len);
+                    title[len] = '\0';
                 }
-                memcpy(title, h.title, len);
-                title[len] = '\0';
-            }
-            if (cover && mem && aligned && h.bytes) {
-                cover->memory = mem;
-                cover->image.header.magic = LV_IMAGE_HEADER_MAGIC;
-                cover->image.header.cf = LV_COLOR_FORMAT_L8;
-                cover->image.header.w = h.width;
-                cover->image.header.h = h.height;
-                cover->image.header.stride = h.stride;
-                cover->image.data = aligned;
-                cover->image.data_size = h.bytes;
-                mem = NULL;
+                if (cover && mem && aligned && h.bytes) {
+                    cover->memory = mem;
+                    cover->image.header.magic = LV_IMAGE_HEADER_MAGIC;
+                    cover->image.header.cf = LV_COLOR_FORMAT_L8;
+                    cover->image.header.w = h.width;
+                    cover->image.header.h = h.height;
+                    cover->image.header.stride = h.stride;
+                    cover->image.data = aligned;
+                    cover->image.data_size = h.bytes;
+                    mem = NULL;
+                }
+                if (mem) epd_app_free(mem);
+                return true;
             }
             if (mem) epd_app_free(mem);
-            return true;
+            if (same_path_stale) break;
         }
-        if (mem) epd_app_free(mem);
     }
     return false;
 }
@@ -330,10 +360,32 @@ void books_cover_cache_cancel(void)
     cover_free(read); cover_free(write); cover_free(ready);
     cover_resource_publish();
 }
+void books_cover_cache_cancel_reads(void)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    cover_job_t *read = cache.read, *ready = cache.ready;
+    bool active_read = cache.active && !cache.active->writing && cache.active->epoch == cache.epoch;
+    cache.read = cache.ready = NULL;
+    if (active_read) {
+        ++cache.epoch;
+        if (cache.write) cache.write->epoch = cache.epoch;
+        epd_service_wake(cache.service);
+    }
+    rt_hw_interrupt_enable(level);
+    cover_free(read); cover_free(ready);
+    cover_resource_publish();
+}
 bool books_cover_cache_busy(void)
 {
     rt_base_t level = rt_hw_interrupt_disable(); bool busy = cache.active != NULL;
     rt_hw_interrupt_enable(level); return busy;
+}
+bool books_cover_cache_write_pending(void)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    bool pending = cache.write != NULL || (cache.active && cache.active->writing);
+    rt_hw_interrupt_enable(level);
+    return pending;
 }
 static bool cover_cancelled(const cover_job_t *job, epd_service_t *service)
 {
@@ -381,8 +433,10 @@ bool books_cover_cache_worker_step(epd_service_t *service, bool reader_active)
     if (reader_active || (service && epd_service_cancelled(service))) return false;
     if (!job) {
         level = rt_hw_interrupt_disable();
-        if (cache.read) { job = cache.read; cache.read = NULL; }
-        else if (cache.write) { job = cache.write; cache.write = NULL; }
+        /* Drain pending thumbnail writes before starting new lookups so fast
+         * HCPU extractions cannot overwrite an unstarted single-slot save. */
+        if (cache.write) { job = cache.write; cache.write = NULL; }
+        else if (cache.read) { job = cache.read; cache.read = NULL; }
         cache.active = job;
         rt_hw_interrupt_enable(level);
         cover_resource_publish();
@@ -404,18 +458,75 @@ bool books_cover_cache_worker_step(epd_service_t *service, bool reader_active)
         storage_info_t info;
         if (job->writing && (!storage_info(job->volume, &info) || info.used > info.total ||
             info.total - info.used < job->header.bytes + sizeof(job->header) + COVER_DISK_RESERVE)) goto abort;
-        if (!cover_path(&job->key, job->volume, job->path, sizeof(job->path))) goto abort;
+        unsigned base = cover_base_slot(&job->key);
         bool primary_exists = false;
-        if (!job->writing) {
-            char backup[STORAGE_PATH_MAX];
-            bool has_backup = snprintf(backup, sizeof(backup), "%s.old", job->path) < (int)sizeof(backup);
+        if (job->writing) {
+            unsigned chosen = base, empty_slot = COVER_SLOTS, same_slot = COVER_SLOTS;
             storage_lock();
-            struct stat st;
             bool valid_src = cover_source_valid(job) && storage_session_valid(job->volume, job->session);
-            primary_exists = valid_src && stat(job->path, &st) == 0;
-            bool exists = primary_exists || (valid_src && has_backup && stat(backup, &st) == 0);
+            for (unsigned probe = 0; valid_src && probe < COVER_PROBES; ++probe) {
+                unsigned slot = (base + probe) % COVER_SLOTS;
+                char candidate[STORAGE_PATH_MAX];
+                if (!cover_slot_path(slot, job->volume, candidate, sizeof(candidate))) continue;
+                int fd = open(candidate, O_RDONLY, 0);
+                if (fd < 0) {
+                    char backup[STORAGE_PATH_MAX];
+                    struct stat st;
+                    bool has_old = snprintf(backup, sizeof(backup), "%s.old", candidate) < (int)sizeof(backup) &&
+                        stat(backup, &st) == 0;
+                    if (!has_old && empty_slot == COVER_SLOTS) empty_slot = slot;
+                    continue;
+                }
+                cover_header_t existing = {0};
+                bool ok_hdr = read(fd, &existing, sizeof(existing)) == (int)sizeof(existing) &&
+                    existing.magic == COVER_MAGIC && existing.version == COVER_VERSION &&
+                    memchr(existing.key.path, 0, sizeof(existing.key.path));
+                close(fd);
+                if (!ok_hdr) {
+                    if (empty_slot == COVER_SLOTS) empty_slot = slot;
+                    continue;
+                }
+                if (!strcmp(existing.key.path, job->key.path)) {
+                    same_slot = slot;
+                    break;
+                }
+            }
             storage_unlock();
-            if (!exists) goto abort;
+            if (!valid_src) goto abort;
+            if (same_slot != COVER_SLOTS) chosen = same_slot;
+            else if (empty_slot != COVER_SLOTS) chosen = empty_slot;
+            if (!cover_slot_path(chosen, job->volume, job->path, sizeof(job->path))) goto abort;
+        } else {
+            unsigned matched_slot = COVER_SLOTS;
+            storage_lock();
+            bool valid_src = cover_source_valid(job) && storage_session_valid(job->volume, job->session);
+            for (unsigned probe = 0; valid_src && probe < COVER_PROBES; ++probe) {
+                unsigned slot = (base + probe) % COVER_SLOTS;
+                char candidate[STORAGE_PATH_MAX];
+                if (!cover_slot_path(slot, job->volume, candidate, sizeof(candidate))) continue;
+                char backup[STORAGE_PATH_MAX];
+                bool has_backup = snprintf(backup, sizeof(backup), "%s.old", candidate) < (int)sizeof(backup);
+                struct stat st;
+                bool cand_primary = stat(candidate, &st) == 0;
+                bool cand_exists = cand_primary || (has_backup && stat(backup, &st) == 0);
+                if (!cand_exists) continue;
+                int fd = cand_primary ? open(candidate, O_RDONLY, 0) : -1;
+                if (fd >= 0) {
+                    cover_header_t existing = {0};
+                    bool ok_hdr = read(fd, &existing, sizeof(existing)) == (int)sizeof(existing) &&
+                        existing.magic == COVER_MAGIC &&
+                        memchr(existing.key.path, 0, sizeof(existing.key.path));
+                    close(fd);
+                    if (ok_hdr && strcmp(existing.key.path, job->key.path) != 0)
+                        continue;
+                }
+                matched_slot = slot;
+                primary_exists = cand_primary;
+                break;
+            }
+            storage_unlock();
+            if (!valid_src || matched_slot == COVER_SLOTS) goto abort;
+            if (!cover_slot_path(matched_slot, job->volume, job->path, sizeof(job->path))) goto abort;
         }
         if (epd_cold_budget_begin(job->path, EPD_COLD_DERIVED,
             job->writing ? sizeof(job->header) + (size_t)job->header.bytes : 0,

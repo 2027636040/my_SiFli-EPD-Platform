@@ -36,6 +36,9 @@ MOBIData * mobi_init(void) {
     m->rec = NULL;
     m->next = NULL;
     m->internals = NULL;
+#ifdef BOOK_MOBI
+    m->rawml_cached_index = MOBI_NOTSET;
+#endif
     return m;
 }
 
@@ -122,8 +125,16 @@ void mobi_free_mh(MOBIMobiHeader *mh) {
  @param[in,out] m MOBIData structure
  */
 void mobi_free_rec(MOBIData *m) {
-    MOBIPdbRecord *curr, *tmp;
-    curr = m->rec;
+    MOBIPdbRecord *curr = m->rec;
+#ifdef BOOK_MOBI
+    while (curr != NULL) {
+        free(curr->data);
+        curr->data = NULL;
+        curr = curr->next;
+    }
+    free(m->rec);
+#else
+    MOBIPdbRecord *tmp;
     while (curr != NULL) {
         tmp = curr;
         curr = curr->next;
@@ -131,6 +142,7 @@ void mobi_free_rec(MOBIData *m) {
         free(tmp);
         tmp = NULL;
     }
+#endif
     m->rec = NULL;
 #ifdef BOOK_MOBI
     m->record_cursor = NULL;
@@ -192,6 +204,7 @@ void mobi_free(MOBIData *m) {
     free(m->source_path);
 #ifdef BOOK_MOBI
     free(m->rawml_offsets);
+    free(m->rawml_cached_text);
     mobi_free_huffcdic(m->record_huff);
 #endif
     free(m);
@@ -259,6 +272,9 @@ MOBIRawml * mobi_init_rawml(const MOBIData *m) {
     rawml->flow = NULL;
     rawml->markup = NULL;
     rawml->resources = NULL;
+#ifdef BOOK_MOBI
+    rawml->markup_count = 0;
+#endif
     return rawml;
 }
 
@@ -305,7 +321,27 @@ MOBIIndx * mobi_init_indx(void) {
  @param[in] indx MOBIIndx structure that holds indx->entries
  */
 void mobi_free_index_entries(MOBIIndx *indx) {
-    if (indx == NULL || indx->entries == NULL) {
+    if (indx == NULL) {
+        return;
+    }
+#ifdef BOOK_MOBI
+    if (indx->arena != NULL) {
+        typedef struct MOBIIndxArena {
+            struct MOBIIndxArena *next;
+        } MOBIIndxArena;
+        MOBIIndxArena *slab = (MOBIIndxArena *)indx->arena;
+        while (slab != NULL) {
+            MOBIIndxArena *next = slab->next;
+            free(slab);
+            slab = next;
+        }
+        indx->arena = NULL;
+        free(indx->entries);
+        indx->entries = NULL;
+        return;
+    }
+#endif
+    if (indx->entries == NULL) {
         return;
     }
     size_t i = 0;
@@ -439,7 +475,20 @@ void mobi_free_rawml(MOBIRawml *rawml) {
     mobi_free_indx(rawml->orth);
     mobi_free_indx(rawml->infl);
     mobi_free_part(rawml->flow, true);
+#ifdef BOOK_MOBI
+    if (rawml->markup_count > 0 && rawml->markup != NULL) {
+        for (size_t i = 0; i < rawml->markup_count; i++) {
+            free(rawml->markup[i].data);
+        }
+        free(rawml->markup);
+        rawml->markup = NULL;
+        rawml->markup_count = 0;
+    } else {
+        mobi_free_part(rawml->markup, true);
+    }
+#else
     mobi_free_part(rawml->markup,true);
+#endif
     /* do not free resources data, these are links to records data */
     /* only free opf and ncx data */
     mobi_free_opf_data(rawml->resources);

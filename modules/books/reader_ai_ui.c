@@ -14,9 +14,10 @@ static struct {
     char *scratch,*page_text;
     unsigned count;
     uint32_t revision,generation,last_update;
-    int message_width;
+    int message_width,kb_x,kb_y,kb_w,kb_max_h;
     bool landscape,keyboard_visible,expanded,scroll_anim_active;
 } ui;
+static void editor_event(lv_event_t *event);
 static void body_scroll_event(lv_event_t *event)
 {
     lv_event_code_t code = lv_event_get_code(event);
@@ -28,8 +29,23 @@ static void body_scroll_event(lv_event_t *event)
         epd_app_animation_end(current ? current->screen : NULL);
     }
 }
+static void ensure_keyboard(void)
+{
+    if(ui.keyboard || !ui.root || !ui.input)return;
+    epd_keyboard_config_t config={.mode=EPD_KEYBOARD_TEXT,.chinese=true,.voice=true};
+    ui.keyboard=epd_keyboard_create(ui.root,ui.input,&config);
+    if(!ui.keyboard)return;
+    if(ui.landscape){
+        int preferred=epd_keyboard_preferred_height(ui.keyboard);
+        lv_obj_set_pos(ui.keyboard,ui.kb_x,ui.kb_y);
+        lv_obj_set_size(ui.keyboard,ui.kb_w,LV_CLAMP(1,preferred,ui.kb_max_h));
+    }
+    lv_obj_add_event_cb(ui.keyboard,editor_event,LV_EVENT_READY,NULL);
+    lv_obj_add_event_cb(ui.keyboard,editor_event,LV_EVENT_CANCEL,NULL);
+}
 static void keyboard_layout(bool visible)
 {
+    if(visible)ensure_keyboard();
     visible=visible && ui.keyboard;
     ui.keyboard_visible=visible;
     if(!ui.landscape){
@@ -80,7 +96,7 @@ static lv_obj_t *message_label(const char *text,bool question)
     lv_obj_t *obj=label_create(ui.body,text,0,0,ui.message_width,ui_font_small());
     lv_label_set_long_mode(obj,LV_LABEL_LONG_WRAP);lv_obj_set_height(obj,LV_SIZE_CONTENT);
     lv_obj_set_style_pad_all(obj,14,0);
-    lv_obj_set_style_bg_color(obj,question?lv_color_black():lv_color_hex(0xEEEEEE),0);
+    lv_obj_set_style_bg_color(obj,question?lv_color_black():lv_color_white(),0);
     lv_obj_set_style_text_color(obj,question?lv_color_white():lv_color_black(),0);
     lv_obj_set_style_border_width(obj,question?0:1,0);
     lv_obj_set_style_border_color(obj,lv_color_hex(0x666666),0);
@@ -218,20 +234,10 @@ void books_ai_ui_open(lv_obj_t *parent)
     lv_obj_add_event_cb(ui.input,editor_event,LV_EVENT_VALUE_CHANGED,NULL);
     lv_obj_add_event_cb(ui.input,editor_event,LV_EVENT_CLICKED,NULL);
     ui.send=books_icon_button(ui.composer,send_x,action_y,icon,action_height,BOOK_ICON_SEND,AI_SEND);
-    epd_keyboard_config_t config={.mode=EPD_KEYBOARD_TEXT,.chinese=true,.voice=true};
-    ui.keyboard=epd_keyboard_create(parent,ui.input,&config);
-    if(ui.keyboard){
-        if(landscape){
-            /* Keep the composer and chat fixed when the keyboard is shown. */
-            int y=compose_y+compose_height+gap;
-            int available=LV_MAX(1,bottom-y);
-            int preferred=epd_keyboard_preferred_height(ui.keyboard);
-            lv_obj_set_pos(ui.keyboard,compose_x,y);
-            lv_obj_set_size(ui.keyboard,compose_width,LV_CLAMP(1,preferred,available));
-        }
-        lv_obj_add_event_cb(ui.keyboard,editor_event,LV_EVENT_READY,NULL);
-        lv_obj_add_event_cb(ui.keyboard,editor_event,LV_EVENT_CANCEL,NULL);
-    }
+    ui.kb_x=compose_x;
+    ui.kb_y=compose_y+compose_height+gap;
+    ui.kb_w=compose_width;
+    ui.kb_max_h=LV_MAX(1,bottom-ui.kb_y);
     keyboard_layout(false);ui.revision=UINT32_MAX;books_ai_ui_process();
 }
 void books_ai_ui_process(void)
@@ -259,7 +265,7 @@ void books_ai_ui_process(void)
     /* High-contrast E-Ink state for auto-read toggle (solid black pill vs tonal outline) */
     lv_obj_set_style_radius(ui.speaker,LV_RADIUS_CIRCLE,0);
     lv_obj_set_style_bg_opa(ui.speaker,LV_OPA_COVER,0);
-    lv_obj_set_style_bg_color(ui.speaker,view.auto_read?lv_color_black():lv_color_hex(0xEEEEEE),0);
+    lv_obj_set_style_bg_color(ui.speaker,view.auto_read?lv_color_black():lv_color_white(),0);
     lv_obj_set_style_border_width(ui.speaker,view.auto_read?0:1,0);
     lv_obj_set_style_border_color(ui.speaker,lv_color_hex(0x555555),0);
     lv_obj_t *speaker=lv_obj_get_child(ui.speaker,0);
@@ -304,7 +310,7 @@ bool books_ai_ui_action(int target)
     else if(target==AI_READ)books_ai_auto_read(!view.auto_read);
     else if(target==AI_SERVICE){if(!view.busy)books_ai_select_service();}
     else if(target==AI_CONTEXT && ui.quote){ui.expanded=!ui.expanded;if(ui.expanded)lv_obj_remove_flag(ui.quote,LV_OBJ_FLAG_HIDDEN);else lv_obj_add_flag(ui.quote,LV_OBJ_FLAG_HIDDEN);}
-    else if(target==AI_VOICE && ui.keyboard && !view.busy){keyboard_layout(true);epd_keyboard_open_voice(ui.keyboard);}
+    else if(target==AI_VOICE && !view.busy){keyboard_layout(true);if(ui.keyboard)epd_keyboard_open_voice(ui.keyboard);}
     else if(target==AI_SUMMARY)send_text(BR(ai_summary));
     else if(target==AI_CHARACTER)send_text(BR(ai_character));
     else if(target==AI_BACKGROUND)send_text(BR(ai_background));

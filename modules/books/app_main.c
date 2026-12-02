@@ -12,6 +12,7 @@
 #include "../common/reader/reader.h"
 #include "document/document.h"
 #include "cover_cache.h"
+#include "app_memory_pressure.h"
 #include "platform/epd_system.h"
 #include <dlmodule.h>
 
@@ -303,8 +304,11 @@ static void clicked(lv_event_t *event)
         pending_page != NAV_IDLE) return;
     int target = (int)(intptr_t)lv_event_get_user_data(event);
     if (current->id == UI_PAGE_READER && current->reader_confirm_pending && target != NAV_BACK) return;
-    lv_group_focus_obj(lv_event_get_target_obj(event));
+    lv_indev_t *indev = lv_event_get_indev(event);
+    if (!indev || lv_indev_get_type(indev) != LV_INDEV_TYPE_POINTER)
+        lv_group_focus_obj(lv_event_get_target_obj(event));
     pending_page = target;
+    if (books_service) epd_service_ui_request(books_service, 0);
 }
 
 lv_obj_t *button_create(lv_obj_t *parent, int x, int y, int width, int height, const char *text, int target)
@@ -459,6 +463,7 @@ static bool books_initialize(void)
     if (initialized) return true;
     initialization_attempted = true;
     if (bookshelf_service_init() != RT_EOK) return false;
+    ui_bookshelf_metadata_request(bookshelf_saved_first(), bookshelf_page_size());
     ui_bookshelf_refresh();
     storage_generation = storage_revision();
     initialized = true;
@@ -594,8 +599,11 @@ static bool service_process(epd_service_t *service, bool stopping)
     open_trace_poll();
     epd_reader_collect();
     history_notice();
+    static bool cover_drain_waiting;
+    static rt_tick_t cover_drain_started;
     if (stopping)
     {
+        cover_drain_waiting = false;
         open_trace_stop();
         books_command_ui_process(true);
         if ((live_pages && !idle_stopping) || !lv_refreshing_done() || !books_ai_shutdown()) return false;
@@ -620,6 +628,19 @@ static bool service_process(epd_service_t *service, bool stopping)
     }
     if (!live_pages) {
         books_command_ui_process(false);
+        if (initialized && !reader_session && !epd_service_cancelled(service) &&
+            !app_memory_pressure_query().pending && books_cover_cache_write_pending()) {
+            if (!cover_drain_waiting) {
+                cover_drain_waiting = true;
+                cover_drain_started = rt_tick_get();
+            }
+            if ((rt_tick_t)(rt_tick_get() - cover_drain_started) < rt_tick_from_millisecond(250)) {
+                books_cover_cache_cancel_reads();
+                epd_service_ui_request(service, 50);
+                return false;
+            }
+        }
+        cover_drain_waiting = false;
         bool saved = books_flush();
         /* Completed errors allow navigation, but their RAM snapshots must not
          * be discarded by automatic idle retirement. The worker stays asleep. */
@@ -629,6 +650,7 @@ static bool service_process(epd_service_t *service, bool stopping)
         }
         return false;
     }
+    cover_drain_waiting = false;
     if (!initialized) return false;
     content_process();
     books_command_ui_process(false);

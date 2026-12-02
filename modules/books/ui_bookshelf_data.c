@@ -60,6 +60,7 @@ void ui_bookshelf_resources_refresh(void)
 }
 static bool storage_ready;
 static book_file_version_t metadata_versions[BOOKSHELF_MAX_ITEMS];
+static bool cover_reload_tried[BOOKSHELF_MAX_ITEMS];
 static struct {
     document_t *document;
     unsigned first, count, index;
@@ -67,11 +68,81 @@ static struct {
     bool lookup;
 } metadata;
 
+typedef struct {
+    unsigned index;
+    bookshelf_item_t file;
+    book_file_version_t version;
+    char title[BOOKSHELF_NAME_MAX];
+    document_bitmap_t cover;
+    bool hit;
+} cover_reload_item_t;
+
+typedef struct {
+    cover_reload_item_t items[BOOKSHELF_COVER_LIMIT];
+    unsigned count;
+    uint32_t generation, revision, session, request;
+} cover_reload_batch_t;
+
+static struct {
+    cover_reload_batch_t *pending;
+    cover_reload_batch_t *ready;
+    uint32_t request;
+    bool active, stopping;
+} cover_reload;
+
+#ifdef BUILD_DLMODULE
+static bool widget_publish_pending;
+static unsigned widget_publish_index;
+static char widget_published_cover_path[BOOKSHELF_PATH_MAX];
+static bool widget_published_cover_is_image;
+#endif
+
+static bool cover_reload_busy(void)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    bool busy = cover_reload.pending != NULL || cover_reload.active;
+    rt_hw_interrupt_enable(level);
+    return busy;
+}
+
+static void cover_reload_free(cover_reload_batch_t *batch)
+{
+    if (!batch) return;
+    for (unsigned i = 0; i < batch->count; ++i) {
+        epd_app_free(batch->items[i].cover.memory);
+        memset(&batch->items[i].cover, 0, sizeof(batch->items[i].cover));
+    }
+    epd_app_free(batch);
+}
+
+static void cover_reload_cancel(void)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    cover_reload_batch_t *pending = cover_reload.pending;
+    cover_reload_batch_t *ready = cover_reload.ready;
+    cover_reload.pending = cover_reload.ready = NULL;
+    ++cover_reload.request;
+    rt_hw_interrupt_enable(level);
+    cover_reload_free(pending);
+    cover_reload_free(ready);
+}
+
+void ui_bookshelf_metadata_cancel_reads(void)
+{
+    if (metadata.document) document_close(metadata.document);
+    metadata.document = NULL;
+    metadata.lookup = false;
+    cover_reload_cancel();
+    books_cover_cache_cancel_reads();
+    metadata.count = 0;
+}
+
 void ui_bookshelf_metadata_cancel(void)
 {
     if (metadata.document) document_close(metadata.document);
     metadata.document = NULL;
     metadata.lookup = false;
+    cover_reload_cancel();
     books_cover_cache_cancel();
     metadata.count = 0;
 }
@@ -80,16 +151,21 @@ void ui_bookshelf_metadata_request(unsigned first, unsigned visible_count)
 {
     if (visible_count > BOOKSHELF_COVER_LIMIT) visible_count = BOOKSHELF_COVER_LIMIT;
     if (metadata.first != first || metadata.count != visible_count)
-        ui_bookshelf_metadata_cancel();
+        ui_bookshelf_metadata_cancel_reads();
     metadata.first = first;
     metadata.count = visible_count;
 }
 
+static bool file_version_valid_for(const bookshelf_item_t *file, const book_file_version_t *version)
+{
+    return book_file_version_valid(file->path, version) &&
+        (file->format != DOCUMENT_SPLIT_EPUB ||
+         book_file_version(file->path).storage == version->storage);
+}
+
 static bool metadata_version_valid(const ui_bookshelf_book_t *book, const book_file_version_t *version)
 {
-    return book_file_version_valid(book->file.path, version) &&
-        (book->file.format != DOCUMENT_SPLIT_EPUB ||
-         book_file_version(book->file.path).storage == version->storage);
+    return file_version_valid_for(&book->file, version);
 }
 
 static bool book_is_epub(const ui_bookshelf_book_t *book)
@@ -124,12 +200,34 @@ unsigned ui_bookshelf_visual_index(unsigned visual_pos)
     return idx < count ? idx : visual_pos;
 }
 
-static bool book_comes_before(unsigned a, unsigned b, uint8_t sort_mode)
+static uint64_t preload_path_hash(const char *path)
 {
-    const ui_bookshelf_book_t *ba = &books[a];
-    const ui_bookshelf_book_t *bb = &books[b];
-    int pa = books_prefs_pin_rank(ba->file.path);
-    int pb = books_prefs_pin_rank(bb->file.path);
+    uint64_t h = 14695981039346656037ull;
+    if (!path) return 0;
+    for (const unsigned char *p = (const unsigned char *)path; *p; ++p)
+    {
+        h ^= (uint64_t)(*p);
+        h *= 1099511628211ull;
+    }
+    return h ? h : 1ull;
+}
+
+static int preload_pin_rank(const char *path, uint8_t pinned_count, const uint64_t *pinned_hashes)
+{
+    if (!path || !path[0] || !pinned_count) return -1;
+    uint64_t h = preload_path_hash(path);
+    for (unsigned i = 0; i < pinned_count && i < BOOKS_PIN_MAX; ++i)
+        if (pinned_hashes[i] == h) return (int)i;
+    return -1;
+}
+
+static bool book_comes_before_array(const ui_bookshelf_book_t *arr, unsigned a, unsigned b,
+                                    uint8_t sort_mode, uint8_t pinned_count, const uint64_t *pinned_hashes)
+{
+    const ui_bookshelf_book_t *ba = &arr[a];
+    const ui_bookshelf_book_t *bb = &arr[b];
+    int pa = preload_pin_rank(ba->file.path, pinned_count, pinned_hashes);
+    int pb = preload_pin_rank(bb->file.path, pinned_count, pinned_hashes);
     if ((pa >= 0) != (pb >= 0)) return pa >= 0;
     if (pa >= 0 && pb >= 0 && pa != pb) return pa < pb;
     if (sort_mode == BOOKS_SORT_RECENT)
@@ -155,6 +253,12 @@ static bool book_comes_before(unsigned a, unsigned b, uint8_t sort_mode)
         return strcmp(ba->file.name, bb->file.name) < 0;
     }
     return strcmp(ba->file.name, bb->file.name) < 0;
+}
+
+static bool book_comes_before(unsigned a, unsigned b, uint8_t sort_mode)
+{
+    const books_prefs_t *prefs = books_prefs_get();
+    return book_comes_before_array(books, a, b, sort_mode, prefs->pinned_count, prefs->pinned_hashes);
 }
 
 void ui_bookshelf_sort_rebuild(uint8_t sort_mode)
@@ -251,23 +355,29 @@ static bool metadata_process(void)
 #endif
     }
     /* One probe in flight. Foreground book conversion preempts this worker.
-     * Prioritize the most recently read book so the desktop widget gets its
-     * parsed title and cover even if it is not on the first shelf page. */
-    int recent_idx = recent_book_index();
-    if (metadata.count && recent_idx >= 0 && metadata_needed((unsigned)recent_idx)) {
-        unsigned i = (unsigned)recent_idx;
-        metadata.version = book_file_version(books[i].file.path);
-        bool stale = books[i].cover_evicted && !books[i].metadata_checked;
-        metadata.lookup = !stale && books_cover_cache_request(&books[i].file, &metadata.version);
-        metadata.document = metadata.lookup ? NULL : document_metadata_open(&books[i].file);
-        metadata.index = i;
-        if (metadata.document || metadata.lookup) goto queued;
-        books[i].metadata_checked = true;
-        books[i].cover_evicted = false;
-        metadata_versions[i] = metadata.version;
-    }
+     * Wait if a fast worker-side visible cover batch reload is in flight so we
+     * don't duplicate disk lookups via the slower per-book async path. */
+    if (cover_reload_busy()) goto queued;
+    /* Load the currently visible page FIRST, then the most recently read book
+     * (for the desktop widget), then the next shelf page for instant flips. */
     unsigned step_len = metadata.count ? metadata.count : BOOKSHELF_COVER_LIMIT;
-    for (unsigned priority = 0; metadata.count && priority < 2; ++priority) {
+    for (unsigned priority = 0; metadata.count && priority < 3; ++priority) {
+        if (priority == 1) {
+            int recent_idx = recent_book_index();
+            if (recent_idx >= 0 && metadata_needed((unsigned)recent_idx)) {
+                unsigned i = (unsigned)recent_idx;
+                metadata.version = book_file_version(books[i].file.path);
+                bool stale = books[i].cover_evicted && !books[i].metadata_checked;
+                metadata.lookup = !stale && books_cover_cache_request(&books[i].file, &metadata.version);
+                metadata.document = metadata.lookup ? NULL : document_metadata_open(&books[i].file);
+                metadata.index = i;
+                if (metadata.document || metadata.lookup) goto queued;
+                books[i].metadata_checked = true;
+                books[i].cover_evicted = false;
+                metadata_versions[i] = metadata.version;
+            }
+            continue;
+        }
         unsigned first = priority == 0 ? metadata.first : metadata.first + step_len;
         for (unsigned v = first; v < count && v - first < step_len; ++v) {
             unsigned i = ui_bookshelf_visual_index(v);
@@ -306,20 +416,37 @@ static bool covers_prune(void)
 {
     bool changed = false;
     unsigned step_len = metadata.count ? metadata.count : BOOKSHELF_COVER_LIMIT;
-    unsigned end = metadata.first + 2u * step_len;
+    if (step_len > BOOKSHELF_COVER_LIMIT) step_len = BOOKSHELF_COVER_LIMIT;
+    bool keep_mask[BOOKSHELF_MAX_ITEMS] = {false};
+    unsigned kept = 0;
+    /* Keep visible page first, then next page, then previous page up to cache limit
+     * so flipping back to Page 1 stays instant without reloading from disk. */
+    unsigned ranges[3][2] = {
+        { metadata.first, metadata.first + step_len },
+        { metadata.first + step_len, metadata.first + 2u * step_len },
+        { metadata.first >= step_len ? metadata.first - step_len : 0u, metadata.first }
+    };
+    for (unsigned r = 0; r < 3 && kept < BOOKSHELF_COVER_CACHE_LIMIT; ++r) {
+        for (unsigned v = ranges[r][0]; v < count && v < ranges[r][1] && kept < BOOKSHELF_COVER_CACHE_LIMIT; ++v) {
+            unsigned idx = ui_bookshelf_visual_index(v);
+            if (idx >= count || keep_mask[idx]) continue;
+            keep_mask[idx] = true;
+            ++kept;
+        }
+    }
     for (unsigned i = 0; i < count; ++i) {
         bool valid = !books[i].metadata_checked ||
             metadata_version_valid(&books[i], &metadata_versions[i]);
-        if (!valid) { books[i].metadata_checked = false; books[i].cover_evicted = true; changed = true; }
-        bool keep = false;
-        if (valid)
-        {
-            for (unsigned v = metadata.first; v < count && v < end; ++v)
-                if (ui_bookshelf_visual_index(v) == i) { keep = true; break; }
+        if (!valid) {
+            books[i].metadata_checked = false;
+            books[i].cover_evicted = true;
+            cover_reload_tried[i] = false;
+            changed = true;
         }
-        if (!books[i].cover.memory || keep) continue;
+        if (!books[i].cover.memory || (valid && keep_mask[i])) continue;
         covers_release(&books[i], 1);
         books[i].cover_evicted = true;
+        cover_reload_tried[i] = false;
         changed = true;
     }
     return changed;
@@ -328,7 +455,9 @@ static bool covers_prune(void)
 typedef struct
 {
     ui_bookshelf_book_t books[BOOKSHELF_MAX_ITEMS];
+    book_file_version_t versions[BOOKSHELF_MAX_ITEMS];
     unsigned char slots[BOOKSHELF_MAX_ITEMS];
+    bool preload_attempted[BOOKSHELF_MAX_ITEMS];
     unsigned count;
     uint32_t revision, session, request;
 } shelf_snapshot_t;
@@ -339,19 +468,33 @@ static struct
     epd_service_t *service;
     shelf_snapshot_t *ready;
     uint32_t revision, session, request;
+    unsigned preload_first, preload_count;
+    uint8_t preload_sort, preload_pinned_count;
+    uint64_t preload_pinned_hashes[BOOKS_PIN_MAX];
     bool requested, pending, stopping;
     int error;
 } scan;
 static bool scan_cancelled(void *user);
 
+static void snapshot_free(shelf_snapshot_t *snapshot)
+{
+    if (!snapshot) return;
+    for (unsigned i = 0; i < snapshot->count; ++i) {
+        epd_app_free(snapshot->books[i].cover.memory);
+        memset(&snapshot->books[i].cover, 0, sizeof(snapshot->books[i].cover));
+    }
+    epd_app_free(snapshot);
+}
+
 /* One latest record per path, with room for the shelf and two external books.
  * No save-time allocation and no UI-owned pointer crosses into the worker. */
 #define HISTORY_PENDING_MAX 34u
 #define HISTORY_COALESCE_MS 2000u
+#define HISTORY_MAX_DEFER_MS 15000u
 typedef struct {
     history_t record;
     char path[64];
-    uint32_t generation, ticket, deadline, session;
+    uint32_t generation, ticket, deadline, max_deadline, session;
     unsigned index, slot;
     bool used, failed, blocked, retried;
 } history_pending_t;
@@ -456,7 +599,12 @@ static bool history_write(epd_service_t *service, history_pending_t *selected)
         if (pending->record.sequence == copy.record.sequence) {
             memset(pending, 0, sizeof(*pending));
             --writer.count;
-        } else pending->ticket = ++writer.ticket;
+        } else {
+            uint32_t done_at = (uint32_t)rt_tick_get();
+            pending->ticket = ++writer.ticket;
+            pending->deadline = done_at + rt_tick_from_millisecond(HISTORY_COALESCE_MS);
+            pending->max_deadline = done_at + rt_tick_from_millisecond(HISTORY_MAX_DEFER_MS);
+        }
     } else if (retry) {
         pending->retried = true;
         pending->deadline = (uint32_t)rt_tick_get() + rt_tick_from_millisecond(100);
@@ -599,6 +747,11 @@ int ui_bookshelf_refresh(void)
 {
     if (storage_changing()) return -RT_EIO;
     uint32_t revision = storage_revision(), session = storage_card_session();
+    const books_prefs_t *prefs = books_prefs_get();
+    unsigned preload_first = metadata.first;
+    unsigned preload_count = metadata.count ? metadata.count :
+        (prefs->shelf_view == BOOKS_VIEW_GRID ? 9u : 4u);
+    if (preload_count > BOOKSHELF_COVER_LIMIT) preload_count = BOOKSHELF_COVER_LIMIT;
     rt_base_t level = rt_hw_interrupt_disable();
     if (scan.stopping) { rt_hw_interrupt_enable(level); return -RT_EIO; }
     if (scan.requested && scan.revision == revision && scan.session == session)
@@ -610,13 +763,156 @@ int ui_bookshelf_refresh(void)
     scan.ready = NULL;
     scan.revision = revision;
     scan.session = session;
+    scan.preload_first = preload_first;
+    scan.preload_count = preload_count;
+    scan.preload_sort = prefs->shelf_sort;
+    scan.preload_pinned_count = prefs->pinned_count;
+    memcpy(scan.preload_pinned_hashes, prefs->pinned_hashes, sizeof(scan.preload_pinned_hashes));
     ++scan.request;
     scan.error = 0;
     scan.requested = scan.pending = true;
     epd_service_wake(scan.service);
     rt_hw_interrupt_enable(level);
-    epd_app_free(discard);
+    snapshot_free(discard);
     return RT_EOK;
+}
+
+void ui_bookshelf_reload_visible_covers(unsigned first, unsigned length)
+{
+    if (!storage_ready || !count || storage_changing()) return;
+    if (length > BOOKSHELF_COVER_LIMIT) length = BOOKSHELF_COVER_LIMIT;
+    unsigned indices[BOOKSHELF_COVER_LIMIT];
+    unsigned found = 0;
+    for (unsigned v = first; v < count && v - first < length; ++v) {
+        unsigned idx = ui_bookshelf_visual_index(v);
+        if (idx >= count || !metadata_needed(idx) || cover_reload_tried[idx]) continue;
+        /* Runtime file mutation invalidates cached thumbnail; let extractor handle it. */
+        if (books[idx].cover_evicted && !books[idx].metadata_checked) continue;
+        if ((metadata.document || metadata.lookup) && metadata.index == idx) continue;
+        indices[found++] = idx;
+    }
+    if (!found) return;
+    cover_reload_batch_t *batch = epd_app_alloc(sizeof(*batch), EPD_APP_PSRAM);
+    if (!batch) return;
+    memset(batch, 0, sizeof(*batch));
+    batch->generation = shelf_generation;
+    batch->revision = storage_revision();
+    batch->session = storage_card_session();
+    batch->count = found;
+    for (unsigned k = 0; k < found; ++k) {
+        unsigned idx = indices[k];
+        batch->items[k].index = idx;
+        batch->items[k].file = books[idx].file;
+        batch->items[k].version = book_file_version(books[idx].file.path);
+        cover_reload_tried[idx] = true;
+    }
+    rt_base_t level = rt_hw_interrupt_disable();
+    if (cover_reload.stopping) {
+        rt_hw_interrupt_enable(level);
+        cover_reload_free(batch);
+        return;
+    }
+    cover_reload_batch_t *old_pending = cover_reload.pending;
+    cover_reload_batch_t *old_ready = cover_reload.ready;
+    cover_reload.pending = batch;
+    cover_reload.ready = NULL;
+    batch->request = ++cover_reload.request;
+    epd_service_wake(scan.service);
+    rt_hw_interrupt_enable(level);
+    cover_reload_free(old_pending);
+    cover_reload_free(old_ready);
+}
+
+static bool cover_reload_cancelled(const cover_reload_batch_t *batch, epd_service_t *service)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    bool stopped = cover_reload.stopping || batch->request != cover_reload.request;
+    rt_hw_interrupt_enable(level);
+    return stopped || (service && epd_service_cancelled(service)) || storage_changing() ||
+           batch->revision != storage_revision() || batch->session != storage_card_session();
+}
+
+static bool cover_reload_worker_step(epd_service_t *service)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    if (cover_reload.stopping || !cover_reload.pending) {
+        rt_hw_interrupt_enable(level);
+        return false;
+    }
+    cover_reload_batch_t *batch = cover_reload.pending;
+    cover_reload.pending = NULL;
+    cover_reload.active = true;
+    rt_hw_interrupt_enable(level);
+
+    for (unsigned k = 0; k < batch->count; ++k) {
+        if (cover_reload_cancelled(batch, service)) {
+            level = rt_hw_interrupt_disable();
+            cover_reload.active = false;
+            rt_hw_interrupt_enable(level);
+            cover_reload_free(batch);
+            epd_service_ui_request(service, 0);
+            return true;
+        }
+        cover_reload_item_t *item = &batch->items[k];
+        if (books_cover_cache_load_sync(&item->file, item->title, sizeof(item->title), &item->cover)) {
+            if (file_version_valid_for(&item->file, &item->version)) {
+                item->hit = true;
+            } else {
+                epd_app_free(item->cover.memory);
+                memset(&item->cover, 0, sizeof(item->cover));
+            }
+        }
+    }
+
+    cover_reload_batch_t *old_ready = NULL;
+    bool keep = !cover_reload_cancelled(batch, service);
+    level = rt_hw_interrupt_disable();
+    cover_reload.active = false;
+    if (keep && !cover_reload.stopping && batch->request == cover_reload.request) {
+        old_ready = cover_reload.ready;
+        cover_reload.ready = batch;
+        batch = NULL;
+    }
+    rt_hw_interrupt_enable(level);
+    cover_reload_free(old_ready);
+    cover_reload_free(batch);
+    epd_service_ui_request(service, 0);
+    return true;
+}
+
+static bool process_cover_reload(void)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    cover_reload_batch_t *batch = cover_reload.ready;
+    cover_reload.ready = NULL;
+    rt_hw_interrupt_enable(level);
+    if (!batch) return false;
+    if (batch->generation != shelf_generation || storage_changing() ||
+        batch->revision != storage_revision() || batch->session != storage_card_session()) {
+        cover_reload_free(batch);
+        return false;
+    }
+    bool changed = false;
+    for (unsigned k = 0; k < batch->count; ++k) {
+        cover_reload_item_t *item = &batch->items[k];
+        if (!item->hit || item->index >= count) continue;
+        ui_bookshelf_book_t *book = &books[item->index];
+        if (book->cover.memory || !metadata_needed(item->index)) continue;
+        if (!metadata_version_valid(book, &item->version)) continue;
+        book->metadata_checked = true;
+        book->cover_evicted = false;
+        metadata_versions[item->index] = item->version;
+        if (item->title[0]) {
+            copy_utf8_bounded(book->file.name, sizeof(book->file.name), item->title);
+            book->title_resolved = true;
+        }
+        book->cover = item->cover;
+        shelf_cover_bytes += book->cover.image.data_size;
+        memset(&item->cover, 0, sizeof(item->cover));
+        changed = true;
+    }
+    cover_reload_free(batch);
+    return changed;
 }
 
 static bool scan_cancelled(void *user)
@@ -637,8 +933,15 @@ bool ui_bookshelf_worker_step(epd_service_t *service)
     rt_hw_interrupt_enable(level);
     if (history_write(service, NULL)) return true;
     level = rt_hw_interrupt_disable();
-    if (scan.stopping || !scan.pending) { rt_hw_interrupt_enable(level); return false; }
+    if (scan.stopping || !scan.pending) {
+        rt_hw_interrupt_enable(level);
+        return cover_reload_worker_step(service);
+    }
     uint32_t revision = scan.revision, session = scan.session, request = scan.request;
+    unsigned preload_first = scan.preload_first, preload_count = scan.preload_count;
+    uint8_t preload_sort = scan.preload_sort, preload_pinned_count = scan.preload_pinned_count;
+    uint64_t preload_pinned_hashes[BOOKS_PIN_MAX];
+    memcpy(preload_pinned_hashes, scan.preload_pinned_hashes, sizeof(preload_pinned_hashes));
     scan.pending = false;
     rt_hw_interrupt_enable(level);
 
@@ -650,9 +953,7 @@ bool ui_bookshelf_worker_step(epd_service_t *service)
     snapshot->revision = revision;
     snapshot->session = session;
     snapshot->request = request;
-#if defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED
     rt_tick_t t_scan_begin = rt_tick_get();
-#endif
     result = bookshelf_scan(files, scan_cancelled, snapshot);
     if (result < 0) goto done;
 #if defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED
@@ -715,11 +1016,87 @@ bool ui_bookshelf_worker_step(epd_service_t *service)
         if (latest) { book->order = latest->sequence; book->position = latest->position; }
         format_last_read(book);
     }
+    /* Preload disk-cached covers & resolved titles for the visible shelf page
+     * directly on the worker so Frame 1 renders real covers immediately. */
 #if defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED
-    rt_kprintf("[shelf_scan] count=%u scan_ms=%u hist_ms=%u\n",
+    rt_tick_t t_hist_done = rt_tick_get();
+    unsigned preloaded_covers = 0;
+#endif
+    if (snapshot->count && preload_count) {
+        unsigned psize = preload_count > BOOKSHELF_COVER_LIMIT ? BOOKSHELF_COVER_LIMIT : preload_count;
+        rt_tick_t budget_ticks = rt_tick_from_millisecond(90);
+        /* On multi-page shelves, resolve cached titles first (header-only) so
+         * sorting matches process_scan()'s post-title sort order exactly. */
+        if (snapshot->count > psize) {
+            rt_tick_t title_budget = rt_tick_from_millisecond(30);
+            for (unsigned i = 0; i < snapshot->count; ++i) {
+                if (scan_cancelled(snapshot)) { result = -RT_EIO; goto done; }
+                if ((rt_tick_t)(rt_tick_get() - t_scan_begin) >= title_budget) break;
+                ui_bookshelf_book_t *book = &snapshot->books[i];
+                if (!book_is_epub(book)) continue;
+                char cached_title[BOOKSHELF_NAME_MAX] = {0};
+                if (books_cover_cache_load_sync(&book->file, cached_title, sizeof(cached_title), NULL) &&
+                    cached_title[0]) {
+                    copy_utf8_bounded(book->file.name, sizeof(book->file.name), cached_title);
+                    book->title_resolved = true;
+                }
+            }
+        }
+        uint16_t order_map[BOOKSHELF_MAX_ITEMS];
+        for (unsigned i = 0; i < snapshot->count; ++i) order_map[i] = (uint16_t)i;
+        for (unsigned i = 1; i < snapshot->count; ++i) {
+            uint16_t key = order_map[i];
+            int j = (int)i - 1;
+            while (j >= 0 && book_comes_before_array(snapshot->books, key, order_map[j],
+                                                     preload_sort, preload_pinned_count,
+                                                     preload_pinned_hashes)) {
+                order_map[j + 1] = order_map[j];
+                --j;
+            }
+            order_map[j + 1] = key;
+        }
+        unsigned first = preload_first;
+        if (first >= snapshot->count)
+            first = ((snapshot->count - 1u) / psize) * psize;
+        else
+            first = (first / psize) * psize;
+        for (unsigned v = first; v < snapshot->count && v - first < psize; ++v) {
+            if (scan_cancelled(snapshot)) { result = -RT_EIO; goto done; }
+            if ((rt_tick_t)(rt_tick_get() - t_scan_begin) >= budget_ticks) break;
+            unsigned idx = order_map[v];
+            ui_bookshelf_book_t *book = &snapshot->books[idx];
+            if (!book_is_epub(book)) continue;
+            snapshot->preload_attempted[idx] = true;
+            book_file_version_t ver = book_file_version(book->file.path);
+            char cached_title[BOOKSHELF_NAME_MAX] = {0};
+            document_bitmap_t cover;
+            memset(&cover, 0, sizeof(cover));
+            if (books_cover_cache_load_sync(&book->file, cached_title, sizeof(cached_title), &cover)) {
+                if (metadata_version_valid(book, &ver)) {
+                    book->metadata_checked = true;
+                    book->cover_evicted = false;
+                    snapshot->versions[idx] = ver;
+                    if (cached_title[0]) {
+                        copy_utf8_bounded(book->file.name, sizeof(book->file.name), cached_title);
+                        book->title_resolved = true;
+                    }
+                    book->cover = cover;
+                    memset(&cover, 0, sizeof(cover));
+#if defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED
+                    ++preloaded_covers;
+#endif
+                }
+                epd_app_free(cover.memory);
+            }
+        }
+    }
+#if defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED
+    rt_kprintf("[shelf_scan] count=%u scan_ms=%u hist_ms=%u cover_ms=%u preloaded=%u\n",
                snapshot->count,
                (unsigned)((t_scan_done - t_scan_begin) * 1000u / RT_TICK_PER_SECOND),
-               (unsigned)((rt_tick_get() - t_scan_done) * 1000u / RT_TICK_PER_SECOND));
+               (unsigned)((t_hist_done - t_scan_done) * 1000u / RT_TICK_PER_SECOND),
+               (unsigned)((rt_tick_get() - t_hist_done) * 1000u / RT_TICK_PER_SECOND),
+               preloaded_covers);
 #endif
     if (scan_cancelled(snapshot)) { result = -RT_EIO; goto done; }
     level = rt_hw_interrupt_disable();
@@ -731,7 +1108,7 @@ bool ui_bookshelf_worker_step(epd_service_t *service)
     rt_hw_interrupt_enable(level);
 done:
     epd_app_free(files);
-    epd_app_free(snapshot);
+    snapshot_free(snapshot);
     if (result < 0)
     {
         bool cancelled = epd_service_cancelled(service) || storage_changing() ||
@@ -772,13 +1149,14 @@ static bool process_scan(void)
     scan.ready = NULL;
     scan.requested = false;
     rt_hw_interrupt_enable(level);
-    if (scan_cancelled(snapshot)) { epd_app_free(snapshot); return false; }
+    if (scan_cancelled(snapshot)) { snapshot_free(snapshot); return false; }
     unsigned first = metadata.first, visible_count = metadata.count;
-    ui_bookshelf_metadata_cancel();
+    ui_bookshelf_metadata_cancel_reads();
     metadata.first = first; metadata.count = visible_count;
     for (unsigned i = 0; i < snapshot->count; ++i)
     {
         ui_bookshelf_book_t *book = &snapshot->books[i];
+        bool reused_prev_meta = false;
         for (unsigned j = 0; j <= count; ++j)
         {
             ui_bookshelf_book_t *previous = j < count ? &books[j] :
@@ -793,22 +1171,49 @@ static bool process_scan(void)
                 }
                 if (j < count && previous->metadata_checked &&
                     metadata_version_valid(book, &metadata_versions[j])) {
-                    copy_utf8_bounded(book->file.name, sizeof(book->file.name), previous->file.name);
+                    if (book->cover.memory && previous->cover.memory) {
+                        epd_app_free(book->cover.memory);
+                        memset(&book->cover, 0, sizeof(book->cover));
+                    }
+                    if (!book->title_resolved && previous->title_resolved && previous->file.name[0]) {
+                        copy_utf8_bounded(book->file.name, sizeof(book->file.name), previous->file.name);
+                        book->title_resolved = true;
+                    } else if (!book->metadata_checked) {
+                        copy_utf8_bounded(book->file.name, sizeof(book->file.name), previous->file.name);
+                        book->title_resolved = previous->title_resolved;
+                    }
                     book->metadata_checked = true;
-                    book->cover_evicted = previous->cover_evicted;
-                    book->title_resolved = previous->title_resolved;
+                    book->cover_evicted = book->cover.memory ? false : previous->cover_evicted;
                     versions[i] = metadata_versions[j];
+                    reused_prev_meta = true;
                 } else if (j == count && previous->title_resolved && previous->file.name[0]) {
-                    copy_utf8_bounded(book->file.name, sizeof(book->file.name), previous->file.name);
-                    book->title_resolved = true;
+                    if (!book->title_resolved) {
+                        copy_utf8_bounded(book->file.name, sizeof(book->file.name), previous->file.name);
+                        book->title_resolved = true;
+                    }
                 }
                 break;
             }
         }
+        if (!reused_prev_meta && book->metadata_checked) {
+            if (metadata_version_valid(book, &snapshot->versions[i])) {
+                versions[i] = snapshot->versions[i];
+            } else {
+                epd_app_free(book->cover.memory);
+                memset(&book->cover, 0, sizeof(book->cover));
+                book->metadata_checked = false;
+                book->cover_evicted = false;
+                book->title_resolved = false;
+            }
+        }
         format_last_read(book);
     }
-    if (scan_cancelled(snapshot)) { covers_release(snapshot->books, snapshot->count); epd_app_free(snapshot); return false; }
-    for (unsigned i = 0; i < snapshot->count; ++i)
+    if (scan_cancelled(snapshot)) { snapshot_free(snapshot); return false; }
+    for (unsigned i = 0; i < snapshot->count; ++i) {
+        if (snapshot->books[i].cover.memory) {
+            shelf_cover_bytes += snapshot->books[i].cover.image.data_size;
+            continue;
+        }
         for (unsigned j = 0; j < count; ++j)
             if (snapshot->books[i].metadata_checked && !strcmp(snapshot->books[i].file.path, books[j].file.path)) {
                 if (books[j].cover.memory) lv_image_cache_drop(&books[j].cover.image);
@@ -816,12 +1221,14 @@ static bool process_scan(void)
                 memset(&books[j].cover, 0, sizeof(books[j].cover));
                 break;
             }
+    }
     covers_release(books, count);
     epd_app_free(visible_snapshot);
     visible_snapshot = snapshot;
     books = snapshot->books;
     count = snapshot->count;
     memcpy(metadata_versions, versions, sizeof(versions));
+    memcpy(cover_reload_tried, snapshot->preload_attempted, sizeof(cover_reload_tried));
     memcpy(saved_slots, snapshot->slots, sizeof(snapshot->slots));
     storage_ready = true;
     ui_bookshelf_sort_rebuild(books_prefs_get()->shelf_sort);
@@ -852,7 +1259,10 @@ static int shelf_resource_shrink(void *context, uint32_t backend, size_t request
     for (unsigned i = 0; i < count && *released < requested; ++i) {
         if (!books[i].cover.memory) continue;
         *released += books[i].cover.image.data_size;
-        covers_release(&books[i], 1); books[i].cover_evicted = true; shelf_resource_changed = true;
+        covers_release(&books[i], 1);
+        books[i].cover_evicted = true;
+        cover_reload_tried[i] = false;
+        shelf_resource_changed = true;
     }
     shelf_resource_publish();
     if (*released) epd_service_ui_request(scan.service, 0);
@@ -865,6 +1275,7 @@ bool ui_bookshelf_process(void)
     if (!epd_app_refresh_done()) return false;
     bool changed = shelf_resource_changed; shelf_resource_changed = false;
     changed |= process_scan();
+    changed |= process_cover_reload();
     changed |= covers_prune();
     if (!storage_changing()) changed |= metadata_process();
     shelf_resource_publish();
@@ -876,6 +1287,7 @@ void ui_bookshelf_worker_shutdown(void)
     rt_base_t guard = rt_hw_interrupt_disable();
     bool final = !writer.stopping;
     writer.stopping = true;
+    cover_reload.stopping = true;
     rt_hw_interrupt_enable(guard);
     if (final) {
         /* Cancellation drains unattempted work, never retries a terminal error. */
@@ -892,7 +1304,7 @@ void ui_bookshelf_worker_shutdown(void)
     shelf_snapshot_t *discard = scan.ready;
     scan.ready = NULL;
     rt_hw_interrupt_enable(level);
-    epd_app_free(discard);
+    snapshot_free(discard);
 }
 
 unsigned ui_bookshelf_count(void) { return count; }
@@ -1024,20 +1436,32 @@ bool ui_bookshelf_save(unsigned index, const ui_reading_position_t *position)
         for (unsigned i = 0; i < HISTORY_PENDING_MAX; ++i)
             if (!writer.pending[i].used) { pending = &writer.pending[i]; break; }
     if (!pending || writer.stopping) { rt_hw_interrupt_enable(level); return false; }
+    uint32_t now = (uint32_t)rt_tick_get();
+    uint32_t next_deadline = now + rt_tick_from_millisecond(HISTORY_COALESCE_MS);
     if (!pending->used) {
         memset(pending, 0, sizeof(*pending));
         pending->used = true;
         pending->ticket = ++writer.ticket;
         pending->slot = saved_slots[index];
         pending->session = storage_card_session();
-        pending->deadline = (uint32_t)rt_tick_get() + rt_tick_from_millisecond(HISTORY_COALESCE_MS);
+        pending->deadline = next_deadline;
+        pending->max_deadline = now + rt_tick_from_millisecond(HISTORY_MAX_DEFER_MS);
         ++writer.count;
-    } else if (pending->blocked &&
-               memcmp(&pending->record.position.source, &position->source, sizeof(position->source))) {
-        /* A newly committed reading position can retry a previously failed
-         * write. Keep the bounded policy for repeated attempts at one anchor. */
-        pending->blocked = pending->retried = false;
-        pending->deadline = (uint32_t)rt_tick_get() + rt_tick_from_millisecond(HISTORY_COALESCE_MS);
+    } else if (pending->blocked) {
+        if (memcmp(&pending->record.position.source, &position->source, sizeof(position->source))) {
+            /* A newly committed reading position can retry a previously failed
+             * write. Keep the bounded policy for repeated attempts at one anchor. */
+            pending->blocked = pending->retried = false;
+            pending->deadline = next_deadline;
+            pending->max_deadline = now + rt_tick_from_millisecond(HISTORY_MAX_DEFER_MS);
+        }
+    } else {
+        /* Debounce rapid page turns so SD/Flash history writes wait until
+         * turning pauses (bounded by HISTORY_MAX_DEFER_MS) instead of
+         * holding storage_lock() every 2s mid-burst. */
+        if ((int32_t)(next_deadline - pending->max_deadline) > 0)
+            next_deadline = pending->max_deadline;
+        pending->deadline = next_deadline;
     }
     pending->record = record;
     memcpy(pending->path, path, sizeof(path));
@@ -1050,7 +1474,10 @@ bool ui_bookshelf_save(unsigned index, const ui_reading_position_t *position)
     format_last_read(book);
 #ifdef BUILD_DLMODULE
     ui_bookshelf_sort_rebuild(active_sort_mode);
-    ui_bookshelf_publish_book(index, true);
+    /* Defer Home-widget and sleep-cover LittleFS publication until reader pause/exit
+     * so page turns never block the UI thread or hold the FLASH2 XIP lock. */
+    widget_publish_pending = true;
+    widget_publish_index = index;
 #endif
     return true;
 }
@@ -1122,7 +1549,17 @@ bool ui_bookshelf_publish_book(unsigned index, bool publish_cover)
              (int)(sizeof(snap.action_arg) - 1u), book->file.path);
 
     bool has_thumb = false;
-    if (cover_img)
+#ifdef BUILD_DLMODULE
+    bool thumb_unchanged = same_book && (prev.flags & EPD_WIDGET_FLAG_HAS_THUMB) &&
+        widget_published_cover_is_image && !strcmp(widget_published_cover_path, book->file.path);
+#else
+    bool thumb_unchanged = false;
+#endif
+    if (cover_img && thumb_unchanged)
+    {
+        has_thumb = true;
+    }
+    else if (cover_img)
     {
         uint16_t sw = cover_img->header.w;
         uint16_t sh = cover_img->header.h;
@@ -1155,7 +1592,10 @@ bool ui_bookshelf_publish_book(unsigned index, bool publish_cover)
         has_thumb = true;
     }
     if (has_thumb) snap.flags |= EPD_WIDGET_FLAG_HAS_THUMB;
-    (void)epd_widget_publish("books", "now_reading", &snap);
+    if (!(same_book && prev.tpl == snap.tpl && prev.progress == snap.progress &&
+          prev.flags == snap.flags && !strcmp(prev.title, snap.title) &&
+          !strcmp(prev.secondary, snap.secondary) && !strcmp(prev.badge, snap.badge)))
+        (void)epd_widget_publish("books", "now_reading", &snap);
 
     if (publish_cover)
     {
@@ -1177,6 +1617,10 @@ bool ui_bookshelf_publish_book(unsigned index, bool publish_cover)
                     epd_app_free(packed);
                 }
             }
+#ifdef BUILD_DLMODULE
+            snprintf(widget_published_cover_path, sizeof(widget_published_cover_path), "%s", book->file.path);
+            widget_published_cover_is_image = true;
+#endif
         }
         else if (!(epub && same_book && has_thumb))
         {
@@ -1196,6 +1640,10 @@ bool ui_bookshelf_publish_book(unsigned index, bool publish_cover)
                 snprintf(footer_line, sizeof(footer_line), "%s", epd_get_str(books_unread));
             epd_app_publish_cover_poster("books", epd_get_str(books_eyebrow_reading),
                                          display_title, body_line, footer_line);
+#ifdef BUILD_DLMODULE
+            widget_published_cover_path[0] = '\0';
+            widget_published_cover_is_image = false;
+#endif
         }
     }
     if (cached_cover.memory) epd_app_free(cached_cover.memory);
@@ -1250,11 +1698,27 @@ void ui_bookshelf_save_soon(void)
         if (writer.pending[i].used && !writer.pending[i].blocked) writer.pending[i].deadline = now;
     epd_service_wake(scan.service);
     rt_hw_interrupt_enable(level);
+#ifdef BUILD_DLMODULE
+    if (widget_publish_pending)
+    {
+        unsigned idx = widget_publish_index;
+        const ui_bookshelf_book_t *book = ui_bookshelf_book(idx);
+        bool cover_ready = book && widget_published_cover_is_image &&
+            !strcmp(widget_published_cover_path, book->file.path);
+        widget_publish_pending = false;
+        ui_bookshelf_publish_book(idx, !cover_ready);
+    }
+#endif
 }
 
 void ui_bookshelf_close(void)
 {
     ui_bookshelf_metadata_cancel();
+#ifdef BUILD_DLMODULE
+    widget_publish_pending = false;
+    widget_published_cover_path[0] = '\0';
+    widget_published_cover_is_image = false;
+#endif
     /* The application service has joined its worker before UI teardown. */
     if (writer.count) rt_kprintf("books: history not persisted on close: %u records\n", writer.count);
     memset(&writer, 0, sizeof(writer));
@@ -1267,9 +1731,11 @@ void ui_bookshelf_close(void)
     count = order = 0;
     shelf_resource_publish(); epd_resource_cache_close(&shelf_resource);
     storage_ready = false;
-    epd_app_free(scan.ready);
+    snapshot_free(scan.ready);
     memset(&scan, 0, sizeof(scan));
+    memset(&cover_reload, 0, sizeof(cover_reload));
     memset(&metadata, 0, sizeof(metadata));
     memset(metadata_versions, 0, sizeof(metadata_versions));
+    memset(cover_reload_tried, 0, sizeof(cover_reload_tried));
     ++shelf_generation;
 }

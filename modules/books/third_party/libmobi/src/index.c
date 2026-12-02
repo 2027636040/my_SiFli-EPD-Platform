@@ -337,6 +337,37 @@ size_t mobi_getstring_ordt(const MOBIOrdt *ordt, MOBIBuffer *buf, unsigned char 
  @param[in] curr_number Sequential number of an index entry for current record
  @return MOBI_RET status code (on success MOBI_SUCCESS)
  */
+#ifdef BOOK_MOBI
+typedef struct MOBIIndxArena {
+    struct MOBIIndxArena *next;
+    size_t used;
+    size_t capacity;
+    uint64_t align;
+} MOBIIndxArena;
+
+static void *mobi_indx_arena_alloc(MOBIIndx *indx, size_t size) {
+    const size_t aligned = (size + 7u) & ~(size_t)7u;
+    MOBIIndxArena *slab = (MOBIIndxArena *)indx->arena;
+    if (aligned == 0) {
+        return NULL;
+    }
+    if (slab == NULL || aligned > slab->capacity - slab->used) {
+        const size_t cap = aligned > 8192u ? aligned : 8192u;
+        slab = malloc(sizeof(*slab) + cap);
+        if (slab == NULL) {
+            return NULL;
+        }
+        slab->next = (MOBIIndxArena *)indx->arena;
+        slab->used = 0;
+        slab->capacity = cap;
+        indx->arena = slab;
+    }
+    void *ptr = (unsigned char *)(slab + 1) + slab->used;
+    slab->used += aligned;
+    return ptr;
+}
+#endif
+
 static MOBI_RET mobi_parse_index_entry(MOBIIndx *indx, const MOBIIdxt idxt, const MOBITagx *tagx, const MOBIOrdt *ordt, MOBIBuffer *buf, const size_t curr_number) {
     if (indx == NULL) {
         debug_print("%s", "INDX structure not initialized\n");
@@ -373,7 +404,11 @@ static MOBI_RET mobi_parse_index_entry(MOBIIndx *indx, const MOBIIdxt idxt, cons
             return MOBI_DATA_CORRUPT;
         }
     }
+#ifdef BOOK_MOBI
+    indx->entries[entry_number].label = mobi_indx_arena_alloc(indx, label_length + 1);
+#else
     indx->entries[entry_number].label = malloc(label_length + 1);
+#endif
     if (indx->entries[entry_number].label == NULL) {
         debug_print("Memory allocation failed (%zu bytes)\n", label_length);
         return MOBI_MALLOC_FAILED;
@@ -392,10 +427,17 @@ static MOBI_RET mobi_parse_index_entry(MOBIIndx *indx, const MOBIIdxt idxt, cons
             uint32_t value_count;
             uint32_t value_bytes;
         } MOBIPtagx;
+#ifdef BOOK_MOBI
+        MOBIPtagx ptagx_stack[32];
+        MOBIPtagx *ptagx = tagx->tags_count <= 32 ? ptagx_stack : malloc(tagx->tags_count * sizeof(MOBIPtagx));
+#else
         MOBIPtagx *ptagx = malloc(tagx->tags_count * sizeof(MOBIPtagx));
+#endif
         if (ptagx == NULL) {
             debug_print("Memory allocation failed (%zu bytes)\n", tagx->tags_count * sizeof(MOBIPtagx));
+#ifndef BOOK_MOBI
             free(indx->entries[entry_number].label);
+#endif
             indx->entries[entry_number].label = NULL;
             return MOBI_MALLOC_FAILED;
         }
@@ -439,6 +481,16 @@ static MOBI_RET mobi_parse_index_entry(MOBIIndx *indx, const MOBIIdxt idxt, cons
             }
             i++;
         }
+#ifdef BOOK_MOBI
+        if (ptagx_count > 0) {
+            indx->entries[entry_number].tags = mobi_indx_arena_alloc(indx, ptagx_count * sizeof(MOBIIndexTag));
+            if (indx->entries[entry_number].tags == NULL) {
+                indx->entries[entry_number].label = NULL;
+                if (ptagx != ptagx_stack) free(ptagx);
+                return MOBI_MALLOC_FAILED;
+            }
+        }
+#else
         indx->entries[entry_number].tags = malloc(tagx->tags_count * sizeof(MOBIIndexTag));
         if (indx->entries[entry_number].tags == NULL) {
             debug_print("Memory allocation failed (%zu bytes)\n", tagx->tags_count * sizeof(MOBIIndexTag));
@@ -447,6 +499,7 @@ static MOBI_RET mobi_parse_index_entry(MOBIIndx *indx, const MOBIIdxt idxt, cons
             free(ptagx);
             return MOBI_MALLOC_FAILED;
         }
+#endif
         i = 0;
         while (i < ptagx_count) {
             uint32_t tagvalues_count = 0;
@@ -471,6 +524,15 @@ static MOBI_RET mobi_parse_index_entry(MOBIIndx *indx, const MOBIIdxt idxt, cons
             }
             if (tagvalues_count) {
                 const size_t arr_size = tagvalues_count * sizeof(*indx->entries[entry_number].tags[i].tagvalues);
+#ifdef BOOK_MOBI
+                indx->entries[entry_number].tags[i].tagvalues = mobi_indx_arena_alloc(indx, arr_size);
+                if (indx->entries[entry_number].tags[i].tagvalues == NULL) {
+                    indx->entries[entry_number].label = NULL;
+                    indx->entries[entry_number].tags = NULL;
+                    if (ptagx != ptagx_stack) free(ptagx);
+                    return MOBI_MALLOC_FAILED;
+                }
+#else
                 indx->entries[entry_number].tags[i].tagvalues = malloc(arr_size);
                 if (indx->entries[entry_number].tags[i].tagvalues == NULL) {
                     debug_print("Memory allocation failed (%zu bytes)\n", arr_size);
@@ -484,6 +546,7 @@ static MOBI_RET mobi_parse_index_entry(MOBIIndx *indx, const MOBIIdxt idxt, cons
                     free(ptagx);
                     return MOBI_MALLOC_FAILED;
                 }
+#endif
                 memcpy(indx->entries[entry_number].tags[i].tagvalues, tagvalues, arr_size);
             } else {
                 indx->entries[entry_number].tags[i].tagvalues = NULL;
@@ -493,7 +556,11 @@ static MOBI_RET mobi_parse_index_entry(MOBIIndx *indx, const MOBIIdxt idxt, cons
             indx->entries[entry_number].tags_count++;
             i++;
         }
+#ifdef BOOK_MOBI
+        if (ptagx != ptagx_stack) free(ptagx);
+#else
         free(ptagx);
+#endif
     }
     /* restore buffer maxlen */
     buf->maxlen = buf_maxlen;
@@ -679,6 +746,14 @@ MOBI_RET mobi_parse_indx(const MOBIPdbRecord *indx_record, MOBIIndx *indx, MOBIT
             }
             size_t i = 0;
             while (i < entries_count) {
+#ifdef BOOK_MOBI
+                if ((i & 31u) == 0 && mobi_port_status() != BOOK_OK) {
+                    indx->entries_count += i;
+                    mobi_buffer_free_null(buf);
+                    free(offsets);
+                    return MOBI_MALLOC_FAILED;
+                }
+#endif
                 ret = mobi_parse_index_entry(indx, idxt, tagx, ordt, buf, i);
                 if (ret != MOBI_SUCCESS) {
                     indx->entries_count += i;
@@ -729,7 +804,8 @@ MOBI_RET mobi_parse_index(const MOBIData *m, MOBIIndx *indx, const size_t indx_r
         mobi_free_ordt(ordt);
         return MOBI_DATA_CORRUPT;
     }
-    if (record->data == NULL) {
+    const bool meta_loaded = (record->data == NULL);
+    if (meta_loaded) {
         ret = mobi_load_record_data((MOBIData *)m, indx_record_number);
         if (ret != MOBI_SUCCESS) {
             mobi_free_indx(indx);
@@ -739,6 +815,12 @@ MOBI_RET mobi_parse_index(const MOBIData *m, MOBIIndx *indx, const size_t indx_r
         }
     }
     ret = mobi_parse_indx(record, indx, tagx, ordt);
+#ifdef BOOK_MOBI
+    if (meta_loaded) {
+        free(record->data);
+        record->data = NULL;
+    }
+#endif
     if (ret != MOBI_SUCCESS) {
         mobi_free_indx(indx);
         mobi_free_tagx(tagx);
@@ -758,7 +840,8 @@ MOBI_RET mobi_parse_index(const MOBIData *m, MOBIIndx *indx, const size_t indx_r
             return MOBI_DATA_CORRUPT;
         }
         index_page++;
-        if (record->data == NULL) {
+        const bool page_loaded = (record->data == NULL);
+        if (page_loaded) {
             ret = mobi_load_record_data((MOBIData *)m, indx_record_number + index_page);
             if (ret != MOBI_SUCCESS) {
                 mobi_free_indx(indx);
@@ -768,6 +851,12 @@ MOBI_RET mobi_parse_index(const MOBIData *m, MOBIIndx *indx, const size_t indx_r
             }
         }
         ret = mobi_parse_indx(record, indx, tagx, ordt);
+#ifdef BOOK_MOBI
+        if (page_loaded) {
+            free(record->data);
+            record->data = NULL;
+        }
+#endif
         if (ret != MOBI_SUCCESS) {
             mobi_free_indx(indx);
             mobi_free_tagx(tagx);

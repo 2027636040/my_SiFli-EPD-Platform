@@ -1016,6 +1016,44 @@ static MOBI_RET mobi_load_reclist_dfs(MOBIData *m, struct dfs_fd *file) {
         debug_print("%s", "File not ready\n");
         return MOBI_FILE_NOT_FOUND;
     }
+#ifdef BOOK_MOBI
+    size_t rec_count = m->ph ? (size_t)m->ph->rec_count : 0;
+    if (!rec_count) {
+        return MOBI_DATA_CORRUPT;
+    }
+    m->rec = calloc(rec_count, sizeof(MOBIPdbRecord));
+    if (m->rec == NULL) {
+        debug_print("%s", "Memory allocation for pdb record failed\n");
+        MOBI_AZW3_LOAD_LOG("reclist alloc array failed size=%u rec_count=%u",
+                           (uint32_t)sizeof(MOBIPdbRecord), (uint32_t)rec_count);
+        return MOBI_MALLOC_FAILED;
+    }
+    unsigned char chunk[128 * PALMDB_RECORD_INFO_SIZE];
+    for (size_t i = 0; i < rec_count; ) {
+        size_t batch = rec_count - i;
+        if (batch > 128) {
+            batch = 128;
+        }
+        const int need = (int)(batch * PALMDB_RECORD_INFO_SIZE);
+        const int len = dfs_file_read(file, chunk, (size_t)need);
+        if (len != need) {
+            MOBI_AZW3_LOAD_LOG("reclist read failed idx=%u len=%d need=%d", (uint32_t)i, len, need);
+            return MOBI_DATA_CORRUPT;
+        }
+        for (size_t j = 0; j < batch; ++j) {
+            const unsigned char *p = &chunk[j * PALMDB_RECORD_INFO_SIZE];
+            MOBIPdbRecord *curr = &m->rec[i + j];
+            curr->offset = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+                           ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+            curr->attributes = p[4];
+            curr->uid = ((uint32_t)p[5] << 16) | ((uint32_t)p[6] << 8) | (uint32_t)p[7];
+            curr->next = (i + j + 1 < rec_count) ? &m->rec[i + j + 1] : NULL;
+        }
+        i += batch;
+    }
+    MOBI_AZW3_LOAD_LOG("reclist ok rec_count=%u", (uint32_t)rec_count);
+    return MOBI_SUCCESS;
+#else
     m->rec = calloc(1, sizeof(MOBIPdbRecord));
     if (m->rec == NULL) {
         debug_print("%s", "Memory allocation for pdb record failed\n");
@@ -1059,6 +1097,7 @@ static MOBI_RET mobi_load_reclist_dfs(MOBIData *m, struct dfs_fd *file) {
     }
     MOBI_AZW3_LOAD_LOG("reclist ok rec_count=%u", m->ph ? (uint32_t)m->ph->rec_count : 0);
     return MOBI_SUCCESS;
+#endif
 }
 
 static MOBI_RET mobi_load_recdata_dfs(MOBIPdbRecord *rec, struct dfs_fd *file) {

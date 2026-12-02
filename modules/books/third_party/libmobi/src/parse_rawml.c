@@ -47,45 +47,91 @@ static MOBI_RET mobi_copy_rawml_range_lowmem(const MOBIData *m, unsigned char *o
     if (length == 0) {
         return MOBI_SUCCESS;
     }
+#ifdef BOOK_MOBI
+    {
+        const size_t maxlen = mobi_get_text_maxsize(m);
+        if (maxlen == MOBI_NOTSET || start + length < start || start + length > maxlen) {
+            return MOBI_DATA_CORRUPT;
+        }
+    }
+#else
     if (start + length < start || start + length > m->rh->text_length) {
         return MOBI_DATA_CORRUPT;
     }
+#endif
 
     const size_t record_capacity = m->rh->text_record_size ? (size_t)m->rh->text_record_size + 1 : 4097;
     MOBI_RAWML_LOG("range copy start=%u length=%u text_records=%u record_capacity=%u",
                    (uint32_t)start, (uint32_t)length,
                    (uint32_t)m->rh->text_record_count, (uint32_t)record_capacity);
-    char *record_text = malloc(record_capacity);
-    if (record_text == NULL) {
-        debug_print("%s", "Memory allocation failed\n");
-        MOBI_RAWML_LOG("mobi_rawml: lowmem record buffer alloc failed size=%u\n", (uint32_t)record_capacity);
-        return MOBI_MALLOC_FAILED;
-    }
-
     size_t copied = 0;
 #ifdef BOOK_MOBI
     MOBIData *cache = (MOBIData *)m;
     size_t record_index = 0, record_start = 0;
     if (cache->rawml_offsets == NULL) {
         cache->rawml_offsets = calloc((size_t)m->rh->text_record_count + 1, sizeof(size_t));
-        if (cache->rawml_offsets == NULL) { free(record_text); return MOBI_MALLOC_FAILED; }
+        if (cache->rawml_offsets == NULL) { return MOBI_MALLOC_FAILED; }
     }
+    if (cache->rawml_cached_text == NULL || cache->rawml_cached_capacity < record_capacity) {
+        char *buf = malloc(record_capacity);
+        if (buf == NULL) { return MOBI_MALLOC_FAILED; }
+        free(cache->rawml_cached_text);
+        cache->rawml_cached_text = buf;
+        cache->rawml_cached_capacity = record_capacity;
+        cache->rawml_cached_index = MOBI_NOTSET;
+        cache->rawml_cached_len = 0;
+    }
+    char *record_text = cache->rawml_cached_text;
     /* PalmDOC's declared record size is a maximum. Huffman/UTF-8 records can
      * be shorter, so multiplication by that size corrupts chapter splices. */
-    while (record_index < cache->rawml_offsets_count &&
-           cache->rawml_offsets[record_index + 1] <= start) ++record_index;
+    {
+        size_t low = 0, high = cache->rawml_offsets_count;
+        while (low < high) {
+            size_t mid = low + (high - low + 1) / 2;
+            if (cache->rawml_offsets[mid] <= start) low = mid;
+            else high = mid - 1;
+        }
+        record_index = low;
+    }
     record_start = cache->rawml_offsets[record_index];
 #else
+    char *record_text = malloc(record_capacity);
+    if (record_text == NULL) {
+        debug_print("%s", "Memory allocation failed\n");
+        MOBI_RAWML_LOG("mobi_rawml: lowmem record buffer alloc failed size=%u\n", (uint32_t)record_capacity);
+        return MOBI_MALLOC_FAILED;
+    }
     const size_t logical_record_size = m->rh->text_record_size ? (size_t)m->rh->text_record_size : 4096;
     size_t record_index = logical_record_size ? start / logical_record_size : 0;
     size_t record_start = record_index * logical_record_size;
 #endif
     if (record_index >= m->rh->text_record_count) {
+#ifndef BOOK_MOBI
         free(record_text);
+#endif
         return MOBI_DATA_CORRUPT;
     }
     while (record_index < m->rh->text_record_count && copied < length) {
-        size_t record_len = record_capacity;
+        size_t record_len;
+#ifdef BOOK_MOBI
+        if (mobi_port_status() != BOOK_OK) {
+            return MOBI_DATA_CORRUPT;
+        }
+        if (cache->rawml_cached_index == record_index) {
+            record_len = cache->rawml_cached_len;
+        } else {
+            record_len = cache->rawml_cached_capacity;
+            MOBI_RET ret = mobi_get_rawml_record(m, record_index, record_text, &record_len);
+            if (ret != MOBI_SUCCESS) {
+                MOBI_RAWML_LOG("range copy failed start=%u length=%u text_rec=%u ret=%d",
+                               (uint32_t)start, (uint32_t)length, (uint32_t)record_index, ret);
+                return ret;
+            }
+            cache->rawml_cached_index = record_index;
+            cache->rawml_cached_len = record_len;
+        }
+#else
+        record_len = record_capacity;
         MOBI_RET ret = mobi_get_rawml_record(m, record_index, record_text, &record_len);
         if (ret != MOBI_SUCCESS) {
             MOBI_RAWML_LOG("range copy failed start=%u length=%u text_rec=%u ret=%d",
@@ -93,12 +139,15 @@ static MOBI_RET mobi_copy_rawml_range_lowmem(const MOBIData *m, unsigned char *o
             free(record_text);
             return ret;
         }
+#endif
         if (start < record_start + record_len && start + length > record_start) {
             const size_t copy_start = (start > record_start) ? start - record_start : 0;
             const size_t range_end = start + length;
             const size_t copy_end = (range_end < record_start + record_len) ? range_end - record_start : record_len;
             if (copy_end < copy_start) {
+#ifndef BOOK_MOBI
                 free(record_text);
+#endif
                 return MOBI_DATA_CORRUPT;
             }
             memcpy(out + copied, record_text + copy_start, copy_end - copy_start);
@@ -111,7 +160,9 @@ static MOBI_RET mobi_copy_rawml_range_lowmem(const MOBIData *m, unsigned char *o
 #endif
         record_index++;
     }
+#ifndef BOOK_MOBI
     free(record_text);
+#endif
     MOBI_RAWML_LOG("range copy complete start=%u length=%u copied=%u",
                    (uint32_t)start, (uint32_t)length, (uint32_t)copied);
     return (copied == length) ? MOBI_SUCCESS : MOBI_DATA_CORRUPT;
@@ -128,7 +179,20 @@ MOBI_RET mobi_reconstruct_rawml_range(MOBIRawml *rawml, size_t start, size_t end
     }
     if (end < start || end > rawml->flow->size) return MOBI_DATA_CORRUPT;
     length = end - start;
+#ifdef BOOK_MOBI
+    if (length == 0) {
+        range = calloc(1, sizeof(*range));
+        if (range == NULL) return MOBI_MALLOC_FAILED;
+        range->uid = rawml->flow->uid;
+        range->type = rawml->flow->type;
+        range->size = 0;
+        range->data = NULL;
+        *part = range;
+        return MOBI_SUCCESS;
+    }
+#else
     if (length == 0) return MOBI_DATA_CORRUPT;
+#endif
 
     range = calloc(1, sizeof(*range));
     if (range == NULL) return MOBI_MALLOC_FAILED;
@@ -999,6 +1063,133 @@ static MOBI_RET mobi_reconstruct_parts_ex(MOBIRawml *rawml, const bool load_data
         if (load_data && target_part == NULL) {
             return MOBI_PARAM_ERR;
         }
+#ifdef BOOK_MOBI
+        if (load_data && target_part != NULL && rawml->markup_count > 0 && rawml->markup != NULL) {
+            if (rawml->frag == NULL || target_uid >= rawml->markup_count) {
+                return MOBI_DATA_CORRUPT;
+            }
+            MOBIPart *curr = &rawml->markup[target_uid];
+            if (curr->data == NULL) {
+                const size_t skel_length = curr->size;
+                char *skel_text = malloc(skel_length);
+                if (skel_text == NULL) {
+                    return MOBI_MALLOC_FAILED;
+                }
+                ret = mobi_copy_rawml_range_lowmem(rawml->m, (unsigned char *)skel_text,
+                                                   curr->skel_position, curr->skel_length0);
+                if (ret != MOBI_SUCCESS) {
+                    free(skel_text);
+                    return ret;
+                }
+                size_t raw_pos = curr->skel_position + curr->skel_length0;
+                size_t out_len = curr->skel_length0;
+                const size_t frag_end = curr->frag_start + curr->frag_count;
+                for (size_t k = curr->frag_start; k < frag_end; k++) {
+                    if ((k & 31u) == 0 && mobi_port_status() != BOOK_OK) {
+                        free(skel_text);
+                        return MOBI_DATA_CORRUPT;
+                    }
+                    const MOBIIndexEntry *entry = &rawml->frag->entries[k];
+                    uint32_t insert_position = (uint32_t)strtoul(entry->label, NULL, 10);
+                    uint32_t frag_length;
+                    ret = mobi_get_indxentry_tagvalue(&frag_length, entry, INDX_TAG_FRAG_LENGTH);
+                    if (ret != MOBI_SUCCESS) {
+                        free(skel_text);
+                        return ret;
+                    }
+                    insert_position -= (uint32_t)curr->curr_position;
+                    if (insert_position > out_len) {
+                        insert_position = (uint32_t)out_len;
+                    }
+                    if (out_len + frag_length > skel_length) {
+                        free(skel_text);
+                        return MOBI_DATA_CORRUPT;
+                    }
+                    memmove(skel_text + insert_position + frag_length,
+                            skel_text + insert_position,
+                            out_len - insert_position);
+                    ret = mobi_copy_rawml_range_lowmem(rawml->m, (unsigned char *)skel_text + insert_position,
+                                                       raw_pos, frag_length);
+                    if (ret != MOBI_SUCCESS) {
+                        free(skel_text);
+                        return ret;
+                    }
+                    raw_pos += frag_length;
+                    out_len += frag_length;
+                }
+                curr->data = (unsigned char *)skel_text;
+            }
+            *target_part = curr;
+            return MOBI_SUCCESS;
+        }
+        if (!load_data && rawml->markup == NULL && rawml->skel != NULL && rawml->skel->entries_count > 0) {
+            if (rawml->frag == NULL) {
+                return MOBI_DATA_CORRUPT;
+            }
+            const size_t skel_count = rawml->skel->entries_count;
+            MOBIPart *parts = calloc(skel_count, sizeof(MOBIPart));
+            if (parts == NULL) {
+                return MOBI_MALLOC_FAILED;
+            }
+            size_t j = 0;
+            size_t curr_position = 0;
+            size_t total_fragments_count = rawml->frag->total_entries_count;
+            for (size_t i = 0; i < skel_count; i++) {
+                if ((i & 31u) == 0 && mobi_port_status() != BOOK_OK) {
+                    free(parts);
+                    return MOBI_DATA_CORRUPT;
+                }
+                const MOBIIndexEntry *entry = &rawml->skel->entries[i];
+                uint32_t fragments_count;
+                ret = mobi_get_indxentry_tagvalue(&fragments_count, entry, INDX_TAG_SKEL_COUNT);
+                if (ret != MOBI_SUCCESS) { free(parts); return ret; }
+                if (fragments_count > total_fragments_count) { free(parts); return MOBI_DATA_CORRUPT; }
+                total_fragments_count -= fragments_count;
+                uint32_t skel_position;
+                ret = mobi_get_indxentry_tagvalue(&skel_position, entry, INDX_TAG_SKEL_POSITION);
+                if (ret != MOBI_SUCCESS) { free(parts); return ret; }
+                uint32_t skel_length0;
+                ret = mobi_get_indxentry_tagvalue(&skel_length0, entry, INDX_TAG_SKEL_LENGTH);
+                if (ret != MOBI_SUCCESS || skel_position + skel_length0 > rawml->flow->size) {
+                    free(parts); return MOBI_DATA_CORRUPT;
+                }
+                size_t skel_length = skel_length0;
+                const size_t part_frag_start = j;
+                size_t frag_scan = fragments_count;
+                while (frag_scan--) {
+                    if ((j & 63u) == 0 && mobi_port_status() != BOOK_OK) {
+                        free(parts);
+                        return MOBI_DATA_CORRUPT;
+                    }
+                    entry = &rawml->frag->entries[j];
+                    uint32_t insert_position = (uint32_t)strtoul(entry->label, NULL, 10);
+                    if (insert_position < curr_position) { free(parts); return MOBI_DATA_CORRUPT; }
+                    uint32_t file_number;
+                    ret = mobi_get_indxentry_tagvalue(&file_number, entry, INDX_TAG_FRAG_FILE_NR);
+                    if (ret != MOBI_SUCCESS) { free(parts); return ret; }
+                    if (file_number != i) { free(parts); return MOBI_DATA_CORRUPT; }
+                    uint32_t frag_length;
+                    ret = mobi_get_indxentry_tagvalue(&frag_length, entry, INDX_TAG_FRAG_LENGTH);
+                    if (ret != MOBI_SUCCESS) { free(parts); return ret; }
+                    skel_length += frag_length;
+                    j++;
+                }
+                parts[i].uid = i;
+                parts[i].size = skel_length;
+                parts[i].type = T_HTML;
+                parts[i].next = (i + 1 < skel_count) ? &parts[i + 1] : NULL;
+                parts[i].skel_position = skel_position;
+                parts[i].skel_length0 = skel_length0;
+                parts[i].frag_start = part_frag_start;
+                parts[i].frag_count = fragments_count;
+                parts[i].curr_position = curr_position;
+                curr_position += skel_length;
+            }
+            rawml->markup = parts;
+            rawml->markup_count = skel_count;
+            return MOBI_SUCCESS;
+        }
+#endif
         if (rawml->markup == NULL) {
             rawml->markup = calloc(1, sizeof(MOBIPart));
             if (rawml->markup == NULL) {
@@ -1398,18 +1589,28 @@ MOBI_RET mobi_reconstruct_part_data_ex(MOBIRawml *rawml, const size_t uid, MOBIP
     if (rawml == NULL) {
         return MOBI_INIT_FAILED;
     }
-    p = rawml->markup;
-    while (p) {
-        if (p->uid == uid) {
-            if (p->data && p->size) {
-                if (part) {
-                    *part = p;
-                }
-                return MOBI_SUCCESS;
-            }
-            break;
+#ifdef BOOK_MOBI
+    if (rawml->markup_count > 0 && rawml->markup != NULL) {
+        if (uid < rawml->markup_count && rawml->markup[uid].data && rawml->markup[uid].size) {
+            if (part) *part = &rawml->markup[uid];
+            return MOBI_SUCCESS;
         }
-        p = p->next;
+    } else
+#endif
+    {
+        p = rawml->markup;
+        while (p) {
+            if (p->uid == uid) {
+                if (p->data && p->size) {
+                    if (part) {
+                        *part = p;
+                    }
+                    return MOBI_SUCCESS;
+                }
+                break;
+            }
+            p = p->next;
+        }
     }
     ret = mobi_reconstruct_parts_ex(rawml, true, uid, part);
     if (ret == MOBI_SUCCESS && strip_mobitags && part && *part) {
@@ -2545,6 +2746,18 @@ MOBI_RET mobi_parse_rawml_opt(MOBIRawml *rawml, const MOBIData *m, bool parse_to
         }
         rawml->flow->uid = 0;
         rawml->flow->type = T_HTML;
+#ifdef BOOK_MOBI
+        if (rawml->fdst && rawml->fdst->fdst_section_count > 0) {
+            size_t max_end = length;
+            for (size_t fi = 0; fi < rawml->fdst->fdst_section_count; fi++) {
+                if (rawml->fdst->fdst_section_ends[fi] > max_end &&
+                    rawml->fdst->fdst_section_ends[fi] <= maxlen) {
+                    max_end = rawml->fdst->fdst_section_ends[fi];
+                }
+            }
+            length = max_end;
+        }
+#endif
         rawml->flow->size = length;
         rawml->flow->data = NULL;
         rawml->flow->next = NULL;
@@ -2558,6 +2771,11 @@ MOBI_RET mobi_parse_rawml_opt(MOBIRawml *rawml, const MOBIData *m, bool parse_to
             return ret;
         }
     } else {
+#ifdef BOOK_MOBI
+        /* Resolve individual resource records on demand from first_resource + uid
+         * instead of reading and indexing thousands of image records at open time. */
+        ret = MOBI_SUCCESS;
+#else
         /* Keep UID/type metadata so markup can resolve images and covers. Each
          * resource record is released after its type is inspected; bytes are
          * then cached only when a consumer calls mobi_load_resource_data(). */
@@ -2567,6 +2785,7 @@ MOBI_RET mobi_parse_rawml_opt(MOBIRawml *rawml, const MOBIData *m, bool parse_to
         if (ret != MOBI_SUCCESS) {
             return ret;
         }
+#endif
     }
     const size_t offset = mobi_get_kf8offset(m);
     MOBI_RAWML_LOG("mobi_rawml: index offset=%u skel=%d frag=%d guide=%d ncx=%d\n",
@@ -2601,6 +2820,7 @@ MOBI_RET mobi_parse_rawml_opt(MOBIRawml *rawml, const MOBIData *m, bool parse_to
     }
     
     if (parse_toc) {
+#ifndef BOOK_MOBI
         /* guide index */
         if (mobi_exists_guide_indx(m)) {
             MOBIIndx *guide_meta = mobi_init_indx();
@@ -2613,6 +2833,7 @@ MOBI_RET mobi_parse_rawml_opt(MOBIRawml *rawml, const MOBIData *m, bool parse_to
             }
             rawml->guide = guide_meta;
         }
+#endif
         
         /* ncx index */
         if (mobi_exists_ncx(m)) {

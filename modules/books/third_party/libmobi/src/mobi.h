@@ -396,6 +396,10 @@ extern "C"
         MOBIPdbRecord *record_cursor; /**< Last sequence lookup for forward record reads */
         size_t record_cursor_index;
         void *record_huff; /**< Parsed HUFF/CDIC dictionary, owned by this book */
+        char *rawml_cached_text; /**< Last decompressed text record */
+        size_t rawml_cached_index;
+        size_t rawml_cached_len;
+        size_t rawml_cached_capacity;
 #endif
     } MOBIData;
     
@@ -451,6 +455,9 @@ extern "C"
         MOBIPdbRecord *cncx_record; /**< Link to CNCX record */
         MOBIIndexEntry *entries; /**< Index entries array */
         char *orth_index_name; /**< Orth index name */
+#ifdef BOOK_MOBI
+        void *arena; /**< Linked list of arena slabs holding labels/tags/tagvalues */
+#endif
     } MOBIIndx;
     
     /**
@@ -465,6 +472,13 @@ extern "C"
         size_t size; /**< File size */
         unsigned char *data; /**< File data */
         struct MOBIPart *next; /**< Pointer to next part or NULL */
+#ifdef BOOK_MOBI
+        size_t skel_position; /**< Start byte in rawml flow for O(1) lazy SKEL load */
+        size_t skel_length0; /**< Base skeleton bytes before fragments */
+        size_t frag_start; /**< Starting fragment index in rawml->frag->entries */
+        size_t frag_count; /**< Number of fragments for this part */
+        size_t curr_position; /**< Cumulative reconstructed offset before this part */
+#endif
     } MOBIPart;
     
     /**
@@ -483,6 +497,9 @@ extern "C"
         MOBIPart *flow; /**< Linked list of reconstructed main flow parts or NULL if not present */
         MOBIPart *markup; /**< Linked list of reconstructed markup files or NULL if not present */
         MOBIPart *resources; /**< Linked list of reconstructed resources files or NULL if not present */
+#ifdef BOOK_MOBI
+        size_t markup_count; /**< Non-zero when rawml->markup is one contiguous array */
+#endif
     } MOBIRawml;
 
     /** @} */ // end of parsed_structs group

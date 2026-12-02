@@ -9,7 +9,7 @@ cwd = Path(GetCurrentDir())
 vendor = cwd.parents[1] / 'third_party' / 'libmobi' / 'src'
 env = GetCurrentEnv()
 env.Append(CCFLAGS=' -Os -fvisibility=hidden -ffunction-sections -fdata-sections')
-env.Append(LINKFLAGS=' -Wl,--gc-sections -Wl,--version-script=' + str(cwd / 'exports.map'))
+env.Append(LINKFLAGS=' -Wl,--gc-sections "-Wl,--version-script=' + str(cwd / 'exports.map') + '"')
 env.Append(LINKFLAGS=' ' + ' '.join(flag for flag in env.subst('$CCFLAGS').split()
                                   if flag.startswith(('-mfpu=', '-mfloat-abi='))))
 names = ['buffer', 'compression', 'index', 'memory', 'meta', 'parse_rawml',
