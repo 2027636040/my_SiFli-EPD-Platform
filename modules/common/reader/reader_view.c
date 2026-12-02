@@ -3010,6 +3010,8 @@ static reader_work_t core_step(uint32_t budget_ms, bool foreground, bool commit)
     document_progress(view.document, &view.progress);
     if (view.progress.result)
     {
+        if (view.progress.result == BOOK_CANCELLED && document_preempted(view.document))
+            return READER_WORK_IDLE;
         document_status_t status;
         document_status(view.document, &status);
         if (view_interrupted()) return READER_WORK_IDLE;
@@ -5969,9 +5971,10 @@ static void pagination_step(view_state_t *current)
 static void target_resolve(void)
 {
     if (!view.initialized || !view.target_pending) return;
+    document_progress(view.document, &view.progress);
+    if (view.progress.result == BOOK_CANCELLED && document_preempted(view.document)) return;
     /* Pausing retained contexts may transfer the input gate to the old page. */
     document_flow();
-    document_progress(view.document, &view.progress);
     uint32_t record = 0, byte = 0;
     int ready = view.chapter_percent ? document_progress_cursor(view.document, view.chapter_percent,
         &view.progress_request, &record, &byte) :
@@ -6693,6 +6696,8 @@ static rt_tick_t worker_idle_delay(view_state_t *current)
         if (cleanup) return rt_tick_from_millisecond(20);
         return RT_WAITING_FOREVER;
     }
+    if (current->progress.result == BOOK_CANCELLED && document_preempted(current->document))
+        return rt_tick_from_millisecond(20);
     /* A consumed slice has more work to drain. Still block for a tick so the
      * document worker can run; pending providers retain the polling fallback. */
     if (current->work_exhausted && !current->failure && !current->background_paused)
@@ -7295,6 +7300,26 @@ static void view_worker(void *unused)
         }
         if (entered && current && view.initialized && !suspended && !request_memory_failed(current) &&
             (!paused || worker_target_needed())) {
+            document_progress(view.document, &view.progress);
+            if (view.progress.result == BOOK_CANCELLED && document_preempted(view.document) &&
+                !document_navigation_busy(view.document)) {
+                document_t *fresh = document_reopen_same(view.document);
+                if (fresh) {
+                    bool back = view.backward_target;
+                    int deferred = view.deferred_turns;
+                    int dir = view.direction;
+                    char link_copy[sizeof(view.link_target)];
+                    memcpy(link_copy, view.link_target, sizeof(link_copy));
+                    unsigned cp = view.chapter_percent;
+                    target_select(fresh, link_copy, &current);
+                    view.backward_target = back;
+                    view.deferred_turns = deferred;
+                    view.direction = dir;
+                    view.chapter_percent = cp;
+                    rt_kprintf("reader preempt_reopen session=%u intent=%u chapter=%u\n",
+                        (unsigned)view.session, (unsigned)view.intent, (unsigned)view.progress.chapter);
+                }
+            }
             navigation_resolve(&current);
             target_resolve();
             reader_work_t work = READER_WORK_TARGET;

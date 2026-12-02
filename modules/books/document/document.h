@@ -174,6 +174,9 @@ document_t *document_open(const bookshelf_item_t *file, char *error, size_t size
 document_t *document_open_at(const bookshelf_item_t *file, const document_anchor_t *anchor,
                               char *error, size_t size);
 document_t *document_reopen_at(document_t *document, const document_anchor_t *anchor);
+bool document_preempted(document_t *document);
+bool document_navigation_busy(document_t *document);
+document_t *document_reopen_same(document_t *document);
 bool document_source_position(document_t *document, uint32_t record, uint32_t byte,
                                document_anchor_t *anchor);
 /* Explicit directory/link demand. Returns 0 while navigation is being filled,

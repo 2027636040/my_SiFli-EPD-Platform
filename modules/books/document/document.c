@@ -3099,6 +3099,41 @@ document_t *document_reopen_at(document_t *d, const document_anchor_t *anchor)
     return document_open_at(&d->file, anchor, error, sizeof(error));
 }
 
+bool document_preempted(document_t *d)
+{
+    if (!d || d->source.external || !d->preempted) return false;
+    if ((worker_service && epd_service_cancelled(worker_service)) ||
+        !source_unchanged(d) || !media_valid(d->file.path, d->generation))
+        return false;
+    return true;
+}
+
+bool document_navigation_busy(document_t *d)
+{
+    if (!d) return false;
+    bool busy = false;
+    rt_base_t key = rt_hw_interrupt_disable();
+    for (document_t *p = documents; p; p = p->next) {
+        if (p != d && !p->released && !cancelled(p) && p->nav_requested &&
+            !toc_complete(p) && p->nav_state != DOCUMENT_NAV_FAILED && !p->nav_deferred &&
+            ((d->toc_context && p->toc_context == d->toc_context) ||
+             (p->generation == d->generation && !strcmp(p->file.path, d->file.path)))) {
+            busy = true;
+            break;
+        }
+    }
+    rt_hw_interrupt_enable(key);
+    return busy;
+}
+
+document_t *document_reopen_same(document_t *d)
+{
+    if (!document_preempted(d)) return NULL;
+    char error[96];
+    const document_anchor_t *anchor = d->requested.unit ? &d->requested : NULL;
+    return document_open_at_internal(&d->file, anchor, error, sizeof(error), true, d->full_source);
+}
+
 bool document_can_seek_progress(document_t *d)
 {
     if (!d || !d->segmented || d->source.external) return false;
@@ -3463,8 +3498,11 @@ void document_navigation_release(document_t *d)
 {
     if (!d) return;
     rt_base_t key = rt_hw_interrupt_disable();
+    bool had = d->nav_requested;
     d->nav_requested = false;
+    if (had) worker_changed();
     rt_hw_interrupt_enable(key);
+    if (had) wake_worker();
 }
 
 bool document_source_position(document_t *d, uint32_t record, uint32_t byte, document_anchor_t *anchor)
