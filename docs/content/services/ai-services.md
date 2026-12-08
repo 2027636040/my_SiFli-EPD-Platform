@@ -10,7 +10,7 @@ description: "零密钥接入平台托管 AI 服务（platform/epd_ai.h）：显
 平台统一托管 AI 服务商端点、API 密钥、协议编码（Responses / Chat Completions / Messages）、TLS 网络请求与应用级授权；动态应用无需保存任何密钥，只需专注于提示词、会话历史、流式展示与业务动作。
 
 ::: tip 最小可运行模板
-可以直接通过 `python tools/epd_dev.py init myai --template ai --dir "C:/work/myai"` 创建完整的 **AI 流式摘要 + 看板摘要发布 + TTS 朗读** 示例（源码见 [docs/examples/ai_summary](../../examples/ai_summary/README.md)），也可参考完整聊天应用 [modules/ai_demo](../../../modules/ai_demo)。
+可以直接通过 `python tools/epd_dev.py init myai --template ai --dir "C:/work/myai"` 创建完整的 **AI 流式摘要 + 平台摘要发布 + TTS 朗读** 示例（源码见 [docs/examples/ai_summary](../../examples/ai_summary/README.md)），也可参考完整聊天应用 [modules/ai_demo](../../../modules/ai_demo)。
 :::
 
 ## 一、设备端首次配置与授权

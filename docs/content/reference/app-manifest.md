@@ -17,11 +17,11 @@ description: "动态应用 app.json 的源码声明字段、自动生成字段�
   "id": "myapp",
   "version": 1,
   "data_version": 1,
-  "name": "我的应用",
+  "name": "演示应用",
   "default_locale": "zh_cn",
   "localized_names": {
-    "zh_cn": "我的应用",
-    "en_us": "My App"
+    "zh_cn": "演示应用",
+    "en_us": "Demo App"
   },
   "background": false,
   "settings": false,

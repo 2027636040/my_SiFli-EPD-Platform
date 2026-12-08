@@ -7,6 +7,7 @@
 #include "usb_card_reader.h"
 #include "platform/app_catalog.h"
 #include "platform/app_installer.h"
+#include "platform/epd_pkg_service_internal.h"
 #include "platform/epd_app.h"
 #include "platform/epd_input.h"
 #include "platform/epd_refresh.h"
@@ -88,6 +89,14 @@ void epd_obj_init(lv_obj_t *obj)
     lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_SCROLL_ELASTIC |
                       LV_OBJ_FLAG_SCROLL_MOMENTUM | LV_OBJ_FLAG_SCROLL_ON_FOCUS);
     lv_obj_set_scrollbar_mode(obj, LV_SCROLLBAR_MODE_OFF);
+    /* Root app screens must be opaque so the EPIC render-list always covers
+     * every band (including the bottom gesture-bar strip below content_bottom);
+     * otherwise uncovered bands inherit stale ping-pong band pixels (e.g. toast ghosts). */
+    if (!lv_obj_get_parent(obj) && obj != lv_layer_top() && obj != lv_layer_sys())
+    {
+        lv_obj_set_style_bg_color(obj, lv_color_white(), LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, LV_PART_MAIN);
+    }
 }
 
 typedef struct
@@ -753,6 +762,7 @@ void launcher_process(void)
         return;
     }
     app_installer_process();
+    epd_pkg_service_process();
     portal_process();
     app_catalog_process();
     home_process();
@@ -819,8 +829,9 @@ bool launcher_storage_process(void)
             }
             bool released = tf_export ? app_catalog_release_tf_export(releasing_id) :
                                         app_catalog_release_storage();
-            if (!released) return storage_release_timed_out();
+            if (!released || !epd_pkg_service_storage_idle()) return storage_release_timed_out();
             release_acknowledged = storage_release_complete(releasing_id) == RT_EOK;
+            if (!release_acknowledged && storage_release_timed_out()) return true;
         }
         return false;
     }
@@ -838,6 +849,7 @@ bool launcher_storage_process(void)
         {
             switch (current->id)
             {
+            case UI_PAGE_HOME: home_resume(); break;
             case UI_PAGE_FILES: files_storage_changed(); break;
             case UI_PAGE_STORAGE: storage_page_resume(); break;
             case UI_PAGE_APP_INSTALL:

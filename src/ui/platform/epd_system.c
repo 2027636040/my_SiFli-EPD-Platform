@@ -1,6 +1,8 @@
 #include "app_service_internal.h"
+#include "platform/epd_memory_manager.h"
 #include "platform/epd_system_internal.h"
 #include "epd_system.h"
+#include "epd_power.h"
 #include "epd_sound.h"
 #include "reminder_internal.h"
 #include "app_service.h"
@@ -61,6 +63,22 @@ static bool lock(void)
 
 static void unlock(void) { rt_mutex_release(&mutex); }
 
+/* Notification records and queued media commands live in resident system state
+ * and can outlive the publishing service/app; bill them to SYSTEM so a closed
+ * dynamic app owner is never pinned by unread notifications or queued commands. */
+static void *system_alloc(size_t size, bool zeroed)
+{
+#ifdef RT_USING_THREAD_MEM_CONTEXT
+    epd_memory_owner_t previous = epd_memory_owner_enter_trusted(EPD_MEMORY_OWNER_SYSTEM);
+    if (previous == EPD_MEMORY_OWNER_INVALID) return NULL;
+#endif
+    void *ptr = zeroed ? rt_calloc(1, size) : rt_malloc(size);
+#ifdef RT_USING_THREAD_MEM_CONTEXT
+    epd_memory_owner_leave_trusted(previous);
+#endif
+    return ptr;
+}
+
 static notification_t *find(const char *app_id, const char *id)
 {
     for (notification_t *item = notifications; item; item = item->next)
@@ -90,6 +108,7 @@ static bool notification_publish(epd_service_t *service, const epd_notification_
     if (item && item->owner == service && !strcmp(item->id, value->id))
     {
         bool completed = false;
+        bool changed = false;
         if (item->value)
         {
             item->owner = service;
@@ -99,14 +118,16 @@ static bool notification_publish(epd_service_t *service, const epd_notification_
                 *item->value = *value;
                 strcpy(item->value->app_id, id);
                 ++notification_revision;
+                changed = true;
             }
         }
         unlock();
+        if (changed) epd_power_notify();
         if (completed && !resident) epd_sound_notify();
         return true;
     }
-    epd_notification_t *copy = rt_malloc(sizeof(*copy));
-    notification_t *created = item ? NULL : rt_calloc(1, sizeof(*created));
+    epd_notification_t *copy = system_alloc(sizeof(*copy), false);
+    notification_t *created = item ? NULL : system_alloc(sizeof(*created), true);
     if (!copy || (!item && !created))
     {
         rt_free(copy);
@@ -130,6 +151,7 @@ static bool notification_publish(epd_service_t *service, const epd_notification_
     notifications = item;
     ++notification_revision;
     unlock();
+    epd_power_notify();
     if (!value->ongoing && !resident) epd_sound_notify();
     return true;
 }
@@ -183,15 +205,18 @@ bool epd_notification_dismiss(const char *app_id, const char *id)
 {
     if (!app_id || !id || !lock()) return false;
     notification_t *item = find(app_id, id);
+    bool changed = false;
     if (item && item->value)
     {
         if (!reminder_dismiss(app_id, id)) { unlock(); return false; }
         rt_free(item->value);
         item->value = NULL;
         ++notification_revision;
+        changed = true;
     }
     bool found = item != NULL;
     unlock();
+    if (changed) epd_power_notify();
     return found;
 }
 RTM_EXPORT(epd_notification_dismiss);
@@ -242,6 +267,7 @@ static bool publish_media(epd_service_t *service, const epd_media_t *value,
     if (value && (!memchr(value->artist, 0, sizeof(value->artist)) ||
                   !memchr(value->title, 0, sizeof(value->title)))) return false;
     if (!lock()) return false;
+    uint32_t before = media_revision;
     char id[EPD_SYSTEM_APP_ID_SIZE];
     if (!epd_service_identity(service, id, sizeof(id))) { unlock(); return false; }
     char navigation[EPD_SYSTEM_APP_ID_SIZE];
@@ -293,7 +319,9 @@ static bool publish_media(epd_service_t *service, const epd_media_t *value,
         media_item = item;
         media_quiet = !value->playing && quiet;
     }
+    bool changed = media_revision != before;
     unlock();
+    if (changed) epd_power_notify();
     return true;
 }
 
@@ -359,7 +387,7 @@ RTM_EXPORT(epd_media_read);
 static bool queue_command(epd_service_t *owner, epd_media_command_t command,
                            bool automatic, uint64_t item_id, uint64_t intent)
 {
-    media_command_t *item = rt_malloc(sizeof(*item));
+    media_command_t *item = system_alloc(sizeof(*item), false);
     if (!item) return false;
     if (!sleep_guard_acquire(&commands_hold))
     {
@@ -481,6 +509,7 @@ void epd_media_lease_end(bool restore)
 {
     if (!lock()) return;
     if (!lease.active) { unlock(); return; }
+    uint32_t before = media_revision;
     char id[EPD_SYSTEM_APP_ID_SIZE];
     bool valid = !lease.invalid && lease.owner && lease.intent == media_intent &&
         epd_service_identity(lease.owner, id, sizeof(id));
@@ -509,12 +538,15 @@ void epd_media_lease_end(bool restore)
     }
     media_overlay = NULL;
     memset(&lease, 0, sizeof(lease));
+    bool changed = media_revision != before;
     unlock();
+    if (changed) epd_power_notify();
 }
 
 void epd_system_service_stopped(epd_service_t *service)
 {
     if (!service || !lock()) return;
+    uint32_t before_media = media_revision, before_notice = notification_revision;
     if (intent_pending_owner == service) intent_pending_owner = NULL;
     if (lease.owner == service) { lease.owner = NULL; lease.invalid = true; }
     if (media_overlay == service) media_overlay = NULL;
@@ -534,12 +566,15 @@ void epd_system_service_stopped(epd_service_t *service)
         }
         else link = &item->next;
     }
+    bool changed = media_revision != before_media || notification_revision != before_notice;
     unlock();
+    if (changed) epd_power_notify();
 }
 
 void epd_system_remove_app(const char *app_id)
 {
     if (!app_id || !lock()) return;
+    uint32_t before_media = media_revision, before_notice = notification_revision;
     char pending_id[EPD_SYSTEM_APP_ID_SIZE];
     if (intent_pending_owner && (!epd_service_identity(intent_pending_owner, pending_id, sizeof(pending_id)) ||
         !strcmp(pending_id, app_id))) intent_pending_owner = NULL;
@@ -557,7 +592,9 @@ void epd_system_remove_app(const char *app_id)
         rt_free(item->value);
         rt_free(item);
     }
+    bool changed = media_revision != before_media || notification_revision != before_notice;
     unlock();
+    if (changed) epd_power_notify();
 }
 
 static bool contains_app(const char (*ids)[EPD_SYSTEM_APP_ID_SIZE], size_t count, const char *id)
@@ -570,6 +607,7 @@ static bool contains_app(const char (*ids)[EPD_SYSTEM_APP_ID_SIZE], size_t count
 void epd_system_reconcile_apps(const char (*ids)[EPD_SYSTEM_APP_ID_SIZE], size_t count)
 {
     if ((!ids && count) || !lock()) return;
+    uint32_t before_media = media_revision, before_notice = notification_revision;
     char pending_id[EPD_SYSTEM_APP_ID_SIZE];
     if (intent_pending_owner && (!epd_service_identity(intent_pending_owner, pending_id, sizeof(pending_id)) ||
         !contains_app(ids, count, pending_id))) intent_pending_owner = NULL;
@@ -586,5 +624,7 @@ void epd_system_reconcile_apps(const char (*ids)[EPD_SYSTEM_APP_ID_SIZE], size_t
         rt_free(item->value);
         rt_free(item);
     }
+    bool changed = media_revision != before_media || notification_revision != before_notice;
     unlock();
+    if (changed) epd_power_notify();
 }

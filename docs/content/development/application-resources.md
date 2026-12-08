@@ -78,7 +78,7 @@ const lv_font_t *bold_f  = epd_app_font_style(EPD_FONT_BODY, EPD_FONT_STYLE_BOLD
 ```powershell
 npm install --no-save --package-lock=false sharp@0.34.4
 node tools/generate_ui_icons.cjs
-node tools/generate_app_icons.cjs --apps hello
+node tools/generate_app_icons.cjs --apps weather
 ```
 
 ## 相关文档

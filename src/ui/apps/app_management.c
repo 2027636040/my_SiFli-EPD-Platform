@@ -121,7 +121,9 @@ static bool app_source_refresh(app_list_t *list, const char *path)
         while ((file = readdir(dir)) != NULL)
         {
             if (!strcmp(file->d_name, ".") || !strcmp(file->d_name, "..")) continue;
-            if (!strcmp(path, STORAGE_SD_ROOT) && !app_source_name_compare(file->d_name, ".portal-sap")) continue;
+            if (!strcmp(path, STORAGE_SD_ROOT) &&
+                (!app_source_name_compare(file->d_name, ".portal-sap") ||
+                 !app_source_name_compare(file->d_name, ".epd"))) continue;
             char full_path[APP_SOURCE_PATH_MAX];
             struct stat st;
             bool path_long = !app_source_path(full_path, path, file->d_name);

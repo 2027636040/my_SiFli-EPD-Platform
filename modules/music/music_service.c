@@ -1,4 +1,5 @@
 #include "app_service.h"
+#include "app_background.h"
 #include "../common/app_cleanup.h"
 #include "storage_file.h"
 #include "storage.h"
@@ -831,6 +832,8 @@ static void open_path(const music_command_t *command)
     list_publish();
 }
 
+static void update_track(void);
+
 static void execute(const music_command_t *command)
 {
     /* Already accepted data edits still drain. Transport and optional display
@@ -867,6 +870,10 @@ static void execute(const music_command_t *command)
     case MUSIC_CMD_PAUSE:
         play_intent = false;
         if (session_active && music_backend_pause(backend) < 0) backend_result();
+        /* Publish the paused state to Control Center / Launcher before synchronous
+         * flash/SD persistence in save() so the Pause->Play icon updates immediately. */
+        update_track();
+        publish();
         persist = true;
         break;
     case MUSIC_CMD_STOP:
@@ -995,7 +1002,15 @@ static void execute(const music_command_t *command)
     case MUSIC_CMD_FLUSH: persist = true; break;
     }
     model_result(code, command->path);
-    if (persist) { dirty = true; save(); list_publish(); }
+    if (persist) {
+        dirty = true;
+        bool defer_flash = working.playing &&
+            command->kind != MUSIC_CMD_PAUSE && command->kind != MUSIC_CMD_STOP &&
+            command->kind != MUSIC_CMD_CLEAR && command->kind != MUSIC_CMD_IMPORT &&
+            command->kind != MUSIC_CMD_FLUSH;
+        if (!defer_flash) save();
+        list_publish();
+    }
     if (command->kind != MUSIC_CMD_LIST && working.result_revision == result_before) {
         /* Acknowledge the command without claiming an unrelated save succeeded. */
         if (working.result == MUSIC_ERR_SAVE) ++working.result_revision;
@@ -1125,6 +1140,10 @@ static bool stop_background_work(epd_service_t *service)
 
 static rt_int32_t settle(epd_service_t *service)
 {
+#ifdef EPD_APP_SERVICE_H
+    bool keep_paused = session_active && !epd_service_background_cancelled(service);
+    epd_service_set_retain_idle(service, keep_paused);
+#endif
     lock();
     bool idle = !commands && !has_pending_media && !scan && !music_cover_busy() &&
                 (!dirty || save_failed) && !working.playing && working.state != MUSIC_DRAINING &&
@@ -1324,7 +1343,8 @@ static void run(epd_service_t *service)
             close_track(true);
             save();
         }
-        if ((session_active || dirty) && (rt_tick_t)(now - last_save) >= 30u * RT_TICK_PER_SECOND) {
+        if ((session_active || dirty) && !working.playing &&
+            (rt_tick_t)(now - last_save) >= 30u * RT_TICK_PER_SECOND) {
             save();
             last_save = now;
         }
@@ -1381,6 +1401,9 @@ static void run(epd_service_t *service)
     while (commands) { command_node_t *next = commands->next; epd_app_free(commands); commands = next; }
     commands_tail = NULL;
     unlock();
+#ifdef EPD_APP_SERVICE_H
+    epd_service_set_retain_idle(service, false);
+#endif
     working.ready = false;
     publish();
     epd_service_sleep_release(service);
@@ -1406,6 +1429,12 @@ static bool ui_process(epd_service_t *service, bool stopping)
      * prevents the worker from ever consuming cover_refresh. */
     unlock();
     if (retire) {
+#ifdef EPD_APP_BACKGROUND_H
+        epd_app_background_policy_t release_policy = {
+            EPD_APP_BG_RELEASE, EPD_APP_TASK_GROUP_NONE, EPD_APP_BG_RELEASE
+        };
+        (void)epd_app_background_set(&release_policy, NULL);
+#endif
         app_service_stop("music");
         rt_kprintf("[music] stopped in background: releasing\n");
         return false;
@@ -1446,7 +1475,84 @@ static bool flush(void)
     return false;
 }
 
+static const char *music_state_name(music_state_t state)
+{
+    switch (state) {
+    case MUSIC_IDLE: return "idle";
+    case MUSIC_OPENING: return "opening";
+    case MUSIC_PLAYING: return "playing";
+    case MUSIC_PAUSED: return "paused";
+    case MUSIC_SEEKING: return "seeking";
+    case MUSIC_DRAINING: return "draining";
+    case MUSIC_SUSPENDED: return "suspended";
+    case MUSIC_ERROR: return "error";
+    default: return "unknown";
+    }
+}
+
+static int music_command(int argc, char **argv)
+{
+    const char *sub = argc >= 1 ? argv[0] : "status";
+    if (!strcmp(sub, "status")) {
+        music_state_t st;
+        music_result_t res;
+        int detail;
+        bool ready, playing, can_seek;
+        unsigned mode, volume;
+        uint32_t pos, dur, rate;
+        unsigned ch;
+        char fmt[8], path[STORAGE_PATH_MAX];
+        lock();
+        st = published.state;
+        res = published.result;
+        detail = published.detail;
+        ready = published.ready;
+        playing = published.playing;
+        can_seek = published.can_seek;
+        mode = published.mode;
+        volume = published.volume;
+        pos = published.position_seconds;
+        dur = published.duration_seconds;
+        rate = published.sample_rate;
+        ch = published.channels;
+        snprintf(fmt, sizeof(fmt), "%s", published.format);
+        snprintf(path, sizeof(path), "%s", published.current_path);
+        unlock();
+        rt_kprintf("music state=%s playing=%u ready=%u seek=%u fmt=%s rate=%lu ch=%u pos=%lu dur=%lu err=%u detail=%d vol=%u mode=%u path=%s\n",
+            music_state_name(st), (unsigned)playing, (unsigned)ready, (unsigned)can_seek,
+            fmt[0] ? fmt : "-", (unsigned long)rate, ch,
+            (unsigned long)pos, (unsigned long)dur,
+            (unsigned)res, detail, volume, mode, path[0] ? path : "-");
+        return RT_EOK;
+    }
+    music_command_t cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    if (!strcmp(sub, "open") && argc >= 2) {
+        cmd.kind = MUSIC_CMD_OPEN;
+        snprintf(cmd.path, sizeof(cmd.path), "%s", argv[1]);
+    } else if (!strcmp(sub, "play")) {
+        cmd.kind = MUSIC_CMD_PLAY;
+    } else if (!strcmp(sub, "pause")) {
+        cmd.kind = MUSIC_CMD_PAUSE;
+    } else if (!strcmp(sub, "stop")) {
+        cmd.kind = MUSIC_CMD_STOP;
+    } else if (!strcmp(sub, "next")) {
+        cmd.kind = MUSIC_CMD_NEXT;
+    } else if (!strcmp(sub, "prev")) {
+        cmd.kind = MUSIC_CMD_PREVIOUS;
+    } else if (!strcmp(sub, "seek") && argc >= 2) {
+        cmd.kind = MUSIC_CMD_SEEK;
+        cmd.value = atoi(argv[1]);
+    } else {
+        rt_kprintf("usage: svc music status|open <path>|play|pause|stop|next|prev|seek <sec>\n");
+        return RT_EOK;
+    }
+    bool ok = music_submit(&cmd);
+    rt_kprintf("music cmd=%s ok=%u\n", sub, (unsigned)ok);
+    return RT_EOK;
+}
+
 const epd_background_t epd_app_background = {
     .run = run, .stack_size = 12288, .priority = 22,
-    .ui_process = ui_process, .flush = flush
+    .command = music_command, .ui_process = ui_process, .flush = flush
 };

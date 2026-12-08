@@ -7,8 +7,8 @@
 #include <string.h>
 
 #define AUDIO_STACK_BYTES 20480u
-#define AUDIO_PRIORITY (RT_THREAD_PRIORITY_HIGH + 1)
-#define AUDIO_STEPS 32u
+#define AUDIO_PRIORITY RT_THREAD_PRIORITY_HIGH
+#define AUDIO_STEPS 48u
 #define AUDIO_WAKE 1u
 #define AUDIO_DONE 2u
 
@@ -70,7 +70,7 @@ static void audio_run(void *context)
         backend_command_t command = pending(b);
         int result = 0;
         if (command == COMMAND_OPEN && !b->memory_work)
-            b->memory_work = epd_activity_work_open(512u * 1024u, 8192u);
+            b->memory_work = epd_activity_work_open(768u * 1024u, 8192u);
         bool resume_failed = false;
         if (b->memory_work && b->memory_paused &&
             (command == COMMAND_OPEN || command == COMMAND_PLAY || command == COMMAND_SEEK)) {

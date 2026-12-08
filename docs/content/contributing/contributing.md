@@ -11,7 +11,7 @@ description: "面向动态应用生态贡献者与平台固件贡献者的开发
 
 第三方或社区动态应用推荐使用独立 `epd-app-sdk` 开发，并在提交前完成离线零工具链验包：
 
-1. 使用 `python tools/epd_dev.py init <id> --template <hello|cfgdemo|managed|ai> --dir <dir>` 初始化工程。
+1. 使用 `python tools/epd_dev.py init <id> --template <managed|ai> --dir <dir>` 初始化工程。
 2. 遵循核心平台规范：
    - 应用 ID 为 1～7 位 `[a-z0-9_]` 且避开保留名（`all`、`none`、`Main`、`settings`、`files`、`portal`）；
    - 大块缓冲使用 `epd_app_alloc(..., EPD_APP_PSRAM)`，并在 `GUI_APP_MSG_ONSTOP` 或任务退出时配对释放；

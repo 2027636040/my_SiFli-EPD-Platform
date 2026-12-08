@@ -119,12 +119,15 @@ static void HAL_LCDC_LayerSetFormat(LCDC_HandleTypeDef*l,int n,int f){l->Layer[n
 static void HAL_LCDC_LayerSetData(LCDC_HandleTypeDef*l,int n,void*p,int a,int b,int c,int d){(void)l;(void)n;(void)p;(void)a;(void)b;(void)c;(void)d;}
 typedef uint32_t LCDC_AColorDef;
 static void HAL_LCDC_LayerSetLTab(LCDC_HandleTypeDef*l,int n,LCDC_AColorDef*p){(void)l;(void)n;(void)p;}
-static int HAL_LCDC_SendLayerData_IT(LCDC_HandleTypeDef*l){CHECK(sends<1024);modes_seen[sends++]=ref57_wave_get_selected_mode();if(sends==fail_send_at){if(l->XferErrorCallback)l->XferErrorCallback(l);return -1;}return HAL_OK;}
+static uint8_t lels_seen[1024];
+static uint8_t current_lel = 20u;
+static int HAL_LCDC_SendLayerData_IT(LCDC_HandleTypeDef*l){CHECK(sends<1024);lels_seen[sends]=current_lel;modes_seen[sends++]=ref57_wave_get_selected_mode();if(sends==fail_send_at){if(l->XferErrorCallback)l->XferErrorCallback(l);return -1;}return HAL_OK;}
 static void epd_e0470a03_timing_stop(void){}
 static void epd_e0470a03_timing_release(void){}
 static bool epd_e0470a03_timing_prepare(LCDC_HandleTypeDef*l){(void)l;return true;}
 static bool epd_e0470a03_timing_arm(void){return true;}
 static bool epd_e0470a03_timing_complete(void){return ++completions!=fail_complete_at;}
+static void epd_e0470a03_timing_set_lel(LCDC_HandleTypeDef*l, uint8_t lel){(void)l;current_lel=lel;}
 static uint16_t mock_vcom_mv = 2100;
 static int tps_init(int v){mock_vcom_mv=(uint16_t)v;return RT_EOK;}
 static int tps_set_vcom(uint16_t v){if(v<1200||v>2800)return -RT_ERROR;mock_vcom_mv=v;return RT_EOK;}
@@ -175,7 +178,7 @@ static void reset(void){
  delay_hook=NULL;power_good_waits=vcom_resumes=standby_offs=standby_drops=0;mock_tps_standby=false;
  memset(&lcd,0,sizeof(lcd));lcd.Layer[0].data_format=LCDC_PIXEL_FORMAT_A4;lcd.XferCpltCallback=complete_callback;
  LCD_Init(&lcd);epd_display_set_rail_keepalive_ms(0);power_offs=0;standby_offs=0;standby_drops=0;memset(mixed,0x77,sizeof(mixed));shadow_known=true;
- epd_wave_submit_frame(EPD_DRAW_MODE_FULL);CHECK(epd_wave_table_get_frames(28,EPD_DRAW_MODE_AUTO)==44);epd_wave_finish_frame(NULL,0,true);
+ epd_wave_submit_frame(EPD_DRAW_MODE_FULL);CHECK(epd_wave_table_get_frames(28,EPD_DRAW_MODE_AUTO)==58);epd_wave_finish_frame(NULL,0,true);
 }
 static unsigned at(unsigned y){return (PANEL_HEIGHT-1)*PANEL_WIDTH+y;}
 static void request(unsigned y,unsigned gray,EpdDrawMode mode){uint8_t pixel=gray;epd_wave_submit_frame(mode);LCD_WriteMultiplePixels(&lcd,&pixel,0,y,0,y);}
@@ -261,6 +264,59 @@ static void driver_p0_checks(void)
     CHECK(frame_succeeded && ref57_wave_get_selected_mode() == WAVE_MODE_PARTIAL);
     CHECK(panel_stats.frame_count + panel_stats.skipped_frames == 44);
     epd_wave_set_mode(-1);
+
+    /* 1c. Split-speed 55 Hz / 85.38 Hz full refresh verification:
+     * Verify INIT runs active phases at 55 Hz (LEL=245), GC16 keeps all 14 intermediate
+     * gray levels (dst=1..14, e.g. #222222) bit-identical to 85.38 Hz vendor calibration
+     * with 0 extra DC, while pure white (dst=15) & jet black (dst=0) get exact zero-DC
+     * 55 Hz leading/trailing rail saturation phases across all temperature zones. */
+    {
+        uint32_t lut_buf[256], raw_buf[256];
+        const int gc_temps[] = {10, 16, 19, 25, 28, 35, 40};
+        for (unsigned ti = 0; ti < sizeof(gc_temps) / sizeof(gc_temps[0]); ++ti) {
+            int tc = gc_temps[ti];
+            epd_wave_set_temperature(tc);
+            CHECK(ref57_wave_prepare_mode(3) == 0);
+            uint32_t init_nf = ref57_wave_get_frames();
+            for (uint32_t f = 0; f < init_nf; ++f)
+                CHECK(ref57_wave_frame_lel(f) == (f + 2u < init_nf ? EPD_WAVE_LEL_FULL_DEFAULT : EPD_WAVE_LEL_FAST));
+
+            CHECK(ref57_wave_prepare_mode(0) == 0);
+            uint32_t gc_nf = ref57_wave_get_frames();
+            uint32_t base_nf = waveform_bin_reader_get_frames(tc, (WAVE_TABLE_MODE_T)0);
+            CHECK(gc_nf > base_nf && ((gc_nf - base_nf) % 2u) == 0u);
+            uint32_t rail = (gc_nf - base_nf) / 2u;
+            uint32_t body_end = base_nf - 2u;
+            if (tc == 28) CHECK(rail == 7u && gc_nf == 58u);
+            int dc_ms_x10[256] = {0};
+            for (uint32_t f = 0; f < gc_nf; ++f) {
+                uint8_t lel = ref57_wave_frame_lel(f);
+                bool expect_slow = (f < rail) || (f >= rail + body_end && f < rail + body_end + rail);
+                CHECK(lel == (expect_slow ? EPD_WAVE_LEL_FULL_DEFAULT : EPD_WAVE_LEL_FAST));
+                ref57_wave_fill_lut(lut_buf, f);
+                int w_clks = (int)(388u + lel);
+                for (unsigned i = 0; i < 256u; ++i) {
+                    unsigned c = lut_buf[i] & 3u;
+                    unsigned dst = i & 15u;
+                    if (expect_slow && dst >= 1u && dst <= 14u) CHECK(c == 0u);
+                    if (f >= gc_nf - 2u) CHECK(c == 0u);
+                    if (c == 1u) dc_ms_x10[i] -= w_clks;
+                    else if (c == 2u) dc_ms_x10[i] += w_clks;
+                }
+                if (f >= rail && f < rail + body_end) {
+                    waveform_bin_reader_fill_lut(raw_buf, f - rail);
+                    for (unsigned i = 0; i < 256u; ++i) {
+                        unsigned dst = i & 15u;
+                        if (dst >= 1u && dst <= 14u)
+                            CHECK((lut_buf[i] & 3u) == ((raw_buf[i] >> 3) & 3u));
+                    }
+                }
+            }
+            CHECK(dc_ms_x10[0xff] == 0 && dc_ms_x10[0x00] == 0);
+            CHECK(dc_ms_x10[0x0f] + dc_ms_x10[0xf0] == 0);
+        }
+        epd_wave_set_temperature(28);
+    }
 
     /* 1b. Multi-temperature dynamic calibration for GL16 (Mode 5) & GL16_FAST (Mode 4):
      * verify balanced bipolar stiction-breaking erase, exact zero-DC closure across all
@@ -771,7 +827,7 @@ int main(int argc,char**argv){
  reset();request(0,0,EPD_DRAW_MODE_AUTO);CHECK(mixed[at(0)]==0x70&&!frame_succeeded);drain();CHECK(mixed[at(0)]==0&&shadow_known&&frame_succeeded&&callbacks==1&&sends+request_skipped==29);
  // An untouched panel keeps its old gray and retries pending targets outside the next dirty rectangle.
  reset();fail_power=true;request(0,0,EPD_DRAW_MODE_AUTO);drain();CHECK(!frame_succeeded&&shadow_known&&mixed[at(0)]==0x70&&callbacks==1&&!sends);
- fail_power=false;request(1,15,EPD_DRAW_MODE_INPUT);CHECK(mixed[at(0)]==0x70&&mixed[at(1)]==0x7f);drain();CHECK(frame_succeeded&&shadow_known&&mixed[at(0)]==0&&mixed[at(1)]==0xff&&callbacks==2&&sends+request_skipped==44&&modes_seen[0]==0);
+ fail_power=false;request(1,15,EPD_DRAW_MODE_INPUT);CHECK(mixed[at(0)]==0x70&&mixed[at(1)]==0x7f);drain();CHECK(frame_succeeded&&shadow_known&&mixed[at(0)]==0&&mixed[at(1)]==0xff&&callbacks==2&&sends+request_skipped==58&&modes_seen[0]==0);
  // Any attempted scan may have moved ink. INIT must finish before claiming a white source.
  reset();fail_complete_at=1;request(0,0,EPD_DRAW_MODE_AUTO);drain();CHECK(!frame_succeeded&&!shadow_known&&mixed[at(0)]==0x70&&callbacks==1);
  fail_complete_at=0;unsigned first=sends;request(1,15,EPD_DRAW_MODE_INPUT);CHECK(recovery_init&&modes_seen[first]==3&&mixed[at(0)]==0x70);
@@ -796,7 +852,7 @@ int main(int argc,char**argv){
   CHECK(lcd.ErrorCode==HAL_LCDC_ERROR_OVERFLOW);
   overflow_complete_at=0;first=sends;request(1,15,EPD_DRAW_MODE_INPUT);
   CHECK(lcd.ErrorCode==HAL_LCDC_ERROR_NONE&&recovery_init&&modes_seen[first]==3);
-  drain();CHECK(frame_succeeded&&shadow_known&&callbacks==2&&sends+request_skipped==first+41+44);
+  drain();CHECK(frame_succeeded&&shadow_known&&callbacks==2&&sends+request_skipped==first+41+58);
   CHECK(mixed[at(0)]==0&&mixed[at(1)]==0xff&&mixed[at(2)]==0x77);
  }
  // An overflow in INIT or its following GC16 leaves recovery uncommitted.
@@ -806,7 +862,7 @@ int main(int argc,char**argv){
   CHECK((mixed[at(0)]&15)==0&&(mixed[at(0)]>>4)==(end==1?7:15));
   overflow_complete_at=0;first=sends;request(1,15,EPD_DRAW_MODE_INPUT);
   CHECK(recovery_init&&lcd.ErrorCode==HAL_LCDC_ERROR_NONE);drain();
-  CHECK(frame_succeeded&&callbacks==2&&sends+request_skipped==first+41+44&&mixed[at(0)]==0);
+  CHECK(frame_succeeded&&callbacks==2&&sends+request_skipped==first+41+58&&mixed[at(0)]==0);
  }
  driver_stats_checks();
  driver_gray_checks();

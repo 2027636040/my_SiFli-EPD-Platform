@@ -20,8 +20,15 @@
 #include <sys/stat.h>
 #include <errno.h>
 
-/* Independent volumes keep their own book files and reading records. */
-#define BOOKSHELF_DIR_DEFAULT STORAGE_SD_ROOT ", " STORAGE_FLASH_ROOT
+/* Independent volumes keep their own book files and reading records.
+ * TF card books live under /sdcard/book rather than the card root. */
+#define BOOKSHELF_SD_DIR STORAGE_SD_ROOT "/book"
+#define BOOKSHELF_DIR_DEFAULT BOOKSHELF_SD_DIR ", " STORAGE_FLASH_ROOT
+
+static const char *bookshelf_volume_dir(unsigned volume)
+{
+    return volume == STORAGE_SD ? BOOKSHELF_SD_DIR : storage_root(volume);
+}
 
 static const char *g_dir = BOOKSHELF_DIR_DEFAULT;
 static bookshelf_item_t g_items[BOOKSHELF_MAX_ITEMS];
@@ -106,15 +113,45 @@ int bookshelf_scan(bookshelf_item_t *items, bool (*cancelled)(void *), void *use
     for (unsigned volume = 0; volume < STORAGE_COUNT; ++volume)
     {
         if (storage_changing() || (cancelled && cancelled(user))) { error = -RT_EIO; break; }
+        const char *base = bookshelf_volume_dir(volume);
         storage_lock();
         if (revision != storage_revision() || session != storage_card_session())
         { storage_unlock(); error = -RT_EIO; break; }
         if (!storage_available(volume)) { storage_unlock(); continue; }
-        const char *base = storage_root(volume);
         directories[volume] = storage_directory_revision(base);
+        errno = 0;
         DIR *dir = opendir(base);
+        int open_err = dir ? 0 : errno;
         storage_unlock();
-        if (!dir) { error = -RT_EIO; break; }
+        if (!dir && volume == STORAGE_SD && (open_err == ENOENT || open_err == -ENOENT))
+        {
+            if (storage_mkdirs(base))
+            {
+                storage_lock();
+                if (revision != storage_revision() || session != storage_card_session())
+                { storage_unlock(); error = -RT_EIO; break; }
+                if (!storage_available(volume)) { storage_unlock(); continue; }
+                directories[volume] = storage_directory_revision(base);
+                errno = 0;
+                dir = opendir(base);
+                open_err = dir ? 0 : errno;
+                storage_unlock();
+            }
+        }
+        if (!dir)
+        {
+            if (volume == STORAGE_SD &&
+                (open_err == ENOENT || open_err == -ENOENT || open_err == ENOTDIR || open_err == -ENOTDIR) &&
+                storage_available(volume) && revision == storage_revision() &&
+                session == storage_card_session())
+            {
+                directories[volume] = 0;
+                available = true;
+                continue;
+            }
+            error = -RT_EIO;
+            break;
+        }
         available = true;
         struct dirent *entry;
         while (count < BOOKSHELF_MAX_ITEMS)
@@ -145,13 +182,25 @@ int bookshelf_scan(bookshelf_item_t *items, bool (*cancelled)(void *), void *use
                    !strcmp(entry->d_name, "system") || !strcmp(entry->d_name, "update")))))
             { storage_unlock(); continue; }
 #endif
-            uint32_t before_stat = storage_volume_revision(volume);
-            if (stat(full, &st) != 0) { storage_unlock(); error = -RT_EIO; break; }
+            uint32_t before_path = storage_path_revision(full);
+            uint32_t before_writers = storage_file_writers(full);
+            errno = 0;
+            if (stat(full, &st) != 0)
+            {
+                int stat_err = errno;
+                bool transient = (stat_err == ENOENT || stat_err == -ENOENT) &&
+                                 storage_session_valid(volume, session) &&
+                                 revision == storage_revision() && !storage_changing();
+                storage_unlock();
+                error = transient ? -RT_EBUSY : -RT_EIO;
+                break;
+            }
+            book_file_version_t version = book_file_version(full);
             storage_unlock();
             document_format_t format = document_format(full, S_ISDIR(st.st_mode));
             if (format == DOCUMENT_UNKNOWN || (!S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode))) continue;
-            book_file_version_t version = book_file_version(full);
-            if (version.storage != before_stat) { error = -RT_EIO; break; }
+            if (before_writers || !version.path || version.path != before_path)
+            { error = -RT_EBUSY; break; }
             if (st.st_size < 0 || (uint64_t)st.st_size > UINT32_MAX) { error = -RT_EIO; break; }
             uint32_t modified = (uint32_t)st.st_mtime;
             uint32_t size = (uint32_t)st.st_size;
@@ -162,8 +211,17 @@ int bookshelf_scan(bookshelf_item_t *items, bool (*cancelled)(void *), void *use
                 if (!document_split_identity(full, &size, &modified)) continue;
             }
             else if (volume == STORAGE_FLASH && !bookshelf_file_signature(full, size, &modified))
-            { error = -RT_EIO; break; }
-            if (!book_file_version_valid(full, &version)) { error = -RT_EIO; break; }
+            {
+                error = storage_session_valid(volume, session) && revision == storage_revision() &&
+                        !storage_changing() ? -RT_EBUSY : -RT_EIO;
+                break;
+            }
+            if (!book_file_version_valid(full, &version))
+            {
+                error = storage_session_valid(volume, session) && revision == storage_revision() &&
+                        !storage_changing() ? -RT_EBUSY : -RT_EIO;
+                break;
+            }
             versions[count] = version;
             bookshelf_item_t *item = &items[count++];
             memset(item, 0, sizeof(*item));
@@ -186,14 +244,25 @@ int bookshelf_scan(bookshelf_item_t *items, bool (*cancelled)(void *), void *use
         storage_unlock();
         if (error) break;
     }
-    if (error || !available || (cancelled && cancelled(user))) { count = -RT_EIO; goto done; }
+    if ((cancelled && cancelled(user)) || !available) { count = -RT_EIO; goto done; }
+    if (error) { count = error; goto done; }
     for (unsigned volume = 0; volume < STORAGE_COUNT; ++volume)
-        if (directories[volume] && directories[volume] != storage_directory_revision(storage_root(volume))) { count = -RT_EIO; goto done; }
+        if (directories[volume] && directories[volume] != storage_directory_revision(bookshelf_volume_dir(volume)))
+        {
+            count = storage_session_valid(volume, session) && revision == storage_revision() &&
+                    !storage_changing() ? -RT_EBUSY : -RT_EIO;
+            goto done;
+        }
     for (int i = 0; i < count; ++i)
     {
         storage_volume_t volume = !strcmp(storage_path_root(items[i].path), STORAGE_SD_ROOT) ? STORAGE_SD : STORAGE_FLASH;
         if (!book_file_version_valid(items[i].path, &versions[i]) ||
-            (split_versions[i] && split_versions[i] != storage_volume_revision(volume))) { count = -RT_EIO; goto done; }
+            (split_versions[i] && split_versions[i] != storage_volume_revision(volume)))
+        {
+            count = storage_session_valid(volume, session) && revision == storage_revision() &&
+                    !storage_changing() ? -RT_EBUSY : -RT_EIO;
+            goto done;
+        }
     }
     for (int i = 1; i < count; ++i)
     {

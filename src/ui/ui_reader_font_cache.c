@@ -81,8 +81,12 @@ static void font_resource_publish(void)
     size_t values[] = {glyph_bytes, victim_bytes, descriptor_bytes, descriptor_bytes - descriptor_roots};
     for (unsigned i = 0; i < 2; ++i) {
         if (resource_published[i * 2] == values[i * 2] && resource_published[i * 2 + 1] == values[i * 2 + 1]) continue;
-        if (epd_resource_cache_update(i ? &descriptor_resource : &glyph_resource, &app_image_psram_memheap,
-            values[i * 2], values[i * 2 + 1], i ? 1 : 2, 0) == EPD_RESOURCE_OK) {
+        epd_memory_owner_t previous = epd_memory_owner_enter_trusted(EPD_MEMORY_OWNER_SYSTEM);
+        if (previous == EPD_MEMORY_OWNER_INVALID) continue;
+        int updated = epd_resource_cache_update(i ? &descriptor_resource : &glyph_resource, &app_image_psram_memheap,
+            values[i * 2], values[i * 2 + 1], i ? 1 : 2, 0);
+        epd_memory_owner_leave_trusted(previous);
+        if (updated == EPD_RESOURCE_OK) {
             resource_published[i * 2] = values[i * 2]; resource_published[i * 2 + 1] = values[i * 2 + 1];
         }
     }

@@ -18,6 +18,7 @@
 #include <unistd.h>
 #ifdef BUILD_DLMODULE
 #include <dirent.h>
+#include "epd_pcm_output.h"
 #endif
 #include <sys/stat.h>
 #include <string.h>
@@ -347,7 +348,7 @@ static bool metadata_process(void)
             bool is_recent_book = recent_book_index() == (int)metadata.index;
             if (is_widget_book || is_recent_book) {
                 epd_app_set_recent_reading(book->file.name, book->position.progress);
-                ui_bookshelf_publish_book(metadata.index, true);
+                ui_bookshelf_publish_book(metadata.index, false);
             }
         }
 #else
@@ -502,8 +503,18 @@ static struct {
     history_pending_t pending[HISTORY_PENDING_MAX];
     uint32_t generations[BOOKSHELF_MAX_ITEMS + 1], ticket;
     unsigned count;
-    bool active, stopping;
+    bool active, stopping, flushing;
 } writer;
+
+static bool history_defer_for_audio(const char *path)
+{
+#ifdef BUILD_DLMODULE
+    return path && !strcmp(storage_path_root(path), STORAGE_FLASH_ROOT) && epd_audio_is_active();
+#else
+    (void)path;
+    return false;
+#endif
+}
 
 static history_pending_t *history_find(const char *path)
 {
@@ -552,11 +563,14 @@ rt_int32_t ui_bookshelf_worker_delay(void)
     uint32_t now = (uint32_t)rt_tick_get();
     rt_int32_t delay = RT_WAITING_FOREVER;
     rt_base_t level = rt_hw_interrupt_disable();
+    bool can_defer = !writer.stopping && !writer.flushing && !scan.ready;
     for (unsigned i = 0; i < HISTORY_PENDING_MAX; ++i) {
         history_pending_t *p = &writer.pending[i];
         if (!p->used || p->blocked) continue;
         int32_t remaining = (int32_t)(p->deadline - now);
         if (remaining < 0) remaining = 0;
+        if (can_defer && remaining == 0 && history_defer_for_audio(p->path))
+            remaining = (int32_t)rt_tick_from_millisecond(HISTORY_COALESCE_MS);
         if (delay == RT_WAITING_FOREVER || remaining < delay) delay = remaining;
     }
     rt_hw_interrupt_enable(level);
@@ -569,13 +583,19 @@ static bool history_write(epd_service_t *service, history_pending_t *selected)
 {
     uint32_t now = (uint32_t)rt_tick_get();
     rt_base_t level = rt_hw_interrupt_disable();
+    bool can_defer = !selected && !writer.stopping && !writer.flushing && !scan.ready;
     history_pending_t *pending = selected;
     for (unsigned i = 0; !selected && i < HISTORY_PENDING_MAX; ++i) {
         history_pending_t *p = &writer.pending[i];
         if (!p->used || p->blocked || (int32_t)(p->deadline - now) > 0) continue;
+        if (can_defer && history_defer_for_audio(p->path)) continue;
         if (!pending || (int32_t)(p->ticket - pending->ticket) < 0) pending = p;
     }
-    if (!pending) { rt_hw_interrupt_enable(level); return false; }
+    if (!pending) {
+        if (!writer.count) writer.flushing = false;
+        rt_hw_interrupt_enable(level);
+        return false;
+    }
     history_pending_t copy = *pending;
     writer.active = true;
     rt_hw_interrupt_enable(level);
@@ -628,9 +648,11 @@ bool ui_bookshelf_flush(void)
     for (unsigned i = 0; i < HISTORY_PENDING_MAX; ++i)
         if (writer.pending[i].used && !writer.pending[i].blocked) {
             writer.pending[i].deadline = now;
+            writer.flushing = true;
             done = false;
             wake = true;
         }
+    if (done) writer.flushing = false;
     if (wake) epd_service_wake(scan.service);
     rt_hw_interrupt_enable(level);
     return done;
@@ -954,7 +976,11 @@ bool ui_bookshelf_worker_step(epd_service_t *service)
     snapshot->session = session;
     snapshot->request = request;
     rt_tick_t t_scan_begin = rt_tick_get();
-    result = bookshelf_scan(files, scan_cancelled, snapshot);
+    for (unsigned attempt = 0; attempt < 3u; ++attempt) {
+        result = bookshelf_scan(files, scan_cancelled, snapshot);
+        if (result != -RT_EBUSY || scan_cancelled(snapshot)) break;
+    }
+    if (result == -RT_EBUSY) result = -RT_EIO;
     if (result < 0) goto done;
 #if defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED
     rt_tick_t t_scan_done = rt_tick_get();
@@ -1111,16 +1137,33 @@ done:
     snapshot_free(snapshot);
     if (result < 0)
     {
-        bool cancelled = epd_service_cancelled(service) || storage_changing() ||
-                         revision != storage_revision() || session != storage_card_session();
+        bool service_stopped = epd_service_cancelled(service);
+        bool changing = storage_changing();
+        uint32_t cur_revision = storage_revision(), cur_session = storage_card_session();
+        bool storage_moved = cur_revision != revision || cur_session != session;
+        bool cancelled = service_stopped || changing || storage_moved;
         level = rt_hw_interrupt_disable();
+        bool retry_storage = false;
         if (request == scan.request)
         {
-            scan.requested = false;
-            if (!cancelled && !scan.stopping) scan.error = result;
+            if (storage_moved && !service_stopped && !changing && !scan.stopping)
+            {
+                scan.revision = cur_revision;
+                scan.session = cur_session;
+                scan.pending = true;
+                scan.requested = true;
+                retry_storage = true;
+            }
+            else
+            {
+                scan.requested = false;
+                if (!cancelled && !scan.stopping) scan.error = result;
+            }
         }
         rt_hw_interrupt_enable(level);
-        rt_kprintf("books: shelf scan failed (%d)\n", result);
+        if (retry_storage) epd_service_wake(service);
+        if (!cancelled && !scan.stopping)
+            rt_kprintf("books: shelf scan failed (%d)\n", result);
     }
     epd_service_ui_request(service, 0);
     return true;
@@ -1492,10 +1535,22 @@ void ui_bookshelf_update_title(unsigned index, const char *title)
     book->title_resolved = true;
 }
 
-bool ui_bookshelf_publish_book(unsigned index, bool publish_cover)
+static bool publish_book_impl(unsigned index, bool publish_cover, bool force)
 {
     const ui_bookshelf_book_t *book = ui_bookshelf_book(index);
     if (!book || !book->file.name[0]) return false;
+#ifdef BUILD_DLMODULE
+    if (!force && epd_audio_is_active())
+    {
+        /* Defer /flash widget canvas and sleep-cover writes while audio plays
+         * so SPI NOR XIP erases never stall audio DMA. */
+        widget_publish_pending = true;
+        widget_publish_index = index;
+        return false;
+    }
+#else
+    (void)force;
+#endif
 
     bool epub = book_is_epub(book);
     epd_widget_snapshot_t prev;
@@ -1583,6 +1638,13 @@ bool ui_bookshelf_publish_book(unsigned index, bool publish_cover)
             }
             has_thumb = epd_widget_publish_canvas("books", "now_reading", thumb, dw, dh);
             epd_app_free(thumb);
+#ifdef BUILD_DLMODULE
+            if (has_thumb)
+            {
+                snprintf(widget_published_cover_path, sizeof(widget_published_cover_path), "%s", book->file.path);
+                widget_published_cover_is_image = true;
+            }
+#endif
         }
     }
     else if (same_book && (prev.flags & EPD_WIDGET_FLAG_HAS_THUMB))
@@ -1591,6 +1653,13 @@ bool ui_bookshelf_publish_book(unsigned index, bool publish_cover)
          * in-memory shelf cover was evicted or not yet loaded. */
         has_thumb = true;
     }
+#ifdef BUILD_DLMODULE
+    else
+    {
+        widget_published_cover_path[0] = '\0';
+        widget_published_cover_is_image = false;
+    }
+#endif
     if (has_thumb) snap.flags |= EPD_WIDGET_FLAG_HAS_THUMB;
     if (!(same_book && prev.tpl == snap.tpl && prev.progress == snap.progress &&
           prev.flags == snap.flags && !strcmp(prev.title, snap.title) &&
@@ -1617,10 +1686,6 @@ bool ui_bookshelf_publish_book(unsigned index, bool publish_cover)
                     epd_app_free(packed);
                 }
             }
-#ifdef BUILD_DLMODULE
-            snprintf(widget_published_cover_path, sizeof(widget_published_cover_path), "%s", book->file.path);
-            widget_published_cover_is_image = true;
-#endif
         }
         else if (!(epub && same_book && has_thumb))
         {
@@ -1640,14 +1705,20 @@ bool ui_bookshelf_publish_book(unsigned index, bool publish_cover)
                 snprintf(footer_line, sizeof(footer_line), "%s", epd_get_str(books_unread));
             epd_app_publish_cover_poster("books", epd_get_str(books_eyebrow_reading),
                                          display_title, body_line, footer_line);
-#ifdef BUILD_DLMODULE
-            widget_published_cover_path[0] = '\0';
-            widget_published_cover_is_image = false;
-#endif
         }
     }
     if (cached_cover.memory) epd_app_free(cached_cover.memory);
     return true;
+}
+
+bool ui_bookshelf_publish_book(unsigned index, bool publish_cover)
+{
+    return publish_book_impl(index, publish_cover, false);
+}
+
+bool ui_bookshelf_publish_book_forced(unsigned index, bool publish_cover)
+{
+    return publish_book_impl(index, publish_cover, true);
 }
 
 bool ui_bookshelf_reset_progress(unsigned index)
@@ -1692,6 +1763,9 @@ bool ui_bookshelf_delete_book(unsigned index)
 
 void ui_bookshelf_save_soon(void)
 {
+#ifdef BUILD_DLMODULE
+    if (epd_audio_is_active()) return;
+#endif
     rt_base_t level = rt_hw_interrupt_disable();
     uint32_t now = (uint32_t)rt_tick_get();
     for (unsigned i = 0; i < HISTORY_PENDING_MAX; ++i)
@@ -1702,11 +1776,8 @@ void ui_bookshelf_save_soon(void)
     if (widget_publish_pending)
     {
         unsigned idx = widget_publish_index;
-        const ui_bookshelf_book_t *book = ui_bookshelf_book(idx);
-        bool cover_ready = book && widget_published_cover_is_image &&
-            !strcmp(widget_published_cover_path, book->file.path);
         widget_publish_pending = false;
-        ui_bookshelf_publish_book(idx, !cover_ready);
+        ui_bookshelf_publish_book(idx, false);
     }
 #endif
 }

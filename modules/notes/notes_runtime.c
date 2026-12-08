@@ -19,6 +19,8 @@
 #include <dirent.h>
 #include <sys/stat.h>
 #include "raster.h"
+#include "../../src/ui/platform/epd_gray_quantize.h"
+#include "../../src/ui/platform/epd_gray_enhance.h"
 
 #define HISTORY_COUNT 12
 typedef struct job {
@@ -682,6 +684,19 @@ static notes_error_t image_load(job_t *job)
     raster_decoder_t decoder = {.path=path, .cancel=stopping, .max_width=620, .max_height=880, .fd=-1};
     bool ok = notes_store_valid(&state->store) && raster_io_open(&decoder) &&
         raster_decode(&decoder) && notes_store_valid(&state->store);
+    if (ok && decoder.gray && decoder.width && decoder.height && !stopping(NULL)) {
+        size_t scratch_bytes = (decoder.width >= 16u && decoder.height >= 16u)
+                                   ? (size_t)decoder.width * 2u : 0u;
+        uint8_t *scratch = scratch_bytes ? note_alloc(scratch_bytes) : NULL;
+        epd_gray_enhance_l8(decoder.gray, decoder.width, decoder.height, decoder.width,
+                            scratch, scratch ? scratch_bytes : 0u);
+        note_free(scratch);
+        for (unsigned y = 0; y < decoder.height; ++y) {
+            uint8_t *row = decoder.gray + (size_t)y * decoder.width;
+            for (unsigned x = 0; x < decoder.width; ++x)
+                row[x] = (uint8_t)(epd_gray4_dither(row[x], x, y) * 17u);
+        }
+    }
     lock();
     bool cancelled = state->cancel || state->stopping || epd_service_cancelled(state->owner);
     if (ok && !cancelled) {

@@ -78,7 +78,7 @@ Ordinary app and firmware builds consume committed PNG files directly and do not
 ```powershell
 npm install --no-save --package-lock=false sharp@0.34.4
 node tools/generate_ui_icons.cjs
-node tools/generate_app_icons.cjs --apps hello
+node tools/generate_app_icons.cjs --apps weather
 ```
 
 ## Related Documentation

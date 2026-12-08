@@ -3,6 +3,7 @@
 #include "platform/app_content.h"
 #include "platform/epd_app_font.h"
 #include "epd_app.h"
+#include "epd_memory_manager.h"
 #include "epd_input.h"
 #include "epd_refresh.h"
 #include "ui_font.h"
@@ -203,10 +204,25 @@ void epd_app_status_end(void) { epd_refresh_status_end(); }
 static lv_obj_t *toast_obj;
 static lv_timer_t *toast_timer;
 
+static void toast_obj_deleted(lv_event_t *event)
+{
+    if (lv_event_get_target_obj(event) == toast_obj)
+        toast_obj = NULL;
+}
+
 static void toast_dismiss(void)
 {
-    if (toast_timer) { lv_timer_delete(toast_timer); toast_timer = NULL; }
-    if (toast_obj) { lv_obj_delete(toast_obj); toast_obj = NULL; }
+    /* Toast overlays live on lv_layer_top() and outlive any dynamic .sap page
+     * that invoked epd_app_toast(); own both timer and pill under SYSTEM so
+     * lv_execution_context_cancel() on app exit never leaves dangling pointers. */
+    epd_memory_owner_t previous = epd_memory_owner_enter_trusted(EPD_MEMORY_OWNER_SYSTEM);
+    lv_timer_t *timer = toast_timer;
+    toast_timer = NULL;
+    if (timer) lv_timer_delete(timer);
+    lv_obj_t *obj = toast_obj;
+    toast_obj = NULL;
+    if (obj) lv_obj_delete(obj);
+    if (previous != EPD_MEMORY_OWNER_INVALID) epd_memory_owner_leave_trusted(previous);
 }
 
 static void toast_timer_cb(lv_timer_t *timer)
@@ -218,9 +234,14 @@ static void toast_timer_cb(lv_timer_t *timer)
 void epd_app_toast(const char *text, uint32_t duration_ms)
 {
     if (!text || !text[0]) { toast_dismiss(); return; }
+    epd_memory_owner_t previous = epd_memory_owner_enter_trusted(EPD_MEMORY_OWNER_SYSTEM);
     toast_dismiss();
     lv_obj_t *layer = lv_layer_top();
-    if (!layer) return;
+    if (!layer)
+    {
+        if (previous != EPD_MEMORY_OWNER_INVALID) epd_memory_owner_leave_trusted(previous);
+        return;
+    }
     const lv_font_t *font = ui_font_small();
     int32_t max_w = lv_display_get_horizontal_resolution(NULL) - epd_ui_px(64);
     int32_t pad_x = epd_ui_px(24), pad_y = epd_ui_px(12);
@@ -231,6 +252,11 @@ void epd_app_toast(const char *text, uint32_t duration_ms)
     int32_t bottom = ui_shell_content_bottom();
     int32_t y = LV_MAX(epd_ui_px(64), bottom - h - epd_ui_px(28));
     lv_obj_t *pill = lv_obj_create(layer);
+    if (!pill)
+    {
+        if (previous != EPD_MEMORY_OWNER_INVALID) epd_memory_owner_leave_trusted(previous);
+        return;
+    }
     epd_obj_init(pill);
     lv_obj_remove_flag(pill, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_size(pill, w, h);
@@ -240,6 +266,12 @@ void epd_app_toast(const char *text, uint32_t duration_ms)
     lv_obj_set_style_bg_opa(pill, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(pill, 0, 0);
     lv_obj_t *lbl = lv_label_create(pill);
+    if (!lbl)
+    {
+        lv_obj_delete(pill);
+        if (previous != EPD_MEMORY_OWNER_INVALID) epd_memory_owner_leave_trusted(previous);
+        return;
+    }
     epd_obj_init(lbl);
     lv_obj_set_style_text_font(lbl, font, 0);
     lv_obj_set_style_text_color(lbl, BLOOM_COLOR_PAPER, 0);
@@ -248,9 +280,19 @@ void epd_app_toast(const char *text, uint32_t duration_ms)
     lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT);
     lv_label_set_text(lbl, text);
     lv_obj_center(lbl);
-    toast_obj = pill;
+    lv_obj_add_event_cb(pill, toast_obj_deleted, LV_EVENT_DELETE, NULL);
+    /* Let toast_timer_cb() explicitly delete the timer via toast_dismiss()
+     * instead of relying on auto-delete repeat_count=1, preventing any
+     * out-of-band timer deletion from leaving toast_timer dangling. */
     toast_timer = lv_timer_create(toast_timer_cb, duration_ms ? duration_ms : 2000u, NULL);
-    if (toast_timer) lv_timer_set_repeat_count(toast_timer, 1);
+    if (!toast_timer)
+    {
+        lv_obj_delete(pill);
+        if (previous != EPD_MEMORY_OWNER_INVALID) epd_memory_owner_leave_trusted(previous);
+        return;
+    }
+    toast_obj = pill;
+    if (previous != EPD_MEMORY_OWNER_INVALID) epd_memory_owner_leave_trusted(previous);
 }
 RTM_EXPORT(epd_app_toast);
 
@@ -292,7 +334,7 @@ static int poster_measure_line(const lv_font_t *font, const char *text, uint32_t
         uint32_t code = lv_text_encoded_next(text, &i);
         uint32_t next_i = i;
         uint32_t next_code = next_i < len && text[next_i] ? lv_text_encoded_next(text, &next_i) : 0;
-        lv_font_glyph_dsc_t g;
+        lv_font_glyph_dsc_t g = {0};
         if (lv_font_get_glyph_dsc(font, &g, code, next_code))
             width += (int)g.adv_w;
     }
@@ -311,7 +353,7 @@ static void poster_draw_line_centered(uint8_t *buf, int w, int h, int y,
         uint32_t code = lv_text_encoded_next(text, &i);
         uint32_t next_i = i;
         uint32_t next_code = next_i < len && text[next_i] ? lv_text_encoded_next(text, &next_i) : 0;
-        lv_font_glyph_dsc_t g;
+        lv_font_glyph_dsc_t g = {0};
         if (!lv_font_get_glyph_dsc(font, &g, code, next_code)) continue;
         if (g.box_w > 0 && g.box_h > 0)
         {
@@ -672,6 +714,7 @@ void epd_app_set_recent_reading(const char *title, int percent)
     ui_app_set_recent_reading(title, percent);
 }
 void epd_app_request_full_refresh(void) { epd_refresh_request_full(); }
+void epd_app_request_clean_full_refresh(void) { epd_refresh_request_clean_full(); }
 bool epd_app_open_text_settings(void) { return ui_navigation_open(UI_PAGE_TEXT_SETTINGS); }
 bool epd_app_open_font_install(void) { return reading_fonts_open_install(); }
 bool epd_app_open_reading_fonts(void) { return ui_navigation_open(UI_PAGE_READING_FONTS); }
@@ -782,6 +825,7 @@ RTM_EXPORT(rt_workqueue_cancel_work_sync);
 RTM_EXPORT(epd_app_status);
 RTM_EXPORT(epd_app_set_recent_reading);
 RTM_EXPORT(epd_app_request_full_refresh);
+RTM_EXPORT(epd_app_request_clean_full_refresh);
 RTM_EXPORT(epd_app_open_text_settings);
 RTM_EXPORT(epd_app_font_create);
 RTM_EXPORT(epd_app_font_destroy);

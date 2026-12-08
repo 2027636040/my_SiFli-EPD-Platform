@@ -505,6 +505,8 @@ static rt_err_t _park_idle_card(rt_bool_t poweroff)
     rt_base_t level = rt_hw_interrupt_disable();
     rt_bool_t unmounted = poweroff && !open && !s_card.view.mounted && !s_card.view.available &&
                           status.change != SDCARD_CHANGE_PENDING && (!device || !device->ref_count);
+    rt_bool_t faulted_off = poweroff && s_card.fatal && !s_card.view.available &&
+                            status.change != SDCARD_CHANGE_PENDING;
     rt_bool_t park = idle && !open && s_card.sleep_requested && s_card.view.state == SDCARD_READY &&
                      s_card.view.mounted && s_card.view.available && !s_card.invalidated &&
                      !s_card.view.export_requested && _pin_present();
@@ -519,6 +521,11 @@ static rt_err_t _park_idle_card(rt_bool_t poweroff)
     if (!park)
     {
         rt_mutex_release(s_card.config.io_lock);
+        if (faulted_off)
+        {
+            _set_power(RT_FALSE);
+            return RT_EOK;
+        }
         if (!unmounted) return -RT_EBUSY;
         return _detach_host(RT_TRUE) ? RT_EOK : -RT_EIO;
     }
@@ -1164,6 +1171,31 @@ rt_err_t sdcard_prepare_poweroff(void)
     if (error != RT_EOK) return error;
 
     rt_base_t level = rt_hw_interrupt_disable();
+    rt_bool_t drain_abandoned = !s_card.operation_busy && !s_card.sleep_requested &&
+                                !s_card.sleep_transitioning && !s_card.export_device &&
+                                !s_card.view.available && !s_card.view.export_requested &&
+                                (s_card.fatal ||
+                                 (s_card.view.state == SDCARD_DRAINING &&
+                                  s_card.view.error_stage == SDCARD_ERROR_RELEASE_WAIT &&
+                                  s_card.view.error == -RT_ETIMEOUT && !_pin_present()));
+    if (drain_abandoned)
+    {
+        sdcard_port_status_t status;
+        rt_hw_interrupt_enable(level);
+        sdcard_port_get_status(s_card.host, &status);
+        if (status.change == SDCARD_CHANGE_PENDING)
+        {
+            rt_mutex_release(s_card.config.io_lock);
+            return -RT_EBUSY;
+        }
+        level = rt_hw_interrupt_disable();
+        s_card.sleep_requested = RT_TRUE;
+        s_card.sleep_applied = RT_TRUE;
+        rt_hw_interrupt_enable(level);
+        _set_power(RT_FALSE);
+        rt_mutex_release(s_card.config.io_lock);
+        return RT_EOK;
+    }
     if (s_card.worker_busy || s_card.operation_busy || s_card.sleep_requested ||
         s_card.sleep_transitioning || s_card.view.release_id ||
         s_card.view.export_requested || s_card.export_device)

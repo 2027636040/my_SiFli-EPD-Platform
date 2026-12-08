@@ -11,6 +11,7 @@
 #include <ctype.h>
 #include <cJSON.h>
 #include <tls_client.h>
+#include <mbedtls/sha256.h>
 #include <miniz.h>
 #include <lwip/api.h>
 #include "storage.h"
@@ -69,6 +70,11 @@ RTM_EXPORT(mbedtls_ssl_handshake);
 RTM_EXPORT(mbedtls_ssl_read);
 RTM_EXPORT(mbedtls_ssl_set_bio);
 RTM_EXPORT(mbedtls_ssl_write);
+RTM_EXPORT(mbedtls_sha256_init);
+RTM_EXPORT(mbedtls_sha256_free);
+RTM_EXPORT(mbedtls_sha256_starts_ret);
+RTM_EXPORT(mbedtls_sha256_update_ret);
+RTM_EXPORT(mbedtls_sha256_finish_ret);
 RTM_EXPORT(mz_crc32);
 RTM_EXPORT(netconn_gethostbyname);
 RTM_EXPORT(rt_memory_info);

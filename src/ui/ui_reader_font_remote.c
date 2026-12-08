@@ -238,7 +238,11 @@ static void remote_resource_publish(void)
     uint32_t cost = (font_count && HOT_GLYPH_FLOOR_BYTES && pixel_bytes <= HOT_GLYPH_FLOOR_BYTES) ? 16u : 6u;
     if (total == remote_published_total && remote_reclaimable == remote_published_free &&
         cost == remote_published_cost) return;
-    if (epd_resource_cache_update(&remote_resource, &app_image_psram_memheap, total, remote_reclaimable, cost, 0) == EPD_RESOURCE_OK) {
+    epd_memory_owner_t previous = epd_memory_owner_enter_trusted(EPD_MEMORY_OWNER_SYSTEM);
+    if (previous == EPD_MEMORY_OWNER_INVALID) return;
+    int updated = epd_resource_cache_update(&remote_resource, &app_image_psram_memheap, total, remote_reclaimable, cost, 0);
+    epd_memory_owner_leave_trusted(previous);
+    if (updated == EPD_RESOURCE_OK) {
         remote_published_total = total; remote_published_free = remote_reclaimable;
         remote_published_cost = cost;
     }
@@ -2477,5 +2481,11 @@ static int remote_resource_shrink(void *context, uint32_t backend, size_t reques
             *released += sizeof(*g); ++diagnostics.descriptor_evictions; drop_glyph(g); ++count;
         }
     }
+    /* If another thread concurrently satisfied the target so we exited with
+     * *released == 0, still republish the live reclaimable offer; otherwise
+     * epd_resource sees an unchanged offer_revision and zeroes estimated_bytes,
+     * silently delisting unpinned font blocks from later fragmentation rounds. */
+    if (!*released && remote_reclaimable && shrink_satisfied(before, *released, requested))
+        remote_published_free = SIZE_MAX;
     unlock(); return EPD_RESOURCE_OK;
 }

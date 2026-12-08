@@ -20,6 +20,7 @@
 #include "platform/epd_resource_runtime.h"
 #include "platform/app_catalog.h"
 #include "platform/app_memory_pressure.h"
+#include "platform/epd_pcm_output.h"
 
 struct epd_service
 {
@@ -43,11 +44,12 @@ struct epd_service
     bool ui_ran_this_iteration;
     uint32_t ui_deadline, ui_events;
     unsigned callers;
-    bool background, reclaimable, reclaim_reserved, dirty;
+    bool background, reclaimable, retain_idle, reclaim_reserved, dirty;
     bool schedule_revoked;
     bool schedule_hold, schedule_pending;
     unsigned reclaim_holds, cleanup_holds;
     bool flush_active, cleanup_retry;
+    uint16_t dead_dirty_retries;
     uint32_t cleanup_retry_deadline, cleanup_retry_ms;
     uint32_t reclaim_flushed, reclaim_work_revision;
     uint32_t saved_work_revision;
@@ -232,7 +234,8 @@ static bool service_activity_begin(epd_service_t *service)
         app_background_group_release(group);
         return false;
     }
-    epd_memory_result_t policy = app_background_group_default(group, EPD_APP_BG_RELEASE);
+    epd_memory_result_t policy = app_background_group_default(
+        group, service->retain_idle ? EPD_APP_BG_STATE : EPD_APP_BG_RELEASE);
     if (policy != EPD_MEMORY_OK && policy != EPD_MEMORY_BUSY) {
         app_background_task_end(task);
         app_background_group_release(group);
@@ -800,6 +803,22 @@ void epd_service_set_reclaimable(epd_service_t *service, bool reclaimable)
 }
 RTM_EXPORT(epd_service_set_reclaimable);
 
+void epd_service_set_retain_idle(epd_service_t *service, bool retain)
+{
+    epd_app_task_group_t group = EPD_APP_TASK_GROUP_NONE;
+    rt_base_t level = rt_hw_interrupt_disable();
+    for (epd_service_t *item = services; item; item = item->next)
+        if (item == service && !item->parent_id[0])
+        {
+            item->retain_idle = retain;
+            if (retain && item->activity_group) group = item->activity_group;
+            break;
+        }
+    rt_hw_interrupt_enable(level);
+    if (group) (void)app_background_group_default(group, EPD_APP_BG_STATE);
+}
+RTM_EXPORT(epd_service_set_retain_idle);
+
 bool epd_service_reclaim_hold(epd_service_t *service)
 {
     bool held = false;
@@ -1320,9 +1339,23 @@ static bool service_ui_step(epd_service_t *service, bool maintenance, bool once)
     rt_hw_interrupt_enable(level);
     if (stopping && service->ui_done && requested && !due) return false;
     if (stopping && worker_done && !callers && !service->reclaim_holds && !service->cleanup_holds && service->dirty) {
-        if ((requested && !due) || !service_flush(service, false)) {
+        if (requested && !due) {
             epd_service_ui_request(service, 10);
             return false;
+        }
+        if (!service_flush(service, false)) {
+            /* Once worker_done is true, no worker thread exists to clear app-level
+             * state. Bound retries so a misbehaving flush() cannot permanently wedge
+             * retirement, leak PSRAM, or spin the UI loop at 100 Hz forever. */
+            if (++service->dead_dirty_retries < 50u) {
+                epd_service_ui_request(service, 10);
+                return false;
+            }
+            rt_kprintf("svc %.*s: dirty flush stuck after worker exit; retiring\n",
+                       (int)EPD_SERVICE_ID_SIZE - 1, service->id);
+            level = rt_hw_interrupt_disable();
+            service->dirty = false;
+            rt_hw_interrupt_enable(level);
         }
     }
     if (call_ui)
@@ -1368,8 +1401,10 @@ static bool service_ui_step(epd_service_t *service, bool maintenance, bool once)
         sleep_guard_release(&service->sleep_owner);
         epd_app_free(service->worker_stack);
         service_release_owners(service);
+#if !defined(BSP_USING_RTTHREAD) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE)
         if (service->reclaim_reserved)
             rt_kprintf("svc %.*s: pressure released\n", (int)EPD_SERVICE_ID_SIZE - 1, service->id);
+#endif
         rt_free(service);
     }
     return call_ui;
@@ -1515,6 +1550,32 @@ bool app_service_flush_app(const char *app_id)
             (((service->callers || service->reclaim_holds) && !service_page_task_retained(service)) ||
              service->cleanup_holds || service->dirty ||
              service->saved_work_revision != service->reclaim_work_revision)) ok = false;
+    rt_hw_interrupt_enable(guard);
+    ui_processing = false;
+    return ok;
+}
+
+bool app_service_flush_app_for_nav(const char *app_id)
+{
+    if (!app_id || !*app_id || ui_processing) return false;
+    bool audio_active = epd_audio_is_active();
+    bool ok = true;
+    ui_processing = true;
+    for (epd_service_t *service = services; service; service = service->next)
+    {
+        if (strcmp(service->app_id, app_id)) continue;
+        if (audio_active && service_page_task_retained(service)) continue;
+        if (!service_flush(service, true)) ok = false;
+    }
+    rt_base_t guard = rt_hw_interrupt_disable();
+    for (epd_service_t *service = services; service; service = service->next)
+    {
+        if (strcmp(service->app_id, app_id)) continue;
+        if (audio_active && service_page_task_retained(service)) continue;
+        if ((((service->callers || service->reclaim_holds) && !service_page_task_retained(service)) ||
+             service->cleanup_holds || service->dirty ||
+             service->saved_work_revision != service->reclaim_work_revision)) ok = false;
+    }
     rt_hw_interrupt_enable(guard);
     ui_processing = false;
     return ok;

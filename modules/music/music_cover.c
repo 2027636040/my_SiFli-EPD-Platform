@@ -1,6 +1,8 @@
 #include "music_cover.h"
 #include "music_artwork.h"
 #include "../common/image/raster.h"
+#include "../../src/ui/platform/epd_gray_quantize.h"
+#include "../../src/ui/platform/epd_gray_enhance.h"
 #include "storage.h"
 #include "epd_memory.h"
 #include <dfs_posix.h>
@@ -121,6 +123,19 @@ static bool decode_image(cover_job_t *job, const char *path,
                 unsigned sx = (uint64_t)x * decoder.width / image->width;
                 image->pixels[(size_t)y * image->width + x] =
                     decoder.gray[(size_t)sy * decoder.width + sx];
+            }
+        }
+        if (ok) {
+            size_t scratch_bytes = (image->width >= 16u && image->height >= 16u)
+                                       ? (size_t)image->width * 2u : 0u;
+            uint8_t *scratch = scratch_bytes ? epd_app_alloc(scratch_bytes, EPD_APP_PSRAM) : NULL;
+            epd_gray_enhance_l8(image->pixels, image->width, image->height, image->width,
+                                scratch, scratch ? scratch_bytes : 0u);
+            epd_app_free(scratch);
+            for (unsigned y = 0; y < image->height; ++y) {
+                uint8_t *row = image->pixels + (size_t)y * image->width;
+                for (unsigned x = 0; x < image->width; ++x)
+                    row[x] = (uint8_t)(epd_gray4_dither(row[x], x, y) * 17u);
             }
         }
     } else ok = false;

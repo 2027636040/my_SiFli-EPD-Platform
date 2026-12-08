@@ -1,0 +1,5 @@
+{
+    global: app_main; epd_app_info; epd_app_background; epd_app_release_tf;
+            module_init; module_cleanup;
+    local: *;
+};

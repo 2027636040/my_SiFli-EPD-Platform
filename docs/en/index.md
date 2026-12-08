@@ -40,7 +40,7 @@ journeys:
     link: /en/reference/api-index/
   - badge: End Users & QA
     title: Device Operation, Web Portal & Official Apps
-    description: Learn hardware buttons and gestures, Web Portal book/app management, Content Board layout import/export, and TF-card firmware updates.
+    description: Learn hardware buttons and gestures, Web Portal book/app management, App Store downloads, and TF-card firmware updates.
     cta: Read User Manual
     link: /en/getting-started/user/user-guide/
 sections:

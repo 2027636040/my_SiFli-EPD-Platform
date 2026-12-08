@@ -11,6 +11,7 @@
 #include "platform/epd_widget.h"
 #include "platform/epd_system.h"
 #include "platform/epd_keyboard.h"
+#include "platform/epd_power.h"
 #include "platform/epd_refresh.h"
 #include "ui_internal.h"
 #include "ui_home_model.h"
@@ -93,12 +94,17 @@ typedef struct
     bool layout_loaded;
 
     lv_obj_t *grid_layer;
+    lv_obj_t *page_layers[UI_HOME_MAX_PAGES];
+    bool page_built[UI_HOME_MAX_PAGES];
     lv_obj_t *dock_bar;
     lv_obj_t *edit_bar;
     lv_obj_t *move_banner;
     lv_obj_t *clock_time_lbl;
     lv_obj_t *clock_date_lbl;
     lv_obj_t *clock_bat_lbl;
+    lv_obj_t *media_play_icon;
+    lv_obj_t *media_title_lbl;
+    lv_obj_t *media_artist_lbl;
 
     home_canvas_slot_t tracked_canvases[HOME_MAX_TRACKED_CANVAS];
     unsigned tracked_canvas_count;
@@ -134,12 +140,13 @@ typedef struct
     unsigned widget_picker_page;
     unsigned drawer_page;
 
-    /* Touch tracking for blank-area pull-down */
+    /* Touch tracking for instant horizontal page swipe & pull-down */
     bool touch_tracking;
+    bool touch_swiped;
     int32_t touch_start_x, touch_start_y;
 
     /* Grid geometry & 42 Hz edit-mode direct drag + 350ms hover-to-merge + edge auto-flip */
-    int grid_x0, grid_top_y, grid_cell_w, grid_cell_h, grid_gap, grid_rows;
+    int grid_x0, grid_top_y, grid_h, grid_cell_w, grid_cell_h, grid_gap, grid_rows;
     int drag_idx, drag_hover_idx, drag_target_col, drag_target_row, drag_edge_dir;
     int32_t drag_start_x, drag_start_y;
     uint32_t drag_hover_since, drag_suppress_tick, drag_edge_since, drag_edge_wait_ms;
@@ -270,6 +277,12 @@ static void home_detach_subtree_refs(home_state_t *home, lv_obj_t *root)
     {
         home->clock_time_lbl = home->clock_date_lbl = home->clock_bat_lbl = NULL;
     }
+    if (home_obj_in_subtree(home->media_play_icon, root) ||
+        home_obj_in_subtree(home->media_title_lbl, root) ||
+        home_obj_in_subtree(home->media_artist_lbl, root))
+    {
+        home->media_play_icon = home->media_title_lbl = home->media_artist_lbl = NULL;
+    }
     bool has_canvas = false;
     for (unsigned i = 0; i < home->tracked_canvas_count; ++i)
     {
@@ -302,16 +315,16 @@ static void home_press_clear(home_state_t *home, bool restore_style)
     if (!home) return;
     if (home->press_target)
     {
-        if (home->press_input_reg)
-        {
-            epd_refresh_input_objects(home->press_target, NULL, false);
-            home->press_input_reg = false;
-        }
         if (restore_style && lv_obj_is_valid(home->press_target))
         {
             lv_obj_set_style_border_width(home->press_target, home->press_is_dock ? 0 : 2, 0);
             lv_obj_set_style_border_color(home->press_target, BLOOM_COLOR_INK_PRESS, 0);
             lv_obj_invalidate(home->press_target);
+        }
+        if (home->press_input_reg)
+        {
+            epd_refresh_input_objects(home->press_target, NULL, false);
+            home->press_input_reg = false;
         }
         home->press_target = NULL;
         home->press_is_dock = false;
@@ -329,10 +342,12 @@ static void home_press_begin(home_state_t *home, lv_obj_t *visual_obj, bool is_d
     home->press_target = visual_obj;
     home->press_is_dock = is_dock;
     home->press_released_tick = 0;
-    lv_obj_set_style_border_width(visual_obj, is_dock ? 3 : 4, 0);
-    lv_obj_set_style_border_color(visual_obj, BLOOM_COLOR_INK, 0);
+    /* Register as monochrome input region BEFORE mutating style so LVGL's
+     * synchronous invalidation uses fast CHANGE_INPUT instead of 391 ms GL_FAST. */
     epd_refresh_input_objects(visual_obj, NULL, true);
     home->press_input_reg = true;
+    lv_obj_set_style_border_width(visual_obj, is_dock ? 3 : 4, 0);
+    lv_obj_set_style_border_color(visual_obj, BLOOM_COLOR_INK, 0);
     lv_obj_invalidate(visual_obj);
     epd_refresh_request_interaction();
 }
@@ -408,6 +423,13 @@ static void home_drag_cancel(home_state_t *home)
     home_drag_cancel_ex(home, false);
 }
 
+static void home_invalidate_page_cache(home_state_t *home)
+{
+    if (!home) return;
+    memset(home->page_layers, 0, sizeof(home->page_layers));
+    memset(home->page_built, 0, sizeof(home->page_built));
+}
+
 static void home_clear_layers(home_state_t *home)
 {
     if (!home) return;
@@ -415,12 +437,15 @@ static void home_clear_layers(home_state_t *home)
     home->deferred_act = 0;
     home_drag_cancel_ex(home, false);
     home_release_canvases(home);
+    home_invalidate_page_cache(home);
     home->clock_time_lbl = home->clock_date_lbl = home->clock_bat_lbl = NULL;
+    home->media_play_icon = home->media_title_lbl = home->media_artist_lbl = NULL;
     if (current) current->popup_previous_focus = NULL;
     if (home->grid_layer) lv_obj_clean(home->grid_layer);
     if (home->dock_bar) lv_obj_clean(home->dock_bar);
     if (home->edit_bar) lv_obj_clean(home->edit_bar);
     if (current && current->home_pager) lv_obj_clean(current->home_pager);
+    home->ready = false;
 }
 
 static bool home_save_layout(home_state_t *home)
@@ -648,7 +673,6 @@ static void home_collect_widget_options(home_state_t *home)
         {"weather", "current",     LV_EXT_STR_ID(home_widget_weather), EPD_WIDGET_TPL_METRIC,   EPD_WIDGET_SIZE_2X1 | EPD_WIDGET_SIZE_4X1},
         {"calendr", "today",       LV_EXT_STR_ID(home_widget_calendr), EPD_WIDGET_TPL_LIST,     EPD_WIDGET_SIZE_2X1 | EPD_WIDGET_SIZE_2X2 | EPD_WIDGET_SIZE_4X2},
         {"music",   "player",      LV_EXT_STR_ID(home_widget_music),   EPD_WIDGET_TPL_MEDIA,    EPD_WIDGET_SIZE_4X1 | EPD_WIDGET_SIZE_4X2},
-        {"words",   "daily",       LV_EXT_STR_ID(home_widget_words),   EPD_WIDGET_TPL_METRIC,   EPD_WIDGET_SIZE_2X1 | EPD_WIDGET_SIZE_4X1},
         {"notes",   "pin",         LV_EXT_STR_ID(home_widget_notes),   EPD_WIDGET_TPL_LIST,     EPD_WIDGET_SIZE_2X2 | EPD_WIDGET_SIZE_4X2},
     };
 
@@ -816,7 +840,7 @@ void home_status_changed(void)
 {
     home_state_t *home = home_state();
     if (!home || !current->foreground || !home->clock_time_lbl) return;
-    if (current->popup || home->drag_active)
+    if (current->popup || home->drag_active || !lv_obj_is_visible(home->clock_time_lbl))
     {
         home->clock_dirty = true;
         return;
@@ -921,6 +945,65 @@ static void home_drag_update_edge_hint(home_state_t *home, int edge_dir)
     if (home->drag_ghost) lv_obj_move_foreground(home->drag_ghost);
 }
 
+static bool home_swipe_step(home_state_t *home, lv_event_code_t code, lv_indev_t *indev)
+{
+    if (!home || !indev || lv_indev_get_type(indev) != LV_INDEV_TYPE_POINTER) return false;
+    if (home->edit_mode || home->drag_active || !current || !current->foreground || current->popup)
+        return false;
+
+    if (code == LV_EVENT_PRESSED)
+    {
+        lv_point_t pt;
+        lv_indev_get_point(indev, &pt);
+        home->touch_tracking = true;
+        home->touch_swiped = false;
+        home->touch_start_x = pt.x;
+        home->touch_start_y = pt.y;
+        return false;
+    }
+    if (code == LV_EVENT_PRESS_LOST)
+    {
+        home->touch_tracking = false;
+        return home->touch_swiped;
+    }
+    if ((code == LV_EVENT_PRESSING || code == LV_EVENT_RELEASED) && home->touch_tracking)
+    {
+        lv_point_t pt;
+        lv_indev_get_point(indev, &pt);
+        int32_t dx = pt.x - home->touch_start_x;
+        int32_t dy = pt.y - home->touch_start_y;
+        int32_t adx = dx < 0 ? -dx : dx;
+        int32_t ady = dy < 0 ? -dy : dy;
+
+        /* Trigger horizontal page flip immediately once finger moves >= 44 px,
+         * even when starting on top of an icon or widget at gentle human speed. */
+        if (pending_page == NAV_IDLE && adx >= epd_ui_px(44) && adx > ady * 3 / 2)
+        {
+            home->touch_tracking = false;
+            home->touch_swiped = true;
+            lv_indev_wait_release(indev);
+            if (dx < 0 && home->page + 1u < home->layout.page_count)
+                pending_page = HOME_ACT_NEXT_PAGE;
+            else if (dx > 0 && home->page > 0)
+                pending_page = HOME_ACT_PREV_PAGE;
+            if (pending_page != NAV_IDLE) epd_power_notify();
+            return true;
+        }
+        if (pending_page == NAV_IDLE && dy >= epd_ui_px(72) && ady > adx * 3 / 2 &&
+            home->touch_start_y >= epd_ui_px(48))
+        {
+            home->touch_tracking = false;
+            home->touch_swiped = true;
+            lv_indev_wait_release(indev);
+            ui_control_center_open(home->touch_start_x < WIDTH / 2);
+            return true;
+        }
+        if (code == LV_EVENT_RELEASED)
+            home->touch_tracking = false;
+    }
+    return home->touch_swiped;
+}
+
 static void home_item_event(lv_event_t *event)
 {
     home_state_t *home = home_state();
@@ -931,15 +1014,12 @@ static void home_item_event(lv_event_t *event)
     lv_event_code_t code = lv_event_get_code(event);
     lv_obj_t *target_obj = lv_event_get_current_target_obj(event);
 
-    /* Normal-mode instant monochrome press feedback (like system keyboard) */
-    if (!home->edit_mode && (code == LV_EVENT_PRESSED || code == LV_EVENT_PRESS_LOST || code == LV_EVENT_RELEASED))
+    /* Normal-mode: track swipes immediately without firing premature pressed
+     * border EPD scans on touch-down (SHORT_CLICKED handles crisp tap feedback). */
+    if (!home->edit_mode && (code == LV_EVENT_PRESSED || code == LV_EVENT_PRESSING ||
+                             code == LV_EVENT_PRESS_LOST || code == LV_EVENT_RELEASED))
     {
-        if (code == LV_EVENT_PRESSED)
-            home_press_begin(home, home_item_visual(home, idx, target_obj), false);
-        else if (code == LV_EVENT_PRESS_LOST)
-            home_press_clear(home, true);
-        else if (code == LV_EVENT_RELEASED && home->press_target)
-            home->press_released_tick = lv_tick_get() ? lv_tick_get() : 1u;
+        (void)home_swipe_step(home, code, lv_event_get_indev(event));
         return;
     }
 
@@ -1184,7 +1264,8 @@ static void home_item_event(lv_event_t *event)
         return;
     }
 
-    if (home->drag_active || (home->drag_suppress_tick && lv_tick_elaps(home->drag_suppress_tick) < 250u))
+    if (home->drag_active || home->touch_swiped ||
+        (home->drag_suppress_tick && lv_tick_elaps(home->drag_suppress_tick) < 250u))
         return;
 
     if (code == LV_EVENT_SHORT_CLICKED)
@@ -1205,6 +1286,7 @@ static void home_item_event(lv_event_t *event)
     }
     else if (code == LV_EVENT_LONG_PRESSED)
     {
+        home->touch_tracking = false;
         home_press_clear(home, true);
         pending_page = HOME_ACT_MENU_ITEM_BASE - (int)idx;
         lv_indev_t *indev = lv_event_get_indev(event);
@@ -1220,19 +1302,9 @@ static void home_dock_event(lv_event_t *event)
     unsigned slot = (unsigned)(uintptr_t)lv_event_get_user_data(event);
     lv_event_code_t code = lv_event_get_code(event);
     lv_obj_t *obj = lv_event_get_current_target_obj(event);
-    if (code == LV_EVENT_PRESSED)
+    if (code == LV_EVENT_PRESSED || code == LV_EVENT_PRESS_LOST || code == LV_EVENT_RELEASED)
     {
-        home_press_begin(home, obj, true);
-        return;
-    }
-    if (code == LV_EVENT_PRESS_LOST)
-    {
-        home_press_clear(home, true);
-        return;
-    }
-    if (code == LV_EVENT_RELEASED)
-    {
-        if (home->press_target) home->press_released_tick = lv_tick_get() ? lv_tick_get() : 1u;
+        if (code == LV_EVENT_PRESS_LOST) home_press_clear(home, true);
         return;
     }
     if (code == LV_EVENT_SHORT_CLICKED)
@@ -1263,7 +1335,8 @@ static void home_dock_event(lv_event_t *event)
 static void home_direct_app_click(lv_event_t *event)
 {
     home_state_t *home = home_state();
-    if (!home || !current->foreground || current->popup || storage_changing() || pending_page != NAV_IDLE)
+    if (!home || !current->foreground || current->popup || storage_changing() ||
+        pending_page != NAV_IDLE || home->touch_swiped)
         return;
     if (home->edit_mode) return; /* Let folder tile handle edit taps */
     const char *app_id = lv_event_get_user_data(event);
@@ -1276,6 +1349,8 @@ static void home_direct_app_click(lv_event_t *event)
 
 static void home_media_btn_click(lv_event_t *event)
 {
+    home_state_t *home = home_state();
+    if (home && home->touch_swiped) return;
     epd_media_command_t cmd = (epd_media_command_t)(uintptr_t)lv_event_get_user_data(event);
     epd_media_t m = {0};
     uint32_t rev = 0;
@@ -1304,43 +1379,16 @@ static void home_screen_touch(lv_event_t *event)
     lv_indev_t *indev = lv_event_get_indev(event);
     if (!indev || lv_indev_get_type(indev) != LV_INDEV_TYPE_POINTER) return;
 
-    if (code == LV_EVENT_PRESSED)
+    if (code == LV_EVENT_PRESSED || code == LV_EVENT_PRESSING ||
+        code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST)
     {
-        lv_point_t pt;
-        lv_indev_get_point(indev, &pt);
-        home->touch_tracking = true;
-        home->touch_start_x = pt.x;
-        home->touch_start_y = pt.y;
-    }
-    else if (code == LV_EVENT_RELEASED && home->touch_tracking)
-    {
-        home->touch_tracking = false;
-        if (home->edit_mode || pending_page != NAV_IDLE) return;
-        lv_point_t pt;
-        lv_indev_get_point(indev, &pt);
-        int32_t dx = pt.x - home->touch_start_x;
-        int32_t dy = pt.y - home->touch_start_y;
-        int32_t adx = dx < 0 ? -dx : dx;
-        int32_t ady = dy < 0 ? -dy : dy;
-        /* Blank-area pull-down anywhere in grid opens Notifications (left) / Controls (right) */
-        if (dy >= epd_ui_px(72) && ady > adx * 3 / 2 && home->touch_start_y >= epd_ui_px(48))
-        {
-            ui_control_center_open(home->touch_start_x < WIDTH / 2);
-            return;
-        }
-        /* Horizontal page swipe */
-        if (adx >= epd_ui_px(64) && adx > ady * 3 / 2)
-        {
-            if (dx < 0 && home->page + 1u < home->layout.page_count)
-                pending_page = HOME_ACT_NEXT_PAGE;
-            else if (dx > 0 && home->page > 0)
-                pending_page = HOME_ACT_PREV_PAGE;
-        }
+        (void)home_swipe_step(home, code, indev);
     }
     else if (code == LV_EVENT_LONG_PRESSED)
     {
         home->touch_tracking = false;
-        if (!home->edit_mode && lv_event_get_target_obj(event) == current->screen && pending_page == NAV_IDLE)
+        if (!home->edit_mode && !home->touch_swiped &&
+            lv_event_get_target_obj(event) == current->screen && pending_page == NAV_IDLE)
         {
             pending_page = HOME_ACT_EDIT_ENTER;
             lv_indev_wait_release(indev);
@@ -1352,27 +1400,32 @@ static void home_gesture(lv_event_t *event)
 {
     home_state_t *home = home_state();
     if (!home || !current->foreground || current->popup || home->drag_active ||
-        lv_event_get_current_target_obj(event) != current->screen) return;
+        home->touch_swiped || lv_event_get_current_target_obj(event) != current->screen) return;
     lv_indev_t *indev = lv_event_get_indev(event);
     if (!indev || pending_page != NAV_IDLE) return;
     lv_dir_t dir = lv_indev_get_gesture_dir(indev);
     if (dir == LV_DIR_LEFT && home->page + 1u < home->layout.page_count)
     {
         home->touch_tracking = false;
+        home->touch_swiped = true;
         lv_indev_wait_release(indev);
         pending_page = HOME_ACT_NEXT_PAGE;
+        epd_power_notify();
     }
     else if (dir == LV_DIR_RIGHT && home->page > 0)
     {
         home->touch_tracking = false;
+        home->touch_swiped = true;
         lv_indev_wait_release(indev);
         pending_page = HOME_ACT_PREV_PAGE;
+        epd_power_notify();
     }
     else if (dir == LV_DIR_BOTTOM && !home->edit_mode)
     {
         lv_point_t pt;
         lv_indev_get_point(indev, &pt);
         home->touch_tracking = false;
+        home->touch_swiped = true;
         lv_indev_wait_release(indev);
         ui_control_center_open(pt.x < WIDTH / 2);
     }
@@ -1423,7 +1476,20 @@ static void home_style_border(lv_obj_t *obj, bool selected)
     lv_obj_set_style_border_color(obj, selected ? BLOOM_COLOR_INK : BLOOM_COLOR_INK_PRESS, 0);
 }
 
-static void home_render_app_tile(home_state_t *home, unsigned item_idx,
+/* Paper-white card without any LV_STATE_PRESSED style selector: prevents LVGL's
+ * lv_obj_style_state_compare() from invalidating clickable Home widget/folder
+ * targets on touch-down and firing a bogus 367 ms GL_FAST before swipes. */
+static void home_style_card_flat(lv_obj_t *obj, int32_t radius_dp)
+{
+    lv_obj_set_style_bg_color(obj, BLOOM_COLOR_PAPER, 0);
+    lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(obj, BLOOM_COLOR_BORDER_CRISP, 0);
+    lv_obj_set_style_border_width(obj, 1, 0);
+    lv_obj_set_style_radius(obj, radius_dp == BLOOM_RADIUS_PILL ? LV_RADIUS_CIRCLE : epd_ui_px(radius_dp), 0);
+    lv_obj_set_style_shadow_width(obj, 0, 0);
+}
+
+static void home_render_app_tile(home_state_t *home, lv_obj_t *parent, unsigned item_idx,
                                  int x, int y, int cell_w, int cell_h)
 {
     const ui_home_item_t *it = &home->layout.items[item_idx];
@@ -1434,16 +1500,15 @@ static void home_render_app_tile(home_state_t *home, unsigned item_idx,
     int squircle = LV_MIN(epd_ui_px(110), LV_MIN(cell_w - epd_ui_px(16), cell_h - name_f->line_height - epd_ui_px(16)));
     int icon_s = squircle * 68 / 100;
 
-    lv_obj_t *tile = home_create_box(home->grid_layer, x, y, cell_w, cell_h);
+    lv_obj_t *tile = home_create_box(parent, x, y, cell_w, cell_h);
     lv_obj_set_style_bg_opa(tile, LV_OPA_TRANSP, 0);
     lv_obj_add_flag(tile, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(tile, home_item_event, LV_EVENT_PRESSED, (void *)(uintptr_t)item_idx);
+    lv_obj_add_event_cb(tile, home_item_event, LV_EVENT_PRESSING, (void *)(uintptr_t)item_idx);
     lv_obj_add_event_cb(tile, home_item_event, LV_EVENT_RELEASED, (void *)(uintptr_t)item_idx);
     lv_obj_add_event_cb(tile, home_item_event, LV_EVENT_PRESS_LOST, (void *)(uintptr_t)item_idx);
     lv_obj_add_event_cb(tile, home_item_event, LV_EVENT_SHORT_CLICKED, (void *)(uintptr_t)item_idx);
     lv_obj_add_event_cb(tile, home_item_event, LV_EVENT_LONG_PRESSED, (void *)(uintptr_t)item_idx);
-    if (home->edit_mode)
-        lv_obj_add_event_cb(tile, home_item_event, LV_EVENT_PRESSING, (void *)(uintptr_t)item_idx);
 
     lv_obj_t *plate = home_create_box(tile, (cell_w - squircle) / 2, epd_ui_px(4), squircle, squircle);
     bloom_style_card(plate, BLOOM_RADIUS_CARD);
@@ -1462,7 +1527,7 @@ static void home_render_app_tile(home_state_t *home, unsigned item_idx,
     lv_obj_add_flag(lbl, LV_OBJ_FLAG_GESTURE_BUBBLE);
 }
 
-static void home_render_folder_tile(home_state_t *home, unsigned item_idx,
+static void home_render_folder_tile(home_state_t *home, lv_obj_t *parent, unsigned item_idx,
                                     int x, int y, int w, int h, int cell_w, int cell_h)
 {
     const ui_home_item_t *it = &home->layout.items[item_idx];
@@ -1481,16 +1546,15 @@ static void home_render_folder_tile(home_state_t *home, unsigned item_idx,
     const lv_font_t *name_f = epd_app_font_role(EPD_FONT_SMALL);
     bool is_large = (it->span_x == 2u && it->span_y == 2u);
 
-    lv_obj_t *tile = home_create_box(home->grid_layer, x, y, w, h);
+    lv_obj_t *tile = home_create_box(parent, x, y, w, h);
     lv_obj_set_style_bg_opa(tile, LV_OPA_TRANSP, 0);
     lv_obj_add_flag(tile, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(tile, home_item_event, LV_EVENT_PRESSED, (void *)(uintptr_t)item_idx);
+    lv_obj_add_event_cb(tile, home_item_event, LV_EVENT_PRESSING, (void *)(uintptr_t)item_idx);
     lv_obj_add_event_cb(tile, home_item_event, LV_EVENT_RELEASED, (void *)(uintptr_t)item_idx);
     lv_obj_add_event_cb(tile, home_item_event, LV_EVENT_PRESS_LOST, (void *)(uintptr_t)item_idx);
     lv_obj_add_event_cb(tile, home_item_event, LV_EVENT_SHORT_CLICKED, (void *)(uintptr_t)item_idx);
     lv_obj_add_event_cb(tile, home_item_event, LV_EVENT_LONG_PRESSED, (void *)(uintptr_t)item_idx);
-    if (home->edit_mode)
-        lv_obj_add_event_cb(tile, home_item_event, LV_EVENT_PRESSING, (void *)(uintptr_t)item_idx);
 
     if (!is_large)
     {
@@ -1547,12 +1611,14 @@ static void home_render_folder_tile(home_state_t *home, unsigned item_idx,
             int sy = oy + (int)(i / 3) * (slot_s + gap_y);
             lv_obj_t *btn = home_create_box(plate, sx, sy, slot_s, slot_s);
             lv_obj_set_style_bg_opa(btn, LV_OPA_TRANSP, 0);
-            lv_obj_set_style_bg_color(btn, BLOOM_COLOR_SURFACE_MID, LV_STATE_PRESSED);
-            lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, LV_STATE_PRESSED);
             lv_obj_set_style_radius(btn, epd_ui_px(BLOOM_RADIUS_CTRL), 0);
             if (folder_direct)
             {
                 lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
+                lv_obj_add_event_cb(btn, home_screen_touch, LV_EVENT_PRESSED, NULL);
+                lv_obj_add_event_cb(btn, home_screen_touch, LV_EVENT_PRESSING, NULL);
+                lv_obj_add_event_cb(btn, home_screen_touch, LV_EVENT_RELEASED, NULL);
+                lv_obj_add_event_cb(btn, home_screen_touch, LV_EVENT_PRESS_LOST, NULL);
                 lv_obj_add_event_cb(btn, home_direct_app_click, LV_EVENT_SHORT_CLICKED, (void *)members[i]->id);
                 lv_obj_add_event_cb(btn, home_item_event, LV_EVENT_LONG_PRESSED, (void *)(uintptr_t)item_idx);
             }
@@ -1571,11 +1637,15 @@ static void home_render_folder_tile(home_state_t *home, unsigned item_idx,
             int sx = ox + 2 * (slot_s + gap_x);
             int sy = oy + 2 * (slot_s + gap_y);
             lv_obj_t *cluster = home_create_box(plate, sx, sy, slot_s, slot_s);
-            bloom_style_card_white(cluster, BLOOM_RADIUS_CTRL);
+            home_style_card_flat(cluster, BLOOM_RADIUS_CTRL);
             lv_obj_set_style_border_color(cluster, BLOOM_COLOR_BORDER_CRISP, 0);
             if (folder_direct)
             {
                 lv_obj_add_flag(cluster, LV_OBJ_FLAG_CLICKABLE);
+                lv_obj_add_event_cb(cluster, home_screen_touch, LV_EVENT_PRESSED, NULL);
+                lv_obj_add_event_cb(cluster, home_screen_touch, LV_EVENT_PRESSING, NULL);
+                lv_obj_add_event_cb(cluster, home_screen_touch, LV_EVENT_RELEASED, NULL);
+                lv_obj_add_event_cb(cluster, home_screen_touch, LV_EVENT_PRESS_LOST, NULL);
                 lv_obj_add_event_cb(cluster, home_item_event, LV_EVENT_SHORT_CLICKED, (void *)(uintptr_t)item_idx);
                 lv_obj_add_event_cb(cluster, home_item_event, LV_EVENT_LONG_PRESSED, (void *)(uintptr_t)item_idx);
             }
@@ -1603,7 +1673,7 @@ static void home_render_folder_tile(home_state_t *home, unsigned item_idx,
     }
 }
 
-static void home_render_widget_tile(home_state_t *home, unsigned item_idx,
+static void home_render_widget_tile(home_state_t *home, lv_obj_t *parent, unsigned item_idx,
                                     int x, int y, int w, int h)
 {
     const ui_home_item_t *it = &home->layout.items[item_idx];
@@ -1614,18 +1684,17 @@ static void home_render_widget_tile(home_state_t *home, unsigned item_idx,
     const lv_font_t *cap_f = epd_app_font_role(EPD_FONT_CAPTION);
 
     int card_h = LV_MAX(epd_ui_px(120), h - epd_ui_px(12));
-    lv_obj_t *card = home_create_box(home->grid_layer, x, y + epd_ui_px(4), w, card_h);
-    bloom_style_card(card, it->span_x >= 4u || it->span_y >= 2u ? BLOOM_RADIUS_SHEET : BLOOM_RADIUS_CARD);
+    lv_obj_t *card = home_create_box(parent, x, y + epd_ui_px(4), w, card_h);
+    home_style_card_flat(card, it->span_x >= 4u || it->span_y >= 2u ? BLOOM_RADIUS_SHEET : BLOOM_RADIUS_CARD);
     home_style_border(card, home->moving_idx == (int)item_idx);
     lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(card, home_item_event, LV_EVENT_PRESSED, (void *)(uintptr_t)item_idx);
+    lv_obj_add_event_cb(card, home_item_event, LV_EVENT_PRESSING, (void *)(uintptr_t)item_idx);
     lv_obj_add_event_cb(card, home_item_event, LV_EVENT_RELEASED, (void *)(uintptr_t)item_idx);
     lv_obj_add_event_cb(card, home_item_event, LV_EVENT_PRESS_LOST, (void *)(uintptr_t)item_idx);
     lv_obj_add_event_cb(card, home_item_event, LV_EVENT_SHORT_CLICKED, (void *)(uintptr_t)item_idx);
     lv_obj_add_event_cb(card, home_item_event, LV_EVENT_LONG_PRESSED, (void *)(uintptr_t)item_idx);
     lv_obj_add_event_cb(card, home_press_bar_draw, LV_EVENT_DRAW_MAIN_END, NULL);
-    if (home->edit_mode)
-        lv_obj_add_event_cb(card, home_item_event, LV_EVENT_PRESSING, (void *)(uintptr_t)item_idx);
 
     int pad = epd_ui_px(20);
 
@@ -1699,12 +1768,14 @@ static void home_render_widget_tile(home_state_t *home, unsigned item_idx,
         {
             lv_obj_t *bt = home_create_box(card, bx + (int)b * (btn_s + btn_gap), (card_h - btn_s) / 2, btn_s, btn_s);
             lv_obj_set_style_bg_opa(bt, LV_OPA_TRANSP, 0);
-            lv_obj_set_style_bg_color(bt, BLOOM_COLOR_SURFACE_MID, LV_STATE_PRESSED);
-            lv_obj_set_style_bg_opa(bt, LV_OPA_COVER, LV_STATE_PRESSED);
             lv_obj_set_style_radius(bt, epd_ui_px(BLOOM_RADIUS_CTRL), 0);
             if (media_direct)
             {
                 lv_obj_add_flag(bt, LV_OBJ_FLAG_CLICKABLE);
+                lv_obj_add_event_cb(bt, home_screen_touch, LV_EVENT_PRESSED, NULL);
+                lv_obj_add_event_cb(bt, home_screen_touch, LV_EVENT_PRESSING, NULL);
+                lv_obj_add_event_cb(bt, home_screen_touch, LV_EVENT_RELEASED, NULL);
+                lv_obj_add_event_cb(bt, home_screen_touch, LV_EVENT_PRESS_LOST, NULL);
                 lv_obj_add_event_cb(bt, home_media_btn_click, LV_EVENT_SHORT_CLICKED, (void *)(uintptr_t)mcmds[b]);
             }
             else
@@ -1715,6 +1786,7 @@ static void home_render_widget_tile(home_state_t *home, unsigned item_idx,
             lv_obj_set_size(ic, epd_ui_px(36), epd_ui_px(36));
             lv_image_set_inner_align(ic, LV_IMAGE_ALIGN_CONTAIN);
             lv_obj_center(ic);
+            if (b == 1) home->media_play_icon = ic;
         }
 
         int tx = pad + badge_s + epd_ui_px(16);
@@ -1730,6 +1802,8 @@ static void home_render_widget_tile(home_state_t *home, unsigned item_idx,
         lv_obj_t *t2 = label_create(card, martist, tx, ty + body_f->line_height + epd_ui_px(8), tw, cap_f);
         lv_obj_set_style_text_color(t2, BLOOM_COLOR_INK_SUB, 0);
         lv_obj_remove_flag(t2, LV_OBJ_FLAG_CLICKABLE);
+        home->media_title_lbl = t1;
+        home->media_artist_lbl = t2;
         return;
     }
 
@@ -1927,7 +2001,7 @@ static void home_render_widget_tile(home_state_t *home, unsigned item_idx,
         return;
     }
 
-    /* Metric / Actions / Canvas Default Template (Weather 2x1, Words 2x1, etc.) */
+    /* Metric / Actions / Canvas Default Template (Weather 2x1, etc.) */
     int emb_s = epd_ui_px(44);
     lv_obj_t *emb = home_create_box(card, w - pad - emb_s, epd_ui_px(16), emb_s, emb_s);
     lv_obj_set_style_bg_opa(emb, LV_OPA_TRANSP, 0);
@@ -1992,7 +2066,9 @@ static void home_rebuild_grid_for_drag(home_state_t *home)
 {
     if (!home || !current || !current->screen || !home->grid_layer) return;
     home_release_canvases(home);
+    home_invalidate_page_cache(home);
     home->clock_time_lbl = home->clock_date_lbl = home->clock_bat_lbl = NULL;
+    home->media_play_icon = home->media_title_lbl = home->media_artist_lbl = NULL;
     home->drag_highlight = NULL;
     lv_obj_clean(home->grid_layer);
 
@@ -2023,11 +2099,11 @@ static void home_rebuild_grid_for_drag(home_state_t *home)
         int ih = (int)it->span_y * cell_h + ((int)it->span_y - 1) * gap;
 
         if (it->kind == UI_HOME_ITEM_APP)
-            home_render_app_tile(home, i, ix, iy, cell_w, cell_h);
+            home_render_app_tile(home, home->grid_layer, i, ix, iy, cell_w, cell_h);
         else if (it->kind == UI_HOME_ITEM_FOLDER)
-            home_render_folder_tile(home, i, ix, iy, iw, ih, cell_w, cell_h);
+            home_render_folder_tile(home, home->grid_layer, i, ix, iy, iw, ih, cell_w, cell_h);
         else if (it->kind == UI_HOME_ITEM_WIDGET)
-            home_render_widget_tile(home, i, ix, iy, iw, ih);
+            home_render_widget_tile(home, home->grid_layer, i, ix, iy, iw, ih);
     }
 
     int width = lv_obj_get_width(current->screen);
@@ -2039,6 +2115,123 @@ static void home_rebuild_grid_for_drag(home_state_t *home)
     unsigned pages = LV_MAX((unsigned)home->layout.page_count, home->page + 1u);
     home_render_pager(home, width, pager_y, pager_h, pages);
     if (home->drag_ghost) lv_obj_move_foreground(home->drag_ghost);
+}
+
+/* Build a single page container inside grid_layer. When hidden == true (idle
+ * pre-warm), invalidation is suppressed while setting HIDDEN so background
+ * pre-warming causes zero EPD redraws and makes subsequent page flips < 1 ms. */
+static void home_build_page_layer(home_state_t *home, unsigned page, bool hidden)
+{
+    if (!home || !current || !current->screen || !home->grid_layer ||
+        page >= UI_HOME_MAX_PAGES || home->page_built[page])
+        return;
+
+    int width = lv_obj_get_width(current->screen);
+    int grid_h = home->grid_h > 0 ? home->grid_h : lv_obj_get_height(home->grid_layer);
+    lv_display_t *disp = lv_display_get_default();
+    if (hidden && disp) lv_display_enable_invalidation(disp, false);
+    lv_obj_t *layer = home_create_box(home->grid_layer, 0, 0, width, grid_h);
+    lv_obj_set_style_bg_opa(layer, LV_OPA_TRANSP, 0);
+    lv_obj_remove_flag(layer, LV_OBJ_FLAG_CLICKABLE);
+    if (hidden) lv_obj_add_flag(layer, LV_OBJ_FLAG_HIDDEN);
+    if (hidden && disp) lv_display_enable_invalidation(disp, true);
+
+    home->page_layers[page] = layer;
+    home->page_built[page] = true;
+
+    int x0 = home->grid_x0;
+    int cell_w = home->grid_cell_w;
+    int cell_h = home->grid_cell_h;
+    int gap = home->grid_gap;
+    int rows = home->grid_rows;
+
+    /* Subtle clickable cell guides when moving an item in Edit Mode */
+    if (home->moving_idx >= 0)
+    {
+        for (unsigned r = 0; r < (unsigned)rows; ++r)
+        {
+            for (unsigned c = 0; c < UI_HOME_COLS; ++c)
+            {
+                int cx = x0 + (int)c * (cell_w + gap);
+                int cy = (int)r * (cell_h + gap);
+                lv_obj_t *cell = home_create_box(layer, cx + epd_ui_px(14), cy + epd_ui_px(4),
+                                                 cell_w - epd_ui_px(28), cell_h - epd_ui_px(36));
+                lv_obj_set_style_bg_color(cell, BLOOM_COLOR_PAPER, 0);
+                lv_obj_set_style_bg_opa(cell, LV_OPA_COVER, 0);
+                lv_obj_set_style_border_width(cell, 1, 0);
+                lv_obj_set_style_border_color(cell, BLOOM_COLOR_BORDER_CRISP, 0);
+                lv_obj_set_style_radius(cell, epd_ui_px(BLOOM_RADIUS_CARD), 0);
+                lv_obj_add_flag(cell, LV_OBJ_FLAG_CLICKABLE);
+                int cell_code = HOME_ACT_CELL_BASE - (int)(r * UI_HOME_COLS + c);
+                lv_obj_add_event_cb(cell, home_simple_action, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)cell_code);
+            }
+        }
+    }
+
+    for (unsigned i = 0; i < home->layout.item_count; ++i)
+    {
+        const ui_home_item_t *it = &home->layout.items[i];
+        if (it->page != page) continue;
+        if (it->row >= (unsigned)rows) continue;
+        int ix = x0 + (int)it->col * (cell_w + gap);
+        int iy = (int)it->row * (cell_h + gap);
+        int iw = (int)it->span_x * cell_w + ((int)it->span_x - 1) * gap;
+        int ih = (int)it->span_y * cell_h + ((int)it->span_y - 1) * gap;
+
+        if (it->kind == UI_HOME_ITEM_APP)
+            home_render_app_tile(home, layer, i, ix, iy, cell_w, cell_h);
+        else if (it->kind == UI_HOME_ITEM_FOLDER)
+            home_render_folder_tile(home, layer, i, ix, iy, iw, ih, cell_w, cell_h);
+        else if (it->kind == UI_HOME_ITEM_WIDGET)
+            home_render_widget_tile(home, layer, i, ix, iy, iw, ih);
+    }
+
+    /* Pre-compute child layout (e.g. lv_obj_center on icons) immediately so
+     * unhiding this page later requires zero layout pass or extra invalidation. */
+    lv_obj_update_layout(layer);
+}
+
+/* Instant zero-I/O page switch using cached per-page containers inside grid_layer. */
+static void home_switch_page(home_state_t *home, unsigned prev_page)
+{
+    if (!home || !current || !current->screen || !home->grid_layer ||
+        home->grid_cell_w <= 0 || home->grid_cell_h <= 0 || home->moving_idx >= 0)
+    {
+        home_rebuild(home);
+        return;
+    }
+    home_press_clear(home, false);
+    home->deferred_act = 0;
+    if (current) current->popup_previous_focus = NULL;
+
+    if (prev_page < UI_HOME_MAX_PAGES && home->page_layers[prev_page] &&
+        lv_obj_is_valid(home->page_layers[prev_page]))
+        lv_obj_add_flag(home->page_layers[prev_page], LV_OBJ_FLAG_HIDDEN);
+
+    if (home->page < UI_HOME_MAX_PAGES)
+    {
+        if (!home->page_built[home->page])
+            home_build_page_layer(home, home->page, false);
+        else if (home->page_layers[home->page] && lv_obj_is_valid(home->page_layers[home->page]))
+            lv_obj_remove_flag(home->page_layers[home->page], LV_OBJ_FLAG_HIDDEN);
+    }
+
+    if (home->clock_dirty && home->clock_time_lbl && lv_obj_is_visible(home->clock_time_lbl))
+        home_update_clock_widget(home);
+
+    int width = lv_obj_get_width(current->screen);
+    int bottom = ui_shell_content_bottom();
+    int dock_h = epd_ui_px(112);
+    int dock_y = bottom - epd_ui_px(24) - dock_h;
+    int pager_h = epd_ui_px(14);
+    int pager_y = dock_y - epd_ui_px(18) - pager_h;
+    home_render_pager(home, width, pager_y, pager_h, home->layout.page_count ? home->layout.page_count : 1u);
+
+    /* Invalidate the full screen (matching drv_epic's full-screen ow_area) so
+     * LVGL merges grid_layer + home_pager into ONE fast overwrite EPIC pass
+     * (~175 ms vs ~340 ms for partial y=60..1063); the EPD shadow-buffer diff
+     * still skips unchanged status-bar and Dock pixels on the physical panel. */
+    lv_obj_invalidate(current->screen);
 }
 
 /* ==================== Main Page Rebuild ==================== */
@@ -2065,6 +2258,7 @@ static void home_rebuild(home_state_t *home)
     int x0 = margin + (grid_w - ((int)UI_HOME_COLS * cell_w + ((int)UI_HOME_COLS - 1) * gap)) / 2;
     home->grid_x0 = x0;
     home->grid_top_y = top_y;
+    home->grid_h = grid_h;
     home->grid_cell_w = cell_w;
     home->grid_cell_h = cell_h;
     home->grid_gap = gap;
@@ -2073,47 +2267,8 @@ static void home_rebuild(home_state_t *home)
     lv_obj_set_pos(home->grid_layer, 0, top_y);
     lv_obj_set_size(home->grid_layer, width, grid_h);
 
-    /* Subtle clickable cell guides when moving an item in Edit Mode */
-    if (home->moving_idx >= 0)
-    {
-        for (unsigned r = 0; r < (unsigned)rows; ++r)
-        {
-            for (unsigned c = 0; c < UI_HOME_COLS; ++c)
-            {
-                int cx = x0 + (int)c * (cell_w + gap);
-                int cy = (int)r * (cell_h + gap);
-                lv_obj_t *cell = home_create_box(home->grid_layer, cx + epd_ui_px(14), cy + epd_ui_px(4),
-                                                 cell_w - epd_ui_px(28), cell_h - epd_ui_px(36));
-                lv_obj_set_style_bg_color(cell, BLOOM_COLOR_PAPER, 0);
-                lv_obj_set_style_bg_opa(cell, LV_OPA_COVER, 0);
-                lv_obj_set_style_border_width(cell, 1, 0);
-                lv_obj_set_style_border_color(cell, BLOOM_COLOR_BORDER_CRISP, 0);
-                lv_obj_set_style_radius(cell, epd_ui_px(BLOOM_RADIUS_CARD), 0);
-                lv_obj_add_flag(cell, LV_OBJ_FLAG_CLICKABLE);
-                int cell_code = HOME_ACT_CELL_BASE - (int)(r * UI_HOME_COLS + c);
-                lv_obj_add_event_cb(cell, home_simple_action, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)cell_code);
-            }
-        }
-    }
-
-    /* Render visible page items */
-    for (unsigned i = 0; i < home->layout.item_count; ++i)
-    {
-        const ui_home_item_t *it = &home->layout.items[i];
-        if (it->page != home->page) continue;
-        if (it->row >= (unsigned)rows) continue;
-        int ix = x0 + (int)it->col * (cell_w + gap);
-        int iy = (int)it->row * (cell_h + gap);
-        int iw = (int)it->span_x * cell_w + ((int)it->span_x - 1) * gap;
-        int ih = (int)it->span_y * cell_h + ((int)it->span_y - 1) * gap;
-
-        if (it->kind == UI_HOME_ITEM_APP)
-            home_render_app_tile(home, i, ix, iy, cell_w, cell_h);
-        else if (it->kind == UI_HOME_ITEM_FOLDER)
-            home_render_folder_tile(home, i, ix, iy, iw, ih, cell_w, cell_h);
-        else if (it->kind == UI_HOME_ITEM_WIDGET)
-            home_render_widget_tile(home, i, ix, iy, iw, ih);
-    }
+    /* Render active page into its cached per-page container (other pages pre-warm when idle) */
+    home_build_page_layer(home, home->page, false);
 
     /* Capsule Pager Indicator (y = 1050..1064) */
     home_render_pager(home, width, pager_y, pager_h, home->layout.page_count ? home->layout.page_count : 1u);
@@ -2210,6 +2365,7 @@ static void home_rebuild(home_state_t *home)
     home->widget_revision = epd_widget_revision();
     epd_media_t mtmp;
     epd_media_read(&mtmp, &home->media_revision);
+    home->ready = true;
 }
 
 /* ==================== Option A Modal / Bottom Sheet Helper ==================== */
@@ -2992,22 +3148,50 @@ static bool home_selection_valid(home_state_t *home)
            (home_builtin(entry->id) || storage_session_valid(entry->volume, home->selected_session));
 }
 
+static void home_update_media_widget(home_state_t *home)
+{
+    epd_media_t m = {0};
+    uint32_t mrev = 0;
+    bool has_m = epd_media_read(&m, &mrev) && m.app_id[0];
+    if (!home) return;
+    home->media_revision = mrev;
+    if (!home->media_play_icon && !home->media_title_lbl && !home->media_artist_lbl) return;
+    if ((home->media_play_icon && !lv_obj_is_valid(home->media_play_icon)) ||
+        (home->media_title_lbl && !lv_obj_is_valid(home->media_title_lbl)) ||
+        (home->media_artist_lbl && !lv_obj_is_valid(home->media_artist_lbl)))
+    {
+        home->media_play_icon = home->media_title_lbl = home->media_artist_lbl = NULL;
+        return;
+    }
+    if (home->media_play_icon)
+    {
+        const lv_image_dsc_t *src = (has_m && m.playing) ? &ui_icon_pause : &ui_icon_play;
+        if (lv_image_get_src(home->media_play_icon) != src)
+            lv_image_set_src(home->media_play_icon, src);
+    }
+    if (home->media_title_lbl)
+        text_update(home->media_title_lbl,
+                    has_m && m.title[0] ? m.title : epd_get_str(home_widget_music));
+    if (home->media_artist_lbl)
+        text_update(home->media_artist_lbl,
+                    has_m && m.artist[0] ? m.artist : epd_get_str(home_widget_tap_open));
+}
+
 static void home_refresh(bool restore)
 {
     home_state_t *home = home_state();
-    if (!home || storage_changing() || storage_release_requested()) return;
+    if (!home || storage_changing()) return;
     bool changed = home_sources_changed(home);
     uint32_t wrev = epd_widget_revision();
-    epd_media_t mtmp;
-    uint32_t mrev = 0;
-    epd_media_read(&mtmp, &mrev);
 
     if (home->ready && !changed && home->locale_revision == epd_locale_revision() &&
-        home->widget_revision == wrev && home->media_revision == mrev)
+        home->widget_revision == wrev)
     {
         if (restore || home->scale_revision != epd_ui_scale_revision() ||
             home->content_bottom != ui_shell_content_bottom())
             home_rebuild(home);
+        else
+            home_update_media_widget(home);
         return;
     }
 
@@ -3113,22 +3297,55 @@ void home_process(void)
         return;
     }
 
-    epd_media_t mtmp;
-    uint32_t mrev = 0;
-    epd_media_read(&mtmp, &mrev);
-    if (!current->popup && (!home->ready || home_sources_changed(home) ||
-                            home->locale_revision != epd_locale_revision() ||
-                            home->widget_revision != epd_widget_revision() ||
-                            home->media_revision != mrev ||
-                            home->scale_revision != epd_ui_scale_revision() ||
-                            home->content_bottom != ui_shell_content_bottom()))
+    if (!home->ready || (!current->popup && (home_sources_changed(home) ||
+                             home->locale_revision != epd_locale_revision() ||
+                             home->widget_revision != epd_widget_revision() ||
+                             home->scale_revision != epd_ui_scale_revision() ||
+                             home->content_bottom != ui_shell_content_bottom())))
         home_refresh(false);
+    else if (!current->popup)
+    {
+        epd_media_t mtmp;
+        uint32_t mrev = 0;
+        epd_media_read(&mtmp, &mrev);
+        if (home->media_revision != mrev)
+            home_update_media_widget(home);
+    }
 
-    if (!current->popup && home->clock_time_lbl && home->clock_dirty)
+    if (!current->popup && home->clock_time_lbl && home->clock_dirty &&
+        lv_obj_is_visible(home->clock_time_lbl))
     {
         epd_refresh_status_begin();
         home_update_clock_widget(home);
         epd_refresh_status_end();
+    }
+
+    /* Background idle pre-warming of off-screen pages (hidden, 0 invalidation)
+     * so even the very first swipe after boot/resume switches in < 1 ms CPU. */
+    if (!current->popup && !home->edit_mode && home->moving_idx < 0 &&
+        home->ready && home->grid_layer && home->grid_cell_w > 0 &&
+        epd_refresh_idle() && home->layout.page_count > 1u)
+    {
+        unsigned pc = LV_MIN((unsigned)home->layout.page_count, (unsigned)UI_HOME_MAX_PAGES);
+        unsigned target_p = pc;
+        unsigned next_p = (home->page + 1u) < pc ? (home->page + 1u) : 0u;
+        if (!home->page_built[next_p])
+            target_p = next_p;
+        else
+        {
+            for (unsigned p = 0; p < pc; ++p)
+            {
+                if (!home->page_built[p]) { target_p = p; break; }
+            }
+        }
+        if (target_p < pc)
+        {
+            home_build_page_layer(home, target_p, true);
+            for (unsigned p = 0; p < pc; ++p)
+            {
+                if (!home->page_built[p]) { epd_power_notify(); break; }
+            }
+        }
     }
 
     if (current->popup && home->result_serial == current->popup_serial)
@@ -3155,10 +3372,20 @@ bool home_action(int target)
 
     if (target == HOME_ACT_PREV_PAGE || target == HOME_ACT_NEXT_PAGE)
     {
+        unsigned prev_page = home->page;
         if (target == HOME_ACT_NEXT_PAGE && home->page + 1u < home->layout.page_count) ++home->page;
         else if (target == HOME_ACT_PREV_PAGE && home->page > 0) --home->page;
-        saved_home_page = home->page;
-        home_rebuild(home);
+        if (home->page != prev_page)
+        {
+            saved_home_page = home->page;
+            home_switch_page(home, prev_page);
+            /* Single-pass crisp 16-gray GL_FAST over only grid_layer + pager:
+             * avoids DU_FAST -> 350 ms settle -> fast_polish flashing the
+             * previous page's pixels back in solid black, and skips redrawing
+             * the unchanged status bar and bottom Dock. */
+            epd_refresh_clear_fast_polish();
+            epd_refresh_request_interaction();
+        }
         return true;
     }
 
@@ -3541,7 +3768,9 @@ void home_create(lv_obj_t *screen)
     lv_obj_add_flag(screen, LV_OBJ_FLAG_PRESS_LOCK | LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(screen, home_gesture, LV_EVENT_GESTURE, NULL);
     lv_obj_add_event_cb(screen, home_screen_touch, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(screen, home_screen_touch, LV_EVENT_PRESSING, NULL);
     lv_obj_add_event_cb(screen, home_screen_touch, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(screen, home_screen_touch, LV_EVENT_PRESS_LOST, NULL);
     lv_obj_add_event_cb(screen, home_screen_touch, LV_EVENT_LONG_PRESSED, NULL);
 
     home->grid_layer = home_create_box(screen, 0, epd_ui_px(60), WIDTH, epd_ui_px(978));

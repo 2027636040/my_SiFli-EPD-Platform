@@ -142,9 +142,17 @@ static void options(ui_setting_id_t setting, const char *const *labels, const un
 }
 #define BR(key) #key
 #define label(...) ((void)0)
+#define label_create(...) ((void)0)
 #define disable(...) ((void)0)
 #define centered_label(...) ((void)0)
 #define row(...) ((void)0)
+#define choice(...) ((void)0)
+#define books_icon_button(...) ((void)0)
+#define ui_font_title() NULL
+#define ui_font_small() NULL
+enum { BOOK_ICON_MINUS, BOOK_ICON_PLUS, SIZE_DOWN, SIZE_UP, FONTS, WEIGHT, ANTIALIAS, GUIDE_OFF };
+static struct { unsigned displayed_appearance; void *content; } menu;
+static bool font_memory_self_rescue(void) { return false; }
 #include "reader.inc"
 
 /* One unbroken text passage spans multiple 1 KiB layout input records. */
@@ -168,7 +176,7 @@ static void prepare_body(unsigned px)
         uint32_t cp; crf_glyph g;
         unsigned n = utf8_letter(body + i, at - i, &cp);
         measure(px, cp, &g);
-        glyphs[i] = (epd_reader_glyph_t){cp, g.advance_px, n}; i += n;
+        glyphs[i] = (epd_reader_glyph_t){cp, (uint16_t)g.advance_px, (uint16_t)n, (int16_t)g.ofs_x, (uint16_t)g.box_w}; i += n;
     }
 }
 
@@ -208,7 +216,8 @@ static void setup_batch(epd_reader_batch_t *b)
     b->font_size = view.fonts[0]->line_height; b->line_space = view.status.line_space; b->limit = EPD_READER_BATCH;
 }
 
-static void layout_page(epd_reader_batch_t *b, epd_reader_cursor_t start)
+static void layout_page(epd_reader_batch_t *b, epd_reader_cursor_t start,
+                        unsigned *out_first_wrap, unsigned *out_rows)
 {
     unsigned consumed = byte_offset(start);
     memset(&b->page, 0, sizeof(b->page)); b->page.start = b->page.cursor = start; b->page.collect = 1;
@@ -224,25 +233,42 @@ static void layout_page(epd_reader_batch_t *b, epd_reader_cursor_t start)
         CHECK(epd_reader_layout(b) == 0 && b->events);
         CHECK(b->page.done || byte_offset(b->page.cursor) > before);
     }
-    unsigned h = b->font_height, step = h + b->line_space, rows = 1 + (b->height - h) / step;
-    CHECK(byte_offset(b->page.start) == consumed && b->page.count && b->page.count <= rows);
-    CHECK(b->page.eof || b->page.count == rows);
-    for (unsigned i = 0; i < b->page.count; ++i) {
-        const epd_reader_run_t *run = &b->page.runs[i];
-        CHECK(run->x == 0 && run->y == i * step && run->height == h);
-        CHECK(view.status.top + run->y + run->height <= view.status.bottom);
-        CHECK(run->bytes && run->text + run->bytes <= b->page.bytes);
-        unsigned end = consumed + run->bytes, width = 0;
-        CHECK(end <= offsets[RECORDS] && !memcmp(b->page.text + run->text, body + consumed, run->bytes));
-        while (consumed < end) {
-            epd_reader_glyph_t g = glyphs[consumed];
-            CHECK(g.bytes && g.bytes <= end - consumed);
-            width += g.width; consumed += g.bytes;
+    unsigned h = b->font_height, step = h + b->line_space, max_rows = 1 + (b->height - h) / step;
+    CHECK(byte_offset(b->page.start) == consumed && b->page.count);
+    unsigned row_count = 0, first_wrap = 0;
+    for (unsigned i = 0; i < b->page.count; ) {
+        unsigned line_y = row_count * step;
+        unsigned line_bytes = 0, prev_right = 0;
+        CHECK(b->page.runs[i].y == line_y && b->page.runs[i].x == 0);
+        /* W3C CLREQ: wrapped lines must never start with fullwidth stop/colon. */
+        if (row_count > 0) {
+            uint32_t first_cp = glyphs[consumed].letter;
+            CHECK(first_cp != 0x3002u && first_cp != 0xFF0Cu && first_cp != 0xFF1Au);
         }
-        CHECK(run->width == width && view.status.margin + run->x + width <= (unsigned)view.font_area.width - view.status.margin);
-        CHECK(end == offsets[RECORDS] || width + glyphs[end].width > b->width);
+        while (i < b->page.count && b->page.runs[i].y == line_y) {
+            const epd_reader_run_t *run = &b->page.runs[i];
+            CHECK(run->height == h && view.status.top + run->y + run->height <= view.status.bottom);
+            CHECK(run->bytes && run->text + run->bytes <= b->page.bytes);
+            CHECK(run->x >= prev_right);
+            CHECK(view.status.margin + run->x + run->width <= (unsigned)view.font_area.width - view.status.margin);
+            unsigned end = consumed + run->bytes;
+            CHECK(end <= offsets[RECORDS] && !memcmp(b->page.text + run->text, body + consumed, run->bytes));
+            while (consumed < end) {
+                epd_reader_glyph_t g = glyphs[consumed];
+                CHECK(g.bytes && g.bytes <= end - consumed);
+                consumed += g.bytes;
+            }
+            line_bytes += run->bytes;
+            prev_right = run->x + run->width;
+            ++i;
+        }
+        if (row_count == 0) first_wrap = line_bytes;
+        ++row_count;
     }
+    CHECK(row_count && row_count <= max_rows && (b->page.eof || row_count == max_rows));
     CHECK(byte_offset(b->page.cursor) == consumed);
+    if (out_first_wrap) *out_first_wrap = first_wrap;
+    if (out_rows) *out_rows = row_count;
 }
 
 static unsigned paginate(unsigned spacing, unsigned edge)
@@ -253,8 +279,9 @@ static unsigned paginate(unsigned spacing, unsigned edge)
     CHECK(b.height == 1114);
     unsigned pages = 0, first_wrap = 0;
     do {
-        layout_page(&b, b.page.cursor);
-        if (!pages) first_wrap = b.page.runs[0].bytes;
+        unsigned line0 = 0;
+        layout_page(&b, b.page.cursor, &line0, NULL);
+        if (!pages) first_wrap = line0;
         ++pages;
     } while (!b.page.eof);
     unsigned consumed = byte_offset(b.page.cursor), step = b.font_height + b.line_space;
@@ -274,11 +301,12 @@ static void check_rotation(unsigned spacing, unsigned edge)
     unsigned tall_key = view.layout;
     setup_batch(&b);
     CHECK(b.height == 1114);
-    layout_page(&b, (epd_reader_cursor_t){0, 0});
+    layout_page(&b, (epd_reader_cursor_t){0, 0}, NULL, NULL);
     epd_reader_cursor_t anchor = b.page.cursor;
     CHECK(!b.page.eof && byte_offset(anchor) > 0);
-    layout_page(&b, anchor);
-    unsigned tall_wrap = b.page.runs[0].bytes, tall_rows = b.page.count, tall_end = byte_offset(b.page.cursor);
+    unsigned tall_wrap = 0, tall_rows = 0;
+    layout_page(&b, anchor, &tall_wrap, &tall_rows);
+    unsigned tall_end = byte_offset(b.page.cursor);
 
     static const reader_geometry_t *const areas[] = {&landscape, &portrait};
     static const unsigned heights[] = {582, 1114};
@@ -293,16 +321,17 @@ static void check_rotation(unsigned spacing, unsigned edge)
         CHECK(view.fonts[0]->line_height == size && view.metrics[0].line_height == height);
         setup_batch(&b);
         CHECK(b.height == heights[i]);
-        layout_page(&b, anchor);
+        unsigned cur_wrap = 0, cur_rows = 0;
+        layout_page(&b, anchor, &cur_wrap, &cur_rows);
         if (!i) {
             wide_key = view.layout;
-            CHECK(wide_key != tall_key && b.page.runs[0].bytes > tall_wrap && b.page.count < tall_rows);
+            CHECK(wide_key != tall_key && cur_wrap > tall_wrap && cur_rows < tall_rows);
         } else {
-            CHECK(view.layout == tall_key && b.page.runs[0].bytes == tall_wrap && b.page.count == tall_rows);
+            CHECK(view.layout == tall_key && cur_wrap == tall_wrap && cur_rows == tall_rows);
             CHECK(byte_offset(b.page.cursor) == tall_end);
         }
     }
-    while (!b.page.eof) layout_page(&b, b.page.cursor);
+    while (!b.page.eof) layout_page(&b, b.page.cursor, NULL, NULL);
     CHECK(byte_offset(b.page.cursor) == offsets[RECORDS]);
     printf("PASS rotate 684x1114 -> 1216x582 -> 684x1114: font=%u px anchor=%u:%u keys=%08x/%08x/%08x\n",
            size, anchor.record, anchor.byte, tall_key, wide_key, view.layout);

@@ -48,7 +48,7 @@ static void driver_stats_checks(void)
     request(128, 10, EPD_DRAW_MODE_INPUT);
     CHECK(!request_input_pixels && mixed[at(0)] == 0x70 && mixed[at(128)] == 0x7a);
     drain();
-    CHECK(panel_stats.gc == 1 && panel_stats.frame_count + panel_stats.skipped_frames == 44);
+    CHECK(panel_stats.gc == 1 && panel_stats.frame_count + panel_stats.skipped_frames == 58);
     CHECK(mixed[at(0)] == 0 && mixed[at(128)] == 0xaa && mixed[at(64)] == 0x77);
 
     /* Last EOF failure preserves the last successful timing snapshot. */
@@ -62,7 +62,7 @@ static void driver_stats_checks(void)
     overflow_complete_at = 0;
     unsigned ons = power_ons, offs = power_offs;
     request(384, 5, EPD_DRAW_MODE_INPUT); drain();
-    CHECK(panel_stats.gc == 2 && panel_stats.frame_count + panel_stats.skipped_frames == 85 && panel_stats.errors == 2);
+    CHECK(panel_stats.gc == 2 && panel_stats.frame_count + panel_stats.skipped_frames == 99 && panel_stats.errors == 2);
     CHECK(panel_stats.timing.poweron <= 17 && panel_stats.timing.poweroff == 0);
     CHECK(power_ons == ons + 1 && power_offs == offs + 1);
     CHECK(panel_stats.timing.scan == panel_stats.frame_count * 7);

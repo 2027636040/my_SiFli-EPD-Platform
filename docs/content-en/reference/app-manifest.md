@@ -17,11 +17,11 @@ The source-manifest fields specified on this page are published alongside a mach
   "id": "myapp",
   "version": 1,
   "data_version": 1,
-  "name": "My App",
+  "name": "Demo App",
   "default_locale": "en_us",
   "localized_names": {
-    "en_us": "My App",
-    "zh_cn": "我的应用"
+    "en_us": "Demo App",
+    "zh_cn": "演示应用"
   },
   "background": false,
   "settings": false,

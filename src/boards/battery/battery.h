@@ -93,6 +93,22 @@ typedef struct
  * with the corresponding charge/percentage validity flags left false. */
 void battery_get_snapshot(battery_snapshot_t *out);
 
+/* Unplugged active continuous low-battery soft shutdown threshold (mV). */
+#define BATTERY_LOW_SHUTDOWN_MV 3450u
+/* Unplugged cold-boot / sleep-wake critical lockout threshold (mV):
+ * below this threshold, refuse to boost TPS65185 HV rails and enter Hibernate. */
+#define BATTERY_CRITICAL_BOOT_MV 3400u
+
+/* True once unplugged runtime sampling confirms continuous voltage <= BATTERY_LOW_SHUTDOWN_MV.
+ * Clears automatically if USB power is attached or voltage recovers above hysteresis. */
+bool battery_low_shutdown_requested(void);
+
+/* Synchronous one-shot hardware probe safe before battery_init() or while the
+ * battery worker is suspended in system sleep. Reads USB_DET and the median of
+ * three bat1 ADC samples. Returns true only when unplugged with a valid reading
+ * strictly below BATTERY_CRITICAL_BOOT_MV. */
+bool battery_probe_critical_low(uint32_t *out_mv, bool *out_usb);
+
 #ifdef __cplusplus
 }
 #endif

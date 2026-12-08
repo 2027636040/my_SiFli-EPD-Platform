@@ -1,11 +1,11 @@
 ---
 title: "Your First Dynamic App"
-description: "Create a Dynamic App from the hello template with epd_dev.py init, dissect app.json, page lifecycles, UI scaling, and Cold-State Checkpoint recovery file by file, and verify it on a live device."
+description: "Create a Dynamic App from the managed template with epd_dev.py init, dissect app.json, page lifecycles, UI scaling, and Cold-State Checkpoint recovery file by file, and verify it on a live device."
 ---
 
 # Your First Dynamic App
 
-Built around the minimal official `hello` template, this tutorial walks you through scaffolding, dissecting, building, and running your first SiFli-EPD-Platform Dynamic App end to end. Every command works identically in both the standalone Portable App SDK (`epd-app-sdk`) and a full platform repository checkout.
+Built around the official `managed` template, this tutorial walks you through scaffolding, dissecting, building, and running your first SiFli-EPD-Platform Dynamic App end to end. Every command works identically in both the standalone Portable App SDK (`epd-app-sdk`) and a full platform repository checkout.
 
 ## Prerequisites
 
@@ -17,7 +17,7 @@ Built around the minimal official `hello` template, this tutorial walks you thro
 From the `epd-app-sdk` directory (or the platform repository root), run:
 
 ```powershell
-python tools/epd_dev.py init demo --template hello --name "Demo App" --dir "C:/work/epd-demo"
+python tools/epd_dev.py init demo --template managed --name "Demo App" --dir "C:/work/epd-demo"
 ```
 
 The generated project layout looks like this:
@@ -30,9 +30,11 @@ C:/work/epd-demo/
 ├── SConscript         # Source file and i18n asset collection script
 ├── rtconfig.py        # Inherited firmware compiler configuration
 ├── i18n/strings.json  # Bilingual Chinese/English UI string table
-├── assets/            # App icon and license provenance (icon.png, icon.svg, icon.source.json, icon.LICENSE.txt)
-├── hello.c            # Main page, detail subpage, scale reflow, and touch interaction
-└── hello_state.c/.h   # Optional tap-counter persistence (Cold-State Checkpoint)
+├── assets/            # App icon and license provenance (icon.png, icon.source.json, icon.LICENSE.txt)
+├── app_id.h           # Application ID macro
+├── app_main.c         # Main page, scale reflow, and managed task interaction
+├── demo_state.c/.h    # Lightweight state persistence (Cold-State Checkpoint)
+└── managed_job.c/.h   # Managed asynchronous operations and resource quotas
 ```
 
 ## Step 2: Understand the Core Files
@@ -76,7 +78,7 @@ Every internal symbol omitted from `global` is hidden as module-local, preventin
 
 ### 3. Page Entry & Lifecycle (Minimal Skeleton)
 
-The skeleton below condenses the standard Dynamic App page message loop and entry point (the template's full `hello.c` uses the default page header paired with `epd_app_back_button()` and calls `hello_state_open(&model)` inside `app_main()` before registering the page to restore its Cold-State Checkpoint):
+The skeleton below condenses the standard Dynamic App page message loop and entry point (the template's full `app_main.c` pairs with `demo_state.c` and `managed_job.c` to restore its Cold-State Checkpoint and coordinate managed tasks):
 
 ```c
 #include <stdint.h>
@@ -119,7 +121,7 @@ static void main_page_msg(gui_app_msg_type_t type, void *param)
 int app_main(intent_t intent)
 {
     (void)intent;
-    /* When using a persistent checkpoint, call hello_state_open(&model) here first */
+    /* When using a persistent checkpoint, register and restore your state model here first */
     return gui_app_regist_msg_handler_ext("demo", main_page_msg, NULL, sizeof(demo_page_t));
 }
 ```
@@ -150,9 +152,9 @@ python tools/epd_dev.py push "C:/work/epd-demo/output/demo.sap" `
 
 On-device verification checklist:
 - Confirm the **Demo App** icon appears on the home screen and tap it to enter the main page;
-- Tap **Count a tap** (**点击计数**) to verify immediate counter refreshes, and tap **Open detail page** (**进入子页面**) plus the top-left back button to verify multi-page navigation;
+- Trigger the managed async task to observe status updates and refreshes, and tap the top-left back button to verify navigation;
 - Change the UI scale under **Settings → Display & Frontlight → UI Scale** or switch between Chinese and English under **Settings → General & Time → Language**, return to the app, and confirm non-overlapping layout reflow and live language switching;
-- Exit and reopen the app to confirm the tap count is restored via its Cold-State Checkpoint (for the full checkpoint protocol, see [Managed Async Operations & Cold State](managed-operations.md)).
+- Exit and reopen the app to confirm state is restored via its Cold-State Checkpoint (for the full checkpoint protocol, see [Managed Async Operations & Cold State](managed-operations.md)).
 
 ## Next Steps
 

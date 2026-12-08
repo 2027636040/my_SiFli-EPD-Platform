@@ -703,7 +703,7 @@ static void viewer_refresh_cb(lv_event_t *event)
 {
     viewer_t *page = lv_event_get_user_data(event);
     viewer_bar_set(page, false);
-    epd_app_request_full_refresh();
+    epd_app_request_clean_full_refresh();
 }
 
 static void viewer_del_cb(lv_event_t *event)

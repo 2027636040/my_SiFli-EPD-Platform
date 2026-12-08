@@ -65,6 +65,7 @@ typedef struct
 void epd_app_status(epd_app_status_t *status);
 void epd_app_set_recent_reading(const char *title, int percent);
 void epd_app_request_full_refresh(void);
+void epd_app_request_clean_full_refresh(void);
 bool epd_app_open_text_settings(void);
 bool epd_app_open_font_install(void);
 bool epd_app_open_reading_fonts(void);

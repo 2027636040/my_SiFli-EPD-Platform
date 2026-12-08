@@ -111,8 +111,8 @@ def cmd_init(args):
 
     # Always write a portable SConstruct supporting EPD_SDK and PLATFORM_ROOT.
     sconstruct = target / 'SConstruct'
-    if (sdk / 'templates/hello/SConstruct').is_file():
-        shutil.copyfile(sdk / 'templates/hello/SConstruct', sconstruct)
+    if (sdk / 'templates/managed/SConstruct').is_file():
+        shutil.copyfile(sdk / 'templates/managed/SConstruct', sconstruct)
     elif (sdk / 'docs/examples/ai_summary/SConstruct').is_file():
         shutil.copyfile(sdk / 'docs/examples/ai_summary/SConstruct', sconstruct)
     else:
@@ -805,7 +805,7 @@ def main():
     p_init = sub.add_parser('init', help='Create a new app project from a template')
     p_init.add_argument('id', help='1-7 char lowercase app ID')
     p_init.add_argument('--dir', required=True, help='Destination project directory')
-    p_init.add_argument('--template', default='hello', choices=('hello', 'cfgdemo', 'managed', 'ai'))
+    p_init.add_argument('--template', default='managed', choices=('managed', 'ai'))
     p_init.add_argument('--name', help='Optional display name')
     p_init.add_argument('--sdk', help='Path to epd-app-sdk or platform repo')
     p_init.set_defaults(func=cmd_init)

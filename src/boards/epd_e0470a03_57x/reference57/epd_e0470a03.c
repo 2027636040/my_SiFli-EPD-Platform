@@ -283,17 +283,59 @@ static void epd_stats(int argc, char **argv)
 MSH_CMD_EXPORT(epd_stats, read or reset panel completion statistics);
 
 static void power_off(void);
+#ifdef BSP_USING_LCDC
+static void epd_wave_rescan(bool clear_first);
+#endif
+
+static unsigned full_refresh_hz_x10(void)
+{
+    uint32_t line_clks = 388u + (uint32_t)ref57_wave_get_full_lel();
+    return (unsigned)(240000000ull / (689ull * line_clks));
+}
 
 static void epd_wave_tune(int argc, char **argv)
 {
     uint8_t du_b = 0, du_w = 0, du_pre = 0, a2_b = 0, a2_w = 0, a2_pre = 0;
+    uint8_t full_w = 0, full_b = 0;
     bool bw_preshake = true;
     ref57_wave_get_fast_profile(&du_b, &du_w, &du_pre, &a2_b, &a2_w, &a2_pre, &bw_preshake);
+    ref57_wave_get_full_boost(&full_w, &full_b);
     if (argc >= 2 && !strcmp(argv[1], "auto_temp"))
     {
         temp_manual_override = false;
         epd_sample_ambient_temp(true);
     }
+    else if (argc >= 2 && !strcmp(argv[1], "full_hz"))
+    {
+        if (argc != 3) goto usage;
+        int hz = atoi(argv[2]);
+        if (hz < 54 || hz > 85) goto usage;
+        if (hz >= 85) ref57_wave_set_full_lel(EPD_WAVE_LEL_FAST);
+        else
+        {
+            uint32_t clks = (24000000u + 689u * (uint32_t)hz / 2u) / (689u * (uint32_t)hz);
+            uint32_t lel = clks > 388u ? clks - 388u : EPD_WAVE_LEL_FAST;
+            if (lel < EPD_WAVE_LEL_FAST) lel = EPD_WAVE_LEL_FAST;
+            if (lel > 255u) lel = 255u;
+            ref57_wave_set_full_lel((uint8_t)lel);
+        }
+    }
+    else if (argc >= 2 && !strcmp(argv[1], "wboost"))
+    {
+        if (argc < 3 || argc > 4) goto usage;
+        int w = atoi(argv[2]);
+        int b = argc == 4 ? atoi(argv[3]) : 0;
+        if (w < 0 || w > 24 || b < 0 || b > 24) goto usage;
+        ref57_wave_set_full_boost((uint8_t)w, (uint8_t)b);
+    }
+#ifdef BSP_USING_LCDC
+    else if (argc >= 2 && !strcmp(argv[1], "rescan"))
+    {
+        bool clear = argc >= 3 && !strcmp(argv[2], "clear");
+        epd_wave_rescan(clear);
+        return;
+    }
+#endif
     else if (argc >= 2 && !strcmp(argv[1], "standby"))
     {
         if (argc == 3) standby_hot_enabled = atoi(argv[2]) != 0;
@@ -383,20 +425,25 @@ static void epd_wave_tune(int argc, char **argv)
         }
     }
     ref57_wave_get_fast_profile(&du_b, &du_w, &du_pre, &a2_b, &a2_w, &a2_pre, &bw_preshake);
+    ref57_wave_get_full_boost(&full_w, &full_b);
     unsigned eff_pol = polish_half_phases ? polish_half_phases : ref57_wave_polish_half_phases();
-    rt_kprintf("epd_wave du=%u/%u+%u a2=%u/%u+%u gl_bw_preshake=%u polish=%u(%uB%uW%s) depol=%lu/%lu mode_override=%d temp_c=%d zone=%d tsen_raw=%d vcom_mv=%u standby_hot=%u vcom_ka_ms=%lu skipped=%lu\n",
+    unsigned fhz = full_refresh_hz_x10();
+    rt_kprintf("epd_wave du=%u/%u+%u a2=%u/%u+%u gl_bw_preshake=%u polish=%u(%uB%uW%s) depol=%lu/%lu mode_override=%d temp_c=%d zone=%d tsen_raw=%d vcom_mv=%u full_hz=%u.%u(lel=%u) wboost=%u/%u standby_hot=%u vcom_ka_ms=%lu skipped=%lu\n",
                (unsigned)du_b, (unsigned)du_w, (unsigned)du_pre,
                (unsigned)a2_b, (unsigned)a2_w, (unsigned)a2_pre,
                (unsigned)bw_preshake, (unsigned)fast_polish_enabled,
                eff_pol, eff_pol, polish_half_phases ? "" : ":auto",
                (unsigned long)fast_depol_budget, (unsigned long)fast_depol_threshold,
                epd_wave_get_mode(), epd_wave_get_temperature(), epd_wave_get_tempzone(),
-               tsen_last_raw_c, (unsigned)tps_get_vcom(), (unsigned)standby_hot_enabled,
+               tsen_last_raw_c, (unsigned)tps_get_vcom(),
+               fhz / 10u, fhz % 10u, (unsigned)ref57_wave_get_full_lel(),
+               (unsigned)full_w, (unsigned)full_b,
+               (unsigned)standby_hot_enabled,
                (unsigned long)vcom_keepalive_ms, (unsigned long)panel_stats.skipped_frames);
     return;
 usage:
     rt_kprintf("usage: epd_wave_tune [du <b> <w> [pre] | a2 <b> <w> [pre] | preshake <0|1> | polish <0|1> | polish_half <0|3..36> | depol <0..500>]\n");
-    rt_kprintf("       epd_wave_tune [temp <C> | auto_temp | vcom <1500..2500> | standby <0|1> | mode <-1|0|1|4|5|17|18>]\n");
+    rt_kprintf("       epd_wave_tune [temp <C> | auto_temp | vcom <1500..2500> | full_hz <54..85> | wboost <0..24> [bboost] | rescan [clear] | standby <0|1> | mode <-1|0|1|4|5|17|18>]\n");
 }
 MSH_CMD_EXPORT(epd_wave_tune, inspect or tune fast EPD waveform and standby settings);
 #endif
@@ -1185,6 +1232,7 @@ static EPD_GRAY_HOT bool start_frame(LCDC_HandleTypeDef *lcdc, uint32_t index)
                 lut[i] |= drive;
         }
     }
+    epd_e0470a03_timing_set_lel(lcdc, app_lut_active ? EPD_WAVE_LEL_FAST : ref57_wave_frame_lel(index));
     BSP_LCD_GMODE_Set(0);
     HAL_Delay_us(1);
     BSP_LCD_GMODE_Set(1);
@@ -1528,7 +1576,7 @@ static void LCD_Init(LCDC_HandleTypeDef *lcdc)
         rt_err_t result = rt_sem_init(&finished, "epd_end", 0, RT_IPC_FLAG_FIFO);
         RT_ASSERT(result == RT_EOK);
         finish_thread = rt_thread_create("epd_pwr", finish_entry, RT_NULL,
-                                         1536, RT_THREAD_PRIORITY_HIGH - 1, 10);
+                                         1536, RT_THREAD_PRIORITY_HIGH + 2, 10);
         RT_ASSERT(finish_thread);
         result = rt_thread_startup(finish_thread);
         RT_ASSERT(result == RT_EOK);
@@ -2101,6 +2149,7 @@ bool epd_display_pipe_begin(uint8_t drive_b, uint8_t drive_w, uint8_t pre_b)
     }
     else panel_enable_oe();
 
+    epd_e0470a03_timing_set_lel(panel_lcdc, EPD_WAVE_LEL_FAST);
     HAL_LCDC_LayerSetData(panel_lcdc, HAL_LCDC_LAYER_DEFAULT, mixed, 0, 0, PANEL_WIDTH - 1, PANEL_HEIGHT - 1);
     HAL_LCDC_LayerSetFormat(panel_lcdc, HAL_LCDC_LAYER_DEFAULT, LCDC_PIXEL_FORMAT_L8);
     HAL_LCDC_LayerSetLTab(panel_lcdc, HAL_LCDC_LAYER_DEFAULT, (LCDC_AColorDef *)lut);
@@ -2549,6 +2598,59 @@ static void IdleModeOn(LCDC_HandleTypeDef *lcdc) { (void)lcdc; power_off(); }
 static void IdleModeOff(LCDC_HandleTypeDef *lcdc) { (void)lcdc; }
 
 #if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
+#ifdef BSP_USING_LCDC
+static void epd_wave_rescan(bool clear_first)
+{
+    rt_tick_t wait_start = rt_tick_get();
+    bool acquired = false;
+    while ((rt_tick_t)(rt_tick_get() - wait_start) < rt_tick_from_millisecond(1500u))
+    {
+        rt_base_t level = rt_hw_interrupt_disable();
+        if (!bench_active && direct_ready())
+        {
+            bench_active = true;
+            acquired = true;
+        }
+        rt_hw_interrupt_enable(level);
+        if (acquired) break;
+        rt_thread_mdelay(2);
+    }
+    if (!acquired)
+    {
+        rt_kprintf("epd_wave: panel busy, retry when idle\n");
+        return;
+    }
+    rt_err_t (*saved_cb)(rt_device_t, void *) = prepared_lcd->tx_complete;
+    uint32_t saved_rail_ka = rail_keepalive_ms;
+    uint32_t saved_vcom_ka = vcom_keepalive_ms;
+    epd_display_set_rail_keepalive_ms(0u);
+    epd_display_set_vcom_keepalive_ms(0u);
+    clear_coverage();
+    memset(&frame_dirty, 0xff, sizeof(frame_dirty));
+    direct_active = true;
+    direct_changed = 1;
+    if (clear_first) epd_display_stage_frame(NULL, 0, EPD_FRAME_CLEAR_FIRST);
+    epd_display_submit_prepared(EPD_DRAW_MODE_FULL);
+    while (prepared_busy || prepared_in_flight || drawing || finishing) rt_thread_mdelay(1);
+    panel_stats_t snap = panel_stats;
+    unsigned fhz = full_refresh_hz_x10();
+    uint8_t fw = 0, fb = 0;
+    ref57_wave_get_full_boost(&fw, &fb);
+    rt_kprintf("epd_rescan clear=%u mode=%s ph=%lu scan_ms=%lu tot_ms=%lu full_hz=%u.%u wboost=%u/%u temp=%d vcom=%u err=%lu\n",
+               (unsigned)clear_first, stats_mode_name(snap.last_mode),
+               (unsigned long)snap.frame_count,
+               (unsigned long)stats_ms(snap.timing.scan),
+               (unsigned long)snap.elapsed_ms,
+               fhz / 10u, fhz % 10u, (unsigned)fw, (unsigned)fb,
+               epd_wave_get_temperature(), (unsigned)tps_get_vcom(),
+               (unsigned long)snap.errors);
+    epd_display_set_rail_keepalive_ms(saved_rail_ka);
+    epd_display_set_vcom_keepalive_ms(saved_vcom_ka);
+    rt_device_set_tx_complete(prepared_lcd, saved_cb);
+    bench_active = false;
+}
+#endif
+
 static void epd_fast_bench(int argc, char **argv)
 {
     if (argc < 2)
@@ -2879,6 +2981,168 @@ static void epd_pipe_bench(int argc, char **argv)
     rt_free(strip);
 }
 MSH_CMD_EXPORT(epd_pipe_bench, benchmark 30-42 Hz pipelined Ring-LUT EPD animations);
+
+typedef struct
+{
+    uint8_t b64_in[3];
+    uint8_t b64_len;
+    char line[76];
+    uint8_t line_len;
+    uint32_t enc_bytes;
+    uint32_t lines_out;
+} epd_dump_enc_t;
+
+static uint32_t epd_dump_crc32_update(uint32_t crc, uint8_t b)
+{
+    static const uint32_t tab[16] = {
+        0x00000000u, 0x1db71064u, 0x3b6e20c8u, 0x26d930acu,
+        0x76dc4190u, 0x6b6b51f4u, 0x4db26158u, 0x5005713cu,
+        0xedb88320u, 0xf00f9344u, 0xd6d6a3e8u, 0xcb61b38cu,
+        0x9b64c2b0u, 0x86d3d2d4u, 0xa00ae278u, 0xbdbdf21cu
+    };
+    crc ^= b;
+    crc = (crc >> 4) ^ tab[crc & 0x0Fu];
+    crc = (crc >> 4) ^ tab[crc & 0x0Fu];
+    return crc;
+}
+
+static void epd_dump_flush_line(epd_dump_enc_t *enc)
+{
+    if (!enc->line_len) return;
+    enc->line[enc->line_len] = '\0';
+    rt_kprintf("%s\n", enc->line);
+    enc->line_len = 0u;
+    if ((++enc->lines_out & 7u) == 0u) rt_thread_mdelay(1);
+}
+
+static void epd_dump_emit_byte(epd_dump_enc_t *enc, uint8_t b)
+{
+    static const char b64[65] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    enc->enc_bytes++;
+    enc->b64_in[enc->b64_len++] = b;
+    if (enc->b64_len < 3u) return;
+    uint32_t v = ((uint32_t)enc->b64_in[0] << 16) |
+                 ((uint32_t)enc->b64_in[1] << 8) |
+                 (uint32_t)enc->b64_in[2];
+    enc->line[enc->line_len++] = b64[(v >> 18) & 0x3Fu];
+    enc->line[enc->line_len++] = b64[(v >> 12) & 0x3Fu];
+    enc->line[enc->line_len++] = b64[(v >> 6) & 0x3Fu];
+    enc->line[enc->line_len++] = b64[v & 0x3Fu];
+    enc->b64_len = 0u;
+    if (enc->line_len >= 72u) epd_dump_flush_line(enc);
+}
+
+static void epd_dump_finish(epd_dump_enc_t *enc)
+{
+    static const char b64[65] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    if (enc->b64_len == 1u)
+    {
+        uint32_t v = (uint32_t)enc->b64_in[0] << 16;
+        enc->line[enc->line_len++] = b64[(v >> 18) & 0x3Fu];
+        enc->line[enc->line_len++] = b64[(v >> 12) & 0x3Fu];
+        enc->line[enc->line_len++] = '=';
+        enc->line[enc->line_len++] = '=';
+    }
+    else if (enc->b64_len == 2u)
+    {
+        uint32_t v = ((uint32_t)enc->b64_in[0] << 16) | ((uint32_t)enc->b64_in[1] << 8);
+        enc->line[enc->line_len++] = b64[(v >> 18) & 0x3Fu];
+        enc->line[enc->line_len++] = b64[(v >> 12) & 0x3Fu];
+        enc->line[enc->line_len++] = b64[(v >> 6) & 0x3Fu];
+        enc->line[enc->line_len++] = '=';
+    }
+    enc->b64_len = 0u;
+    epd_dump_flush_line(enc);
+}
+
+static inline uint8_t epd_dump_pack_pair(uint32_t pair_idx, unsigned shift)
+{
+    uint32_t base = pair_idx << 1;
+    uint8_t p0 = (uint8_t)((mixed[base] >> shift) & 0x0Fu);
+    uint8_t p1 = (uint8_t)((mixed[base + 1u] >> shift) & 0x0Fu);
+    return (uint8_t)((p0 << 4) | p1);
+}
+
+static void epd_dump(int argc, char **argv)
+{
+    bool high = false;
+    bool wait_idle = false;
+    for (int a = 1; a < argc; ++a)
+    {
+        if (!strcmp(argv[a], "high")) high = true;
+        else if (!strcmp(argv[a], "low")) high = false;
+        else if (!strcmp(argv[a], "wait")) wait_idle = true;
+        else
+        {
+            rt_kprintf("usage: epd_dump [low|high] [wait]\n");
+            return;
+        }
+    }
+    if (wait_idle)
+    {
+        rt_tick_t start = rt_tick_get();
+        while ((drawing || finishing || prepared_busy || prepared_in_flight) &&
+               (rt_tick_t)(rt_tick_get() - start) < rt_tick_from_millisecond(2000u))
+            rt_thread_mdelay(5);
+    }
+
+    const unsigned shift = high ? 4u : 0u;
+    const uint32_t raw_len = ((uint32_t)PANEL_WIDTH * (uint32_t)PANEL_HEIGHT) >> 1;
+    epd_dump_enc_t enc;
+    memset(&enc, 0, sizeof(enc));
+    uint32_t crc = 0xFFFFFFFFu;
+    uint8_t lit[128];
+    uint32_t lit_len = 0u;
+
+    rt_kprintf("EPD_DUMP_BEGIN w=%u h=%u nibble=%s fmt=gray4_packbits raw=%lu busy=%u pipe=%u\n",
+               (unsigned)PANEL_WIDTH, (unsigned)PANEL_HEIGHT,
+               high ? "high" : "low", (unsigned long)raw_len,
+               (unsigned)(drawing || finishing || prepared_busy || prepared_in_flight),
+               (unsigned)pipe_active);
+
+    uint32_t i = 0u;
+    while (i < raw_len)
+    {
+        uint8_t b = epd_dump_pack_pair(i, shift);
+        uint32_t run = 1u;
+        while (run < 128u && (i + run) < raw_len && epd_dump_pack_pair(i + run, shift) == b)
+            ++run;
+        if (run >= 3u)
+        {
+            if (lit_len)
+            {
+                epd_dump_emit_byte(&enc, (uint8_t)(lit_len - 1u));
+                for (uint32_t k = 0u; k < lit_len; ++k) epd_dump_emit_byte(&enc, lit[k]);
+                lit_len = 0u;
+            }
+            epd_dump_emit_byte(&enc, (uint8_t)(257u - run));
+            epd_dump_emit_byte(&enc, b);
+            for (uint32_t k = 0u; k < run; ++k) crc = epd_dump_crc32_update(crc, b);
+            i += run;
+        }
+        else
+        {
+            lit[lit_len++] = b;
+            crc = epd_dump_crc32_update(crc, b);
+            ++i;
+            if (lit_len == 128u)
+            {
+                epd_dump_emit_byte(&enc, 127u);
+                for (uint32_t k = 0u; k < 128u; ++k) epd_dump_emit_byte(&enc, lit[k]);
+                lit_len = 0u;
+            }
+        }
+    }
+    if (lit_len)
+    {
+        epd_dump_emit_byte(&enc, (uint8_t)(lit_len - 1u));
+        for (uint32_t k = 0u; k < lit_len; ++k) epd_dump_emit_byte(&enc, lit[k]);
+    }
+    epd_dump_finish(&enc);
+    rt_kprintf("EPD_DUMP_END enc=%lu crc=%08lx\n",
+               (unsigned long)enc.enc_bytes, (unsigned long)(crc ^ 0xFFFFFFFFu));
+}
+MSH_CMD_EXPORT(epd_dump, dump EPD push buffer as gray4 PackBits Base64);
 #endif
 
 static const LCD_DrvOpsDef operations = {

@@ -1,7 +1,7 @@
 {
   "abi": 2,
   "id": "gallery",
-  "version": 24,
+  "version": 25,
   "data_version": 1,
   "name": "图库",
   "default_locale": "zh_cn",

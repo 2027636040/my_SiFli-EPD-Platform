@@ -91,7 +91,7 @@ static void driver_gray_checks(void)
         prepared_request(EPD_DRAW_MODE_AUTO);
         drain(); prepared_complete(prepared_lcd, &prepared_token);
         CHECK(callbacks == 2 && frame_succeeded && shadow_known);
-        CHECK(sends - before + request_skipped == (failure >= 2 ? 41 + 44 : (failure == 1 ? 44 : 29)));
+        CHECK(sends - before + request_skipped == (failure >= 2 ? 41 + 58 : (failure == 1 ? 58 : 29)));
         for (unsigned i = 0; i < 16; ++i) expected[at(i)] = i & 1u ? 0xff : 0;
         for (unsigned i = 0; i < 8; ++i) expected[at(128 + i)] = i & 1u ? 0 : 0xff;
         CHECK(!memcmp(mixed, expected, sizeof(expected)));

@@ -11,7 +11,7 @@ Welcome to the SiFli-EPD-Platform open-source community! Whether you are buildin
 
 We recommend developing third-party and community Dynamic Apps against the standalone Portable App SDK (`epd-app-sdk`) and running zero-toolchain offline verification before submitting:
 
-1. Scaffold your project with `python tools/epd_dev.py init <id> --template <hello|cfgdemo|managed|ai> --dir <dir>`.
+1. Scaffold your project with `python tools/epd_dev.py init <id> --template <managed|ai> --dir <dir>`.
 2. Follow core platform contracts:
    - Use a 1–7 character `[a-z0-9_]` app ID and avoid reserved identifiers (`all`, `none`, `Main`, `settings`, `files`, `portal`);
    - Allocate large buffers via `epd_app_alloc(..., EPD_APP_PSRAM)` and release them symmetrically on `GUI_APP_MSG_ONSTOP` or worker exit;

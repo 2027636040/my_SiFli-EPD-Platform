@@ -2,7 +2,7 @@
  * @file bookshelf.h
  * @brief 书库管理服务 —— 对外接口（UI 书架页调用）
  *
- * 职责：扫描内部存储与 TF 卡根目录中的电子书文件和分卷 EPUB，
+ * 职责：扫描内部存储根目录与 TF 卡 /book 目录中的电子书文件和分卷 EPUB，
  *       提供书籍列表快照（文件名 / 大小 / 阅读进度）。
  *
  * 数据流：bookshelf_scan() 在后台生成调用方独占的文件列表，
@@ -68,7 +68,7 @@ int bookshelf_list(bookshelf_item_t *items, int max_items);
 /** 获取指定序号书籍（0 起始）；成功返回 true */
 bool bookshelf_get(int index, bookshelf_item_t *out);
 
-/** 书库目录说明：TF 卡和内部文件系统的挂载根目录 */
+/** 书库目录说明：TF 卡 /book 目录和内部文件系统的挂载根目录 */
 const char *bookshelf_dir(void);
 
 /* ==================== 事件 ==================== */

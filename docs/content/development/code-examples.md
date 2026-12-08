@@ -320,7 +320,7 @@ const epd_background_t epd_app_background = {
 
 ## 四、轻量化冷状态检查点（`epd_checkpoint_*`）
 
-跨模块卸载恢复小型业务状态（上限 4084 字节）时，使用 `platform/epd_cold_runtime.h`（完整实现参考 `modules/hello/hello_state.c`）：
+跨模块卸载恢复小型业务状态（上限 4084 字节）时，使用 `platform/epd_cold_runtime.h`（完整实现参考 `docs/examples/managed_app/demo_state.c`）：
 
 ```c
 #include <string.h>
@@ -388,6 +388,6 @@ static bool init_checkpoint(demo_model_t *m)
 
 ## 五、更多完整可编译范例
 
-- **AI 流式摘要 + 看板摘要 + TTS 朗读**：[docs/examples/ai_summary/app_main.c](../../examples/ai_summary/app_main.c)
+- **AI 流式摘要 + 服务摘要发布 + TTS 朗读**：[docs/examples/ai_summary/app_main.c](../../examples/ai_summary/app_main.c)
 - **受管异步操作 + 容量扩容 + 公共图片**：[docs/examples/managed_app/README.md](../../examples/managed_app/README.md)
 - **全部内置与官方应用源码**：[示例与模板源码索引](/guides/examples/)

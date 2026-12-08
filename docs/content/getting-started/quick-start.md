@@ -37,19 +37,17 @@ python tools/build_app_sdk.py `
 
 ## 第一步：从模板初始化应用工程
 
-在解压后的 `epd-app-sdk` 目录（或平台仓库根目录）运行 `epd_dev.py init`，支持 4 套官方模板：
+在解压后的 `epd-app-sdk` 目录（或平台仓库根目录）运行 `epd_dev.py init`，支持 2 套官方模板：
 
 | `--template` | 模板内容 | 适用场景 |
 | --- | --- | --- |
-| `hello`（默认） | 页面缩放、触摸计数、子页返回、多语言与检查点恢复 | 首次上手、轻量交互应用 |
-| `cfgdemo` | 受管异步操作与 `storage_record` 持久化 | 配置/数据读写类应用 |
-| `managed` | 公共图片、受管异步任务、额度动态扩容与取消结算 | 重型异步计算与媒体类应用 |
-| `ai` | 使用设备端托管凭据（应用不存 API Key）的 AI 流式摘要、看板摘要发布与 TTS 朗读 | AI 与语音集成类应用 |
+| `managed`（默认） | 公共图片、受管异步任务、额度动态扩容、检查点恢复与取消结算 | 通用与计算/媒体类应用 |
+| `ai` | 使用设备端托管凭据（应用不存 API Key）的 AI 流式摘要、平台服务摘要发布与 TTS 朗读 | AI 与语音集成类应用 |
 
 创建一个 ID 为 `myapp` 的应用（ID 须为 1～7 位小写字母、数字或下划线，且不可使用保留名 `all` / `none` / `Main` / `settings` / `files` / `portal`）：
 
 ```powershell
-python tools/epd_dev.py init myapp --template hello --name "我的应用" --dir "C:/work/my app"
+python tools/epd_dev.py init myapp --template managed --name "演示应用" --dir "C:/work/my app"
 ```
 
 命令会自动复制模板源码、同步修改 `app.json` 与 `EPD_APP_DEFINE("myapp")` 等标识符，并输出 JSON 结果。
@@ -103,8 +101,8 @@ python tools/epd_dev.py push "C:/work/my app/output/myapp.sap" `
 
 ## 第四步：真机验收与日志查看
 
-1. 若安装到 TF 卡，首次插卡或交接后在设备屏幕确认启用 TF 卡应用，随后在桌面点击 **“我的应用”** 图标启动。
-2. 点击界面按钮验证计数累加与刷新正常，点击进入子页面再点击左上角返回键验证页面栈切换正常。
+1. 若安装到 TF 卡，首次插卡或交接后在设备屏幕确认启用 TF 卡应用，随后在桌面点击 **“演示应用”** 图标启动。
+2. 点击界面按钮验证异步任务、状态更新与左上角返回键导航正常。
 3. 如需在不触发开发板串口复位的前提下读取运行日志，或查询设备当前已装应用版本：
 
 ```powershell

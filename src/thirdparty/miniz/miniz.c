@@ -140,8 +140,8 @@ mz_ulong mz_crc32(mz_ulong crc, const mz_uint8 *ptr, size_t buf_len)
 #if defined(RT_USING_RTTHREAD) && defined(SOC_SF32LB57X) && defined(BF0_HCPU) && !defined(DFU_LOADER)
     if (buf_len >= 32U)
     {
-        extern uint32_t drv_hw_crc32(uint32_t init_crc, const void *data, size_t size);
-        return (mz_ulong)drv_hw_crc32((uint32_t)crc, ptr, buf_len);
+        extern uint32_t epd_hw_crc32(uint32_t init_crc, const void *data, size_t size);
+        return (mz_ulong)epd_hw_crc32((uint32_t)crc, ptr, buf_len);
     }
 #endif
 

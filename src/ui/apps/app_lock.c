@@ -510,6 +510,7 @@ void lock_create(lv_obj_t *screen)
     lock->date = centered_label(screen, "", 49, 216, 587, epd_app_font_role(EPD_FONT_HEADLINE));
     lv_obj_set_height(lock->date, 78);
     lock->clock = centered_label(screen, "", 24, 294, LOCK_CLOCK_WIDTH, ui_font_temperature());
+    lv_obj_set_style_text_color(lock->clock, BLOOM_COLOR_INK, 0);
     lv_label_set_long_mode(lock->clock, LV_LABEL_LONG_CLIP);
     lv_obj_set_style_text_letter_space(lock->clock, 0, 0);
     lv_obj_set_height(lock->clock, LOCK_CLOCK_HEIGHT);

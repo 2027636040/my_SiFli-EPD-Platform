@@ -29,7 +29,9 @@
 #define NAV_POLL_MS 50u
 #define NAV_TIMEOUT_MS 15000u
 #define NAV_MEMORY_MS 5000u
-#define NAV_OLD_MAX (GUI_MAX_RUNNING_APPS + 2u)
+/* Must accommodate all simultaneously loaded/retiring dynamic apps during rapid switching,
+ * not just GUI_MAX_RUNNING_APPS (2), otherwise returning to Main fails with -RT_EFULL. */
+#define NAV_OLD_MAX ((GUI_MAX_RUNNING_APPS + 2u) > 24u ? (GUI_MAX_RUNNING_APPS + 2u) : 24u)
 
 enum { NAV_RETRY_NONE, NAV_RETRY_MEMORY, NAV_RETRY_BLOCK, NAV_RETRY_START };
 
@@ -347,7 +349,7 @@ static void startup_retirement_process(startup_retirement_t *retirement, uint32_
 
     if (!retirement->exit_requested)
     {
-        if (!app_service_flush_app(id)) return;
+        if (!app_service_flush_app_for_nav(id)) return;
         if (!startup_retirement_matches(retirement)) { startup_retirement_end(retirement, true); return; }
         if (gui_present(id))
         {
@@ -444,7 +446,7 @@ void ui_navigation_process(void)
         bool saved = true;
         for (unsigned i = 0; i < nav.count; ++i)
         {
-            if (!nav_old[i].exited && !app_service_flush_app(nav_old[i].id)) saved = false;
+            if (!nav_old[i].exited && !app_service_flush_app_for_nav(nav_old[i].id)) saved = false;
             if (!nav.pending || generation != nav.generation) return;
         }
         if (!saved) return;

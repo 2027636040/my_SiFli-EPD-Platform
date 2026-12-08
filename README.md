@@ -33,14 +33,13 @@ AI、在线语音和天气功能需要配置对应服务的账号或密钥。网
 | 书架 | `books` | 浏览和阅读 TXT、Markdown、EPUB、MOBI；章节目录、阅读进度、字体与排版设置、语音朗读和 AI 伴读。阅读流程包含后台排版、近页预备和缓存管理。 |
 | 天气 | `weather` | 配置城市和天气服务，查看实时天气、预报与空气质量，并保存已获取的天气数据。 |
 | AI 对话 | `ai_demo` | 模型选择、流式对话、会话历史、联网搜索选项、语音输入与朗读；可用能力取决于所配置服务。 |
-| 内容看板 | `board` | 按配置组合展示平台内容摘要，形成独立的看板页面。 |
 | 日历 | `calendr` | 年、月、周、日视图，日程、生日、纪念日、倒数日、重复事项、提醒，以及备份和 ICS 导入导出。 |
 | 图库 | `gallery` | 浏览 PNG、JPG、JPEG 图片。 |
 | 音乐 | `music` | 浏览和播放 MP3、WAV、FLAC，管理播放队列、收藏和播放进度，支持 M3U8 播放列表。 |
 | 笔记 | `notes` | 笔记本分类、正文编辑、文字格式、待办、图片、录音、转写、AI 整理、搜索、回收站及导入导出。 |
-| 单词 | `words` | 本地词库查询、单词学习及学习记录。 |
+| 应用商店 | `store` | 在线浏览应用目录、搜索、断点续传下载与静默安装/更新动态应用。 |
 
-项目还包含 `hello`、`cfgdemo`、`netdemo` 以及独立模板 [managed_app](docs/examples/managed_app)（`memdemo`）和 [ai_summary](docs/examples/ai_summary)（`aisum`），可用于了解触摸交互、配置保存、受管异步操作、冷状态检查点与托管 AI/语音服务。
+项目还提供独立模板 [managed_app](docs/examples/managed_app)（`memdemo`）和 [ai_summary](docs/examples/ai_summary)（`aisum`），可用于了解受管异步操作、冷状态检查点与托管 AI/语音服务。
 
 笔记正文和附件保存在 TF 卡 `/Notes` 中，日历事项保存在内部存储。应用的安装位置与业务数据的位置由各应用设计决定。详细说明见 [笔记](modules/notes/README.md) 和 [日历](modules/calendr/README.md)。
 
@@ -199,7 +198,7 @@ python tests/hardware/run.py --port COM13
 可以在编译平台时同时生成指定应用：
 
 ```powershell
-python -m SCons -C project --board=sf32lb57-epd-gyd7n6_hcpu APPS=books,weather,ai_demo,board,calendr,gallery,music,notes -j8
+python -m SCons -C project --board=sf32lb57-epd-gyd7n6_hcpu APPS=books,weather,ai_demo,calendr,gallery,music,notes,store -j8
 ```
 
 已有配套平台固件时，也可以单独构建应用：
@@ -212,10 +211,10 @@ python -m SCons -C modules APPS=books,notes -j8
 
 ### 构建预装固件
 
-以下命令将书架、天气、AI 对话、内容看板、日历、图库、音乐和笔记放入内部文件系统镜像：
+以下命令将书架、天气、AI 对话、日历、图库、音乐、笔记和应用商店放入内部文件系统镜像：
 
 ```powershell
-python -m SCons -C project --board=sf32lb57-epd-gyd7n6_hcpu APPS=books,weather,ai_demo,board,calendr,gallery,music,notes PREINSTALL=books,weather,ai_demo,board,calendr,gallery,music,notes STORAGE_IMAGE=1 -j8
+python -m SCons -C project --board=sf32lb57-epd-gyd7n6_hcpu APPS=books,weather,ai_demo,calendr,gallery,music,notes,store PREINSTALL=books,weather,ai_demo,calendr,gallery,music,notes,store STORAGE_IMAGE=1 -j8
 ```
 
 | 参数 | 含义 |
@@ -245,7 +244,7 @@ python -m SCons -C project --board=sf32lb57-epd-gyd7n6_hcpu APPS=books,weather,a
 外部开发者可直接使用与固件配套的独立 `epd-app-sdk-<board>.zip`（无需克隆完整固件仓）或仓内工具完成初始化、编译与推送：
 
 ```powershell
-python tools/epd_dev.py init myapp --template hello --dir "C:/work/myapp"
+python tools/epd_dev.py init myapp --template managed --dir "C:/work/myapp"
 python tools/epd_dev.py build --dir "C:/work/myapp" --compile-commands
 python tools/epd_dev.py push "C:/work/myapp/output/myapp.sap" --host 192.168.169.1 --volume sd --user admin
 ```
@@ -272,7 +271,7 @@ TF 卡交给电脑作为读卡器使用期间，设备暂停访问卡上的文�
 | `assets/`、`res/` | 图标和其他资源。 |
 | C 源文件与头文件 | 页面、数据模型和业务逻辑。 |
 
-可以从 `modules/hello` 开始了解应用结构，再参考功能相近的应用接入平台服务。新增应用目录及 `app.json` 中的 ID 保持一致，通过 `APPS=<应用ID>` 构建。应用 ID 使用 1—7 位小写字母、数字或下划线。
+可以从 [managed_app](docs/examples/managed_app) 开始了解应用结构，再参考功能相近的应用接入平台服务。新增应用目录及 `app.json` 中的 ID 保持一致，通过 `APPS=<应用ID>` 构建。应用 ID 使用 1—7 位小写字母、数字或下划线。
 
 应用安装包由 `tools/native_apps.py` 和 `tools/package_app.py` 生成，包含模块、资源、应用声明和完整性信息。应用业务代码放在各自的 `modules/<应用ID>/` 中，可复用能力通过平台公共接口提供。
 

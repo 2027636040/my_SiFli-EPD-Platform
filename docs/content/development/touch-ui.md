@@ -212,7 +212,7 @@ static void publish_daily_widget(const char *headline, const char *sub)
 
 ## 九、休眠封面发布（`sleep_cover: true`）
 
-区别于交互式动态锁屏（`"lockscreen": true`），休眠封面面向被动展示（如当前书封、今日日程、歌词海报、每日一词），系统进入休眠时直接渲染预发布图像而无需加载应用 `.so`：
+区别于交互式动态锁屏（`"lockscreen": true`），休眠封面面向被动展示（如当前书封、今日日程、歌词海报、图库照片），系统进入休眠时直接渲染预发布图像而无需加载应用 `.so`：
 
 1. 在 `app.json` 中声明 `"sleep_cover": true`。
 2. 在合适时机调用以下任一接口发布封面（清除时调用 `epd_app_clear_cover("myapp")`）：

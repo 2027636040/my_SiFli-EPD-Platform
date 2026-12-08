@@ -20,8 +20,8 @@ description: "对比独立 epd-app-sdk 与仓内开发双轨工作流，掌握�
 ### 常用 `epd_dev.py` 命令速查
 
 ```powershell
-# 1. 初始化模板（hello / cfgdemo / managed / ai）
-python tools/epd_dev.py init myapp --template hello --dir "C:/work/my app"
+# 1. 初始化模板（managed / ai）
+python tools/epd_dev.py init myapp --template managed --dir "C:/work/my app"
 
 # 2. 静态校验 app.json、i18n、exports.map 及已编译 .so 导入符号
 python tools/epd_dev.py check --dir "C:/work/my app"
@@ -46,7 +46,7 @@ python tools/epd_dev.py device-info --host 192.168.169.1 --user admin
 scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=../boards -j8
 
 # 2. 单独编译指定应用（输出至 project/build_<board>/app-packages/<id>.sap）
-scons -C modules APPS=hello,notes -j8
+scons -C modules APPS=store,notes -j8
 ```
 
 ## 二、标准应用工程结构
@@ -82,7 +82,7 @@ scons -C modules APPS=hello,notes -j8
 | `platform/epd_ai.h` / `platform/epd_speech.h` / `platform/epd_record.h` / `platform/epd_pcm_output.h` / `platform/epd_tls_config.h` | 使用设备托管凭据（应用不存 API Key）的受管 AI、在线 ASR/TTS、录音、PCM 输出与 TLS 时间配置 |
 | `platform/epd_activity_work.h` / `platform/epd_compute.h` / `platform/epd_render_profile.h` | 大块任务资源准入、跨核计算客户端与渲染耗时采样 |
 | `platform/app_content.h` / `platform/epd_app_library.h` | 文件内容交接与私有库 `codecs/<lib>.so` 加载 |
-| `services/app_service.h` | 受管后台服务、事件等待、休眠锁与看板摘要发布 |
+| `services/app_service.h` | 受管后台服务、事件等待、休眠锁与服务摘要发布 |
 | `services/storage.h` / `services/storage_file.h` | 存储卷查询、应用路径、原子提交与记录读写 |
 | `services/net/network.h` / `services/system_time.h` | 统一网络状态与系统时间格式化 |
 

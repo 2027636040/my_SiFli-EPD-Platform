@@ -20,7 +20,7 @@
 #include <time.h>
 
 #define CACHE_MAGIC 0x434f444du
-#define CACHE_VERSION 3u
+#define CACHE_VERSION 4u
 #define CACHE_PREFIX "dc4-"
 #define CACHE_IO_CHUNK 4096u
 #define CACHE_RECLAIM_ENTRIES 512u

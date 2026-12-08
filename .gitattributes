@@ -1,4 +1,2 @@
-modules/words/assets/dictionary/library.wdb.gz binary
-modules/words/assets/dictionary/library.wdb.json text eol=lf
 components/sdcard/** text eol=lf
 assets/sounds/upstream/Android.bp text eol=lf

@@ -242,11 +242,13 @@ static void pressure_report_snapshot(app_memory_pressure_status_t snapshot, uint
 {
     if (snapshot.pending || !snapshot.generation || snapshot.generation == *reported) return;
     *reported = snapshot.generation;
+#if !defined(BSP_USING_RTTHREAD) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE)
     const char *result = snapshot.result == APP_MEMORY_PRESSURE_SATISFIED ? "satisfied" :
                          snapshot.result == APP_MEMORY_PRESSURE_EXHAUSTED ? "exhausted" : "timeout";
     rt_kprintf("mem pressure gen=%lu %s need=%lu free=%lu\n",
                (unsigned long)snapshot.generation, result,
                (unsigned long)snapshot.min_available, (unsigned long)snapshot.available);
+#endif
 }
 
 static void pressure_report(void)

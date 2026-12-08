@@ -13,12 +13,12 @@ description: "使用 tools/build_release.py 一键生成带写后校验与保数
 
 ```powershell
 scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=../boards `
-  PREINSTALL=books,weather,ai_demo,board,calendr,gallery,music,notes `
+  PREINSTALL=books,weather,ai_demo,calendr,gallery,music,notes,store `
   STORAGE_IMAGE=1 -j8
 ```
 
-- 预装组合涵盖书架、天气、AI 对话、内容看板、日历、图库、音乐与笔记，总占用必须落在 4.375 MiB LittleFS 预算内。
-- 如需同步交付其他可选应用（如 `words`、`hello`），在 `APPS=` 中补充并留存对应 `app-packages/<id>.sap` 与 `modules/<id>/output/<id>.so.nostrip`。
+- 预装组合涵盖书架、天气、AI 对话、日历、图库、音乐、笔记与应用商店，总占用必须落在 4.375 MiB LittleFS 预算内。
+- 如需同步交付其他独立应用，可在 `APPS=` 中补充或使用独立 `epd-app-sdk` 构建，并留存对应 `<id>.sap` 与 `<id>.so.nostrip`。
 
 ## 二、一键生成发布交付物（`tools/build_release.py`）
 
@@ -35,7 +35,7 @@ python tools/build_release.py `
 | 产物 | 内容与用途 |
 | --- | --- |
 | `epd-firmware-<board>.zip` | 自包含固件交付包：校验必需核心镜像及全部 `ptab.json` 上限后的分区镜像（含按板型自动归集并统一重写为正斜杠 `/` 相对路径的 `waveform/epd_waveform.bin`）、强制 `verify: true` 的 `sftool_param.json`（全量出厂烧录，仅在 `sftool_param.json` 实际引用时打包 `fs_root.bin`）、剔除 `fs_root.bin` 的 **`sftool_param_preserve_data.json`**（保留用户数据升级）、`app-profile.json`、`epd_app_profile.h` 与 `release-manifest.json`（含 `has_factory_fs_image` 标记）。 |
-| `epd-app-sdk-<board>.zip` | 面向外部应用开发者的便携 SDK（由 `tools/build_app_sdk.py` 生成）：含 `firmware/`（`exports.json`、`app-profile.json`、`rtconfig.h`、`cconfig.h`、`ptab.h`、`custom_mem_map.h`、`rtua.py`、`epd_app_profile.h`）、`include/` 镜像头文件、`tools/`（含 `epd_dev.py` 与 `check_community_sap.py`）、`templates/{hello,cfgdemo,managed,ai}`、`docs/{api-index.json,app.schema.json,AGENTS.md}` 与 `sdk-manifest.json`。 |
+| `epd-app-sdk-<board>.zip` | 面向外部应用开发者的便携 SDK（由 `tools/build_app_sdk.py` 生成）：含 `firmware/`（`exports.json`、`app-profile.json`、`rtconfig.h`、`cconfig.h`、`ptab.h`、`custom_mem_map.h`、`rtua.py`、`epd_app_profile.h`）、`include/` 镜像头文件、`tools/`（含 `epd_dev.py` 与 `check_community_sap.py`）、`templates/{managed,ai}`、`docs/{api-index.json,app.schema.json,AGENTS.md}` 与 `sdk-manifest.json`。 |
 | `release-manifest.json` | 顶层发布清单：记录 `board`、`build_id`、`platform_commit`、`sdk_commit`、全部镜像的地址/字节数/上限/SHA-256，以及两个 ZIP 的 SHA-256。 |
 
 ::: tip 单独产出便携 SDK

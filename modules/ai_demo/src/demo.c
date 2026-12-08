@@ -1088,8 +1088,11 @@ static bool flush(void)
     if (!demo_ui_flush()) return false;
     if (!state) return true;
     if (rt_mutex_take(state->lock, 0) != RT_EOK) return false;
-    bool ok = state->ready && !state->busy && !state->queued && !state->flush_pending &&
-              !state->dirty && state->save_ok;
+    /* ui_process() clears state->ready right before calling app_service_stop("ai_demo")
+     * during idle_stopping. Allow the post-worker dirty barrier to succeed once
+     * idle_stopping has been entered cleanly with no pending work or unsaved changes. */
+    bool ok = (state->ready || state->idle_stopping) && !state->busy && !state->queued &&
+              !state->flush_pending && !state->dirty && state->save_ok;
     bool wake = false;
     if (!ok && !state->flush_pending && state->service && app_work_cleanup_acquire(&state->work, state->service))
     {

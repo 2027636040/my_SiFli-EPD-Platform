@@ -2029,6 +2029,8 @@ void epd_refresh_init(void)
     lcd_completion_dev = rt_device_find("lcd");
 #endif
     refresh_display = display;
+    display->stride_is_auto = 1;
+    lv_display_set_render_mode(display, LV_DISPLAY_RENDER_MODE_DIRECT);
 #ifdef EPD_DISPLAY_CHUNKS
     if (lv_display_get_color_format(display) == LV_COLOR_FORMAT_L8)
         prepare_enabled = epd_display_prepare_init();

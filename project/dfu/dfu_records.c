@@ -36,7 +36,8 @@ uint32_t dfu_crc32(uint32_t crc, const void *data, size_t size)
     hcrc.Lock = HAL_UNLOCKED;
     hcrc.State = HAL_CRC_STATE_READY;
     hcrc.Mode = CRC_32;
-    return ~HAL_CRC_Update_CRC32_Raw(&hcrc, ~crc, (const uint8_t *)data, (uint32_t)size);
+    HAL_CRC_Setmode_Customized(&hcrc, __RBIT(~crc), 0x04C11DB7U, CRC_32);
+    return HAL_CRC_Accumulate(&hcrc, (uint8_t *)data, (uint32_t)size);
 #else
     static const uint32_t nibble[16] = {
         0x00000000, 0x1db71064, 0x3b6e20c8, 0x26d930ac,

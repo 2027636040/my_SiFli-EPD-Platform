@@ -229,6 +229,7 @@ int main(void)
 {
     if (epd_power_init() != RT_EOK) return -RT_ERROR;
     board_pm_init();
+    board_boot_low_battery_guard();
     /* Allocate display buffers before starting the Bluetooth services. */
     rt_err_t ret = littlevgl2rtt_init("lcd");
     if (ret != RT_EOK)

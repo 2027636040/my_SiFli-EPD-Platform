@@ -5,6 +5,7 @@
 #include "system_reset_guard.h"
 #include "epd_memory.h"
 #include "epd_image.h"
+#include "../ui/platform/epd_gray_enhance.h"
 #include "mem_section.h"
 #include "epd_activity_work.h"
 #include "epd_resource_runtime.h"
@@ -180,6 +181,12 @@ static bool cover_file_path(const char *id, char *out, size_t cap)
     return n > 0 && (size_t)n < cap;
 }
 
+static bool cover_auto_activates(const char *id)
+{
+    /* All apps (including "books") now publish sleep covers only on explicit user action. */
+    return id && id[0];
+}
+
 static size_t lz4_compress_win2k_buf(const uint8_t *src, size_t src_len, uint8_t *dst,
                                      size_t dst_cap, uint32_t *hash_tab)
 {
@@ -199,7 +206,8 @@ static size_t lz4_compress_win2k_buf(const uint8_t *src, size_t src_len, uint8_t
         if (ref < ip && ip - ref <= WALLPAPER_ELZ4_WIN && memcmp(src + ref, src + ip, 4u) == 0)
         {
             size_t match_len = 4u;
-            while (ip + match_len < match_limit && src[ref + match_len] == src[ip + match_len])
+            while (ip + match_len < match_limit && match_len < 65520u &&
+                   src[ref + match_len] == src[ip + match_len])
                 ++match_len;
 
             size_t lit_len = ip - anchor;
@@ -357,12 +365,10 @@ static bool decompress_elz4(const uint8_t *input, size_t input_size,
     if (hdr.magic != WALLPAPER_ELZ4_MAGIC || hdr.raw_size > capacity ||
         (size_t)hdr.lz4_size != input_size - sizeof(hdr))
         return false;
-    if (epd_image_ezip_lz4_decompress(input + 8u, 4u + hdr.lz4_size,
-                                      output, hdr.raw_size, capacity))
-    {
-        *size = hdr.raw_size;
-        return true;
-    }
+    /* Decode in software rather than hardware EZIP LZ4: SF32LB57X EZIP LZ4
+     * silently corrupts repeating non-4B-aligned offsets (such as 684px/2=342B
+     * poster rows) and >64KB matches while still reporting HAL_OK. Software LZ4
+     * verifies exact output length and takes ~2 ms during sleep entry. */
     return lz4_decompress_block(input + sizeof(hdr), hdr.lz4_size,
                                 output, capacity, size) &&
            *size == hdr.raw_size;
@@ -390,6 +396,7 @@ static wallpaper_bitmap_t *bitmap_create(const wallpaper_image_t *image)
     bitmap->allocation = epd_app_alloc(capacity + 31u, EPD_APP_PSRAM);
     if (!bitmap->allocation) { epd_app_free(bitmap); return NULL; }
     uint8_t *data = (uint8_t *)RT_ALIGN((uintptr_t)bitmap->allocation, 32);
+    memset(data, 0xFF, bytes);
     size_t size;
     size_t packed = (size_t)(DEFAULT_WALLPAPER_WIDTH / 8u) * DEFAULT_WALLPAPER_HEIGHT;
     bool decoded = false;
@@ -617,6 +624,13 @@ static void import_image(epd_service_t *service)
     if (ch > decoder.height) ch = decoder.height;
     unsigned cx = (decoder.width - cw) / 2u;
     unsigned cy = (decoder.height - ch) / 2u;
+    {
+        size_t scratch_bytes = (cw >= 16u && ch >= 16u) ? (size_t)cw * 2u : 0u;
+        uint8_t *scratch = scratch_bytes ? image_alloc(scratch_bytes) : NULL;
+        epd_gray_enhance_l8_rect(decoder.gray, decoder.width, cx, cy, cw, ch,
+                                 scratch, scratch ? scratch_bytes : 0u);
+        epd_app_free(scratch);
+    }
     if ((display_width & 1u) != 0 ||
         !epd_image_epic_gray_transform(decoder.gray, decoder.width, cx, cy, cw, ch,
                                        packed, display_width, display_height,
@@ -648,6 +662,8 @@ static void import_image(epd_service_t *service)
             storage_unlock();
             job.success = cover_file_path(job.cover_id, out_path, sizeof(out_path)) &&
                 storage_file_replace(out_path, job.image->compressed, job.image->size);
+            if (job.success && cover_auto_activates(job.cover_id))
+                (void)storage_file_replace(COVER_SOURCE_PATH, job.cover_id, strlen(job.cover_id));
         }
         else job.success = job.kind == JOB_ROTATE ||
             storage_file_replace(WALLPAPER_PATH, job.image->compressed, job.image->size);
@@ -741,6 +757,8 @@ static bool publish(epd_service_t *service, bool stopping)
     {
         if (job.kind == JOB_PUBLISH_COVER)
         {
+            if (cover_auto_activates(job.cover_id))
+                strcpy(cover_source, job.cover_id);
             if (cover_source[0] && !strcmp(cover_source, job.cover_id))
             {
                 wallpaper_image_t *old_cover = selected_cover;
@@ -1010,13 +1028,49 @@ rt_err_t wallpaper_publish_app_cover_l8(const char *app_id, const uint8_t *l8_pi
     size_t total_sz = sizeof(hdr) + lz4_len;
 
     char out_path[STORAGE_PATH_MAX];
+    bool same_file = false;
+    bool have_path = cover_file_path(app_id, out_path, sizeof(out_path));
     storage_lock();
     mkdir(COVER_DIR, 0777);
+    if (have_path && !storage_changing() && storage_available(STORAGE_FLASH))
+    {
+        int rfd = open(out_path, O_RDONLY, 0);
+        if (rfd >= 0)
+        {
+            struct stat st;
+            if (fstat(rfd, &st) == 0 && (size_t)st.st_size == total_sz)
+            {
+                uint8_t cmp[512];
+                size_t off = 0;
+                same_file = true;
+                while (off < total_sz)
+                {
+                    size_t chunk = total_sz - off;
+                    if (chunk > sizeof(cmp)) chunk = sizeof(cmp);
+                    if (read(rfd, cmp, chunk) != (int)chunk ||
+                        memcmp(cmp, tmp + off, chunk) != 0)
+                    {
+                        same_file = false;
+                        break;
+                    }
+                    off += chunk;
+                }
+            }
+            close(rfd);
+        }
+    }
     storage_unlock();
-    bool wrote = cover_file_path(app_id, out_path, sizeof(out_path)) &&
-                 storage_file_replace(out_path, tmp, total_sz);
+    bool wrote = have_path && (same_file || storage_file_replace(out_path, tmp, total_sz));
+    if (wrote && cover_auto_activates(app_id) && strcmp(cover_source, app_id) != 0)
+    {
+        if (storage_file_replace(COVER_SOURCE_PATH, app_id, strlen(app_id)))
+            strcpy(cover_source, app_id);
+    }
     if (wrote && cover_source[0] && !strcmp(cover_source, app_id))
     {
+        /* selected_cover is a persistent system-wide cache; allocate under SYSTEM
+         * so closing the calling dynamic app never reclaims its pixels. */
+        epd_memory_owner_t previous = epd_memory_owner_enter_trusted(EPD_MEMORY_OWNER_SYSTEM);
         wallpaper_image_t *img = epd_app_alloc(sizeof(*img), EPD_APP_PSRAM);
         if (img)
         {
@@ -1031,6 +1085,7 @@ rt_err_t wallpaper_publish_app_cover_l8(const char *app_id, const uint8_t *l8_pi
             }
             else epd_app_free(img);
         }
+        if (previous != EPD_MEMORY_OWNER_INVALID) epd_memory_owner_leave_trusted(previous);
     }
     epd_app_free(tmp);
     if (!wrote) return -RT_EIO;

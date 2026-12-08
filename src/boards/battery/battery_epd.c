@@ -5,7 +5,12 @@
 
 #include <rtdevice.h>
 #include <rthw.h>
+#include <stdlib.h>
+#include <string.h>
 #include "mem_section.h"
+#define DBG_TAG "battery"
+#define DBG_LVL DBG_INFO
+#include <rtdbg.h>
 #ifdef BSP_USING_CHARGER
 #include "charge.h"
 #include "bsp_epd_charge.h"
@@ -21,6 +26,16 @@ static bool calculator_ready;
 #define BATTERY_STATUS_FALLBACK_MS 1000
 #define BATTERY_USB_VOLTAGE_PERIOD_MS 10000
 #define BATTERY_IDLE_VOLTAGE_PERIOD_MS 30000
+#define BATTERY_LOW_RECHECK_MS 2000
+#define BATTERY_LOW_RECOVER_MV 3480u
+#define BATTERY_LOW_FAST_MV 3350u
+#define BATTERY_LOW_CONFIRM_COUNT 3u
+#define BATTERY_LOW_FAST_CONFIRM_COUNT 2u
+#define BATTERY_VALID_MIN_MV 1500u
+#define BATTERY_VALID_MAX_MV 5000u
+#ifndef EPD_USB_DETECT_PIN
+#define EPD_USB_DETECT_PIN 6
+#endif
 /* The SDK holds the shared ADC semaphore across sampling delays. Finish
  * ahead of drawing/GUI work so key identification does not wait for them;
  * Bluetooth and continuous audio still take precedence. */
@@ -40,20 +55,64 @@ static bool active, stopping, initializing;
 static bool sleep_hold, refresh_requested;
 static bool charge_irq_available, charge_changed;
 static rt_err_t sleep_result = RT_EOK;
+static uint8_t low_voltage_streak;
+static bool low_shutdown_req;
 #if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
 #include <finsh.h>
 static unsigned status_samples, voltage_samples;
+static bool sim_active, sim_usb_present;
+static uint32_t sim_voltage_mv;
 
-static void battery_stats(void)
+static void battery_stats(int argc, char **argv)
 {
+    if (argc >= 2 && !strcmp(argv[1], "sim"))
+    {
+        if (argc == 3 && !strcmp(argv[2], "off"))
+        {
+            rt_base_t level = rt_hw_interrupt_disable();
+            sim_active = false;
+            low_voltage_streak = 0;
+            low_shutdown_req = false;
+            refresh_requested = true;
+            if (active && !stopping && !sleep_hold) rt_sem_release(&wakeup);
+            rt_hw_interrupt_enable(level);
+            rt_kprintf("bat_sim off\n");
+            return;
+        }
+        if (argc == 4)
+        {
+            int mv = atoi(argv[2]);
+            int usb = atoi(argv[3]);
+            if (mv >= 1500 && mv <= 5000 && (usb == 0 || usb == 1))
+            {
+                rt_base_t level = rt_hw_interrupt_disable();
+                sim_active = true;
+                sim_voltage_mv = (uint32_t)mv;
+                sim_usb_present = usb != 0;
+                refresh_requested = true;
+                if (active && !stopping && !sleep_hold) rt_sem_release(&wakeup);
+                rt_hw_interrupt_enable(level);
+                rt_kprintf("bat_sim mv=%u usb=%u\n", (unsigned)mv, (unsigned)usb);
+                return;
+            }
+        }
+        rt_kprintf("usage: battery_stats [sim <1500..5000> <0|1> | sim off]\n");
+        return;
+    }
     battery_snapshot_t state;
     battery_get_snapshot(&state);
-    rt_kprintf("bat_pm %u %u %u %u %u mv=%u pct=%d chg=%u\n", (unsigned)charge_irq_available,
+    rt_base_t level = rt_hw_interrupt_disable();
+    unsigned streak = low_voltage_streak;
+    unsigned req = low_shutdown_req;
+    unsigned sim = sim_active;
+    rt_hw_interrupt_enable(level);
+    rt_kprintf("bat_pm %u %u %u %u %u mv=%u pct=%d chg=%u low=%u/%u sim=%u\n",
+               (unsigned)charge_irq_available,
                (unsigned)state.charge_valid, (unsigned)state.usb_present, status_samples, voltage_samples,
                (unsigned)state.voltage_mv, state.percentage_valid ? state.percentage : -1,
-               (unsigned)state.charging);
+               (unsigned)state.charging, streak, req, sim);
 }
-MSH_CMD_EXPORT(battery_stats, IRQ valid USB status ADC);
+MSH_CMD_EXPORT(battery_stats, IRQ valid USB status ADC and low-battery sim);
 #endif
 
 #ifdef BSP_USING_CHARGER
@@ -157,6 +216,46 @@ static rt_err_t release_adc(void)
     return adc_release_result;
 }
 
+static void update_low_battery_guard(const battery_snapshot_t *snap, bool sampled_voltage)
+{
+    bool notify = false;
+    rt_base_t level = rt_hw_interrupt_disable();
+    if (snap->charge_valid && snap->usb_present)
+    {
+        low_voltage_streak = 0;
+        low_shutdown_req = false;
+    }
+    else if (sampled_voltage && snap->voltage_valid && snap->charge_valid &&
+             !snap->usb_present && snap->voltage_mv >= BATTERY_VALID_MIN_MV &&
+             snap->voltage_mv <= BATTERY_VALID_MAX_MV)
+    {
+        if (snap->voltage_mv <= BATTERY_LOW_SHUTDOWN_MV)
+        {
+            if (low_voltage_streak < 255u) ++low_voltage_streak;
+            unsigned need = snap->voltage_mv <= BATTERY_LOW_FAST_MV ?
+                BATTERY_LOW_FAST_CONFIRM_COUNT : BATTERY_LOW_CONFIRM_COUNT;
+            if (low_voltage_streak >= need && !low_shutdown_req)
+            {
+                low_shutdown_req = true;
+                notify = true;
+            }
+        }
+        else if (snap->voltage_mv >= BATTERY_LOW_RECOVER_MV)
+        {
+            low_voltage_streak = 0;
+            low_shutdown_req = false;
+        }
+    }
+    unsigned streak = low_voltage_streak;
+    rt_hw_interrupt_enable(level);
+    if (notify)
+    {
+        LOG_W("continuous low battery %lu mV (streak=%u, unplugged); requesting shutdown",
+              (unsigned long)snap->voltage_mv, streak);
+        ui_app_status_changed();
+    }
+}
+
 static void sample(bool sample_voltage)
 {
 #if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
@@ -166,8 +265,24 @@ static void sample(bool sample_voltage)
     battery_snapshot_t next;
     battery_get_snapshot(&next);
     next.charge_valid = false;
+    bool simulated = false;
+    rt_uint32_t sim_raw = 0;
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
+    {
+        rt_base_t level = rt_hw_interrupt_disable();
+        if (sim_active)
+        {
+            simulated = true;
+            next.usb_present = sim_usb_present;
+            next.charging = sim_usb_present;
+            next.charge_valid = true;
+            sim_raw = sim_voltage_mv * 10u;
+        }
+        rt_hw_interrupt_enable(level);
+    }
+#endif
 #ifdef BSP_USING_CHARGER
-    if (epd_charge_ready())
+    if (!simulated && epd_charge_ready())
     {
         uint8_t detected = 0, charging = 0;
         rt_charge_err_t detect_result = rt_charge_get_detect_status(&detected);
@@ -185,14 +300,22 @@ static void sample(bool sample_voltage)
     {
         /* Status polling preserves the last measurement; only fresh voltage
          * samples advance the SDK's voltage and percentage filters. */
+        update_low_battery_guard(&next, false);
         publish(&next);
         return;
     }
     next.voltage_valid = false;
     next.percentage_valid = false;
     rt_uint32_t voltage = 0;
-    if (adc && rt_device_read(adc, BATTERY_ADC_CHANNEL, &voltage, sizeof(voltage)) ==
-               sizeof(voltage))
+    if (simulated)
+    {
+        voltage = sim_raw;
+        next.voltage_mv = voltage / 10u;
+        next.voltage_valid = true;
+        next.last_success_tick = rt_tick_get();
+    }
+    else if (adc && rt_device_read(adc, BATTERY_ADC_CHANNEL, &voltage, sizeof(voltage)) ==
+                    sizeof(voltage))
     {
         next.voltage_mv = voltage / 10u;
         next.voltage_valid = true;
@@ -225,6 +348,7 @@ static void sample(bool sample_voltage)
         }
     }
 #endif
+    update_low_battery_guard(&next, true);
     publish(&next);
 }
 
@@ -266,6 +390,12 @@ static void battery_worker(void *parameter)
         battery_get_snapshot(&previous);
         rt_tick_t voltage_period = rt_tick_from_millisecond(previous.usb_present ?
             BATTERY_USB_VOLTAGE_PERIOD_MS : BATTERY_IDLE_VOLTAGE_PERIOD_MS);
+        {
+            rt_base_t slevel = rt_hw_interrupt_disable();
+            bool fast_recheck = low_voltage_streak > 0u && !low_shutdown_req && !previous.usb_present;
+            rt_hw_interrupt_enable(slevel);
+            if (fast_recheck) voltage_period = rt_tick_from_millisecond(BATTERY_LOW_RECHECK_MS);
+        }
         rt_tick_t started = rt_tick_get();
         rt_tick_t voltage_age = started - last_voltage_attempt;
         rt_tick_t status_age = started - last_status_attempt;
@@ -433,5 +563,86 @@ void battery_set_low_power_state(uint8_t value)
     rt_base_t level = rt_hw_interrupt_disable();
     low_power = value;
     rt_hw_interrupt_enable(level);
+}
+
+bool battery_low_shutdown_requested(void)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    bool req = low_shutdown_req;
+    rt_hw_interrupt_enable(level);
+    return req;
+}
+
+static bool probe_usb_present(void)
+{
+#ifdef BSP_USING_CHARGER
+    if (epd_charge_ready())
+    {
+        uint8_t detected = 0;
+        if (rt_charge_get_detect_status(&detected) == RT_CHARGE_EOK)
+            return detected != 0;
+    }
+#endif
+    return rt_pin_read(EPD_USB_DETECT_PIN) == PIN_HIGH;
+}
+
+bool battery_probe_critical_low(uint32_t *out_mv, bool *out_usb)
+{
+    if (out_mv) *out_mv = 0u;
+    if (out_usb) *out_usb = false;
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
+    {
+        rt_base_t level = rt_hw_interrupt_disable();
+        bool sim = sim_active;
+        bool sim_usb = sim_usb_present;
+        uint32_t sim_mv = sim_voltage_mv;
+        rt_hw_interrupt_enable(level);
+        if (sim)
+        {
+            if (out_usb) *out_usb = sim_usb;
+            if (out_mv) *out_mv = sim_mv;
+            return !sim_usb && sim_mv >= BATTERY_VALID_MIN_MV &&
+                   sim_mv < BATTERY_CRITICAL_BOOT_MV;
+        }
+    }
+#endif
+    bool usb = probe_usb_present();
+    if (out_usb) *out_usb = usb;
+    if (usb) return false;
+
+    rt_device_t probe_adc = rt_device_find("bat1");
+    if (!probe_adc || rt_device_open(probe_adc, RT_DEVICE_OFLAG_RDONLY) != RT_EOK)
+        return false;
+    uint32_t samples[3] = {0, 0, 0};
+    unsigned valid = 0u;
+    for (unsigned i = 0u; i < 3u; ++i)
+    {
+        rt_uint32_t raw = 0;
+        if (rt_device_read(probe_adc, BATTERY_ADC_CHANNEL, &raw, sizeof(raw)) == sizeof(raw))
+        {
+            uint32_t mv = raw / 10u;
+            if (mv >= BATTERY_VALID_MIN_MV && mv <= BATTERY_VALID_MAX_MV)
+                samples[valid++] = mv;
+        }
+        if (i + 1u < 3u) rt_thread_mdelay(2);
+    }
+    (void)rt_device_close(probe_adc);
+    if (valid == 0u) return false;
+
+    uint32_t mv = samples[0];
+    if (valid == 2u)
+        mv = (samples[0] + samples[1]) / 2u;
+    else if (valid == 3u)
+    {
+        if (samples[0] > samples[1]) { uint32_t t = samples[0]; samples[0] = samples[1]; samples[1] = t; }
+        if (samples[1] > samples[2]) { uint32_t t = samples[1]; samples[1] = samples[2]; samples[2] = t; }
+        if (samples[0] > samples[1]) { uint32_t t = samples[0]; samples[0] = samples[1]; samples[1] = t; }
+        mv = samples[1];
+    }
+    if (out_mv) *out_mv = mv;
+    /* Re-check USB_DET in case cable was plugged during the 4 ms ADC window. */
+    usb = probe_usb_present();
+    if (out_usb) *out_usb = usb;
+    return !usb && mv < BATTERY_CRITICAL_BOOT_MV;
 }
 

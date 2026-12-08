@@ -212,7 +212,7 @@ Snapshots are persisted under `/flash/system/widgets/` with an incremented globa
 
 ## 9. Sleep Cover Publishing (`sleep_cover: true`)
 
-Unlike an interactive Dynamic Lockscreen (`"lockscreen": true`), a sleep cover is designed for passive display during Wallpaper System Sleep (such as the current book cover, today's schedule, a lyrics poster, or word of the day), rendering a pre-published image directly upon entering sleep without loading the app's `.so`:
+Unlike an interactive Dynamic Lockscreen (`"lockscreen": true`), a sleep cover is designed for passive display during Wallpaper System Sleep (such as the current book cover, today's schedule, a lyrics poster, or a gallery photo), rendering a pre-published image directly upon entering sleep without loading the app's `.so`:
 
 1. Declare `"sleep_cover": true` in `app.json`.
 2. Publish a cover at the appropriate moment using any of the following APIs (call `epd_app_clear_cover("myapp")` to clear):

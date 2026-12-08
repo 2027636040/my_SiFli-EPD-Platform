@@ -6,7 +6,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "bf0_hal.h"
-#include "drv_common.h"
+#include "epd_hw_crc.h"
 #include "drv_epic.h"
 #include "epd_image.h"
 #include "epd_memory.h"
@@ -261,7 +261,7 @@ static int cmd_hw_accel_bench(int argc, char **argv)
 
     /* 4. CRC1 HW accelerator */
     {
-        uint32_t c_ieee = drv_hw_crc32(0, (const uint8_t *)"123456789", 9);
+        uint32_t c_ieee = epd_hw_crc32(0, (const uint8_t *)"123456789", 9);
         bool ok = (c_ieee == 0xCBF43926u);
         uint8_t *buf = epd_app_alloc(65536 + 64, EPD_APP_PSRAM);
         uint32_t us_hw = 0, us_sw = 0;
@@ -270,10 +270,10 @@ static int cmd_hw_accel_bench(int argc, char **argv)
             uint8_t *p = buf + 3; /* deliberately unaligned! */
             for (int i = 0; i < 65536; ++i) p[i] = (uint8_t)(i * 131u + 7u);
             uint32_t t0 = HAL_DBG_DWT_GetCycles();
-            uint32_t hw = drv_hw_crc32(0, p, 65536);
+            uint32_t hw = epd_hw_crc32(0, p, 65536);
             us_hw = dwt_us(t0, HAL_DBG_DWT_GetCycles());
-            uint32_t hw_chunk = drv_hw_crc32(0, p, 137);
-            hw_chunk = drv_hw_crc32(hw_chunk, p + 137, 65536 - 137);
+            uint32_t hw_chunk = epd_hw_crc32(0, p, 137);
+            hw_chunk = epd_hw_crc32(hw_chunk, p + 137, 65536 - 137);
             t0 = HAL_DBG_DWT_GetCycles();
             uint32_t sw = sw_crc32_ref(0, p, 65536);
             us_sw = dwt_us(t0, HAL_DBG_DWT_GetCycles());

@@ -112,6 +112,11 @@ bool epd_service_is_worker(epd_service_t *service);
  * The worker must finish writes and release resources before returning on stop.
  * Its flush/UI callbacks must be bounded, nonblocking cooperative steps. */
 void epd_service_set_reclaimable(epd_service_t *service, bool reclaimable);
+/* Opt in a root service to keep its dynamic application retained in
+ * EPD_APP_BG_STATE when background tasks settle (e.g. paused media playback),
+ * while remaining reclaimable under memory pressure and keeping background
+ * command/media admission active. */
+void epd_service_set_retain_idle(epd_service_t *service, bool retain);
 /* Acquire before accepting data-changing work (including queued work). A false
  * result means cancellation has won; do not accept the work. Balanced holds
  * protect the entire application from memory-pressure cancellation. */

@@ -62,6 +62,11 @@ static bool allowed(epd_sound_channel_t channel)
         !epd_sound_read(&sound) || !sound.available || !sound.output_ready || sound.muted ||
         !sound.volume[EPD_SOUND_MASTER] || !sound.volume[channel] || !sound.effective[channel])
         return false;
+    if (channel == EPD_SOUND_TOUCH)
+    {
+        epd_media_t media;
+        if (epd_media_read(&media, NULL) && media.playing) return false;
+    }
     return !board_power_pending() && !system_reset_blocks_apps();
 }
 

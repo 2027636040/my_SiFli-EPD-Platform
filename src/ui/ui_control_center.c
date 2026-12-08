@@ -79,7 +79,7 @@ typedef enum {
 
 typedef struct {
     lv_obj_t *panel, *badge, *icon, *title, *sub;
-    bool active;
+    bool active, styled;
 } tile_t;
 
 typedef struct {
@@ -112,6 +112,10 @@ typedef struct {
     frontlight_mode_t light_mode;
     bool light_available, light_mode_available, light_save_failed, volume_muted;
     uint32_t notices_revision, media_revision, locale_revision, catalog_revision, scale_revision;
+    char wifi_sub[40], bt_sub[48];
+    uint8_t wifi_sub_state, bt_sub_state;
+    rt_tick_t radio_poll_tick;
+    bool radio_polled;
     action_t action;
     char action_app[EPD_SYSTEM_APP_ID_SIZE], action_id[EPD_NOTIFICATION_ID_SIZE];
 } center_t;
@@ -380,11 +384,14 @@ static void tile_create(tile_t *t, lv_obj_t *parent, const lv_image_dsc_t *icon_
     lv_label_set_long_mode(t->sub, LV_LABEL_LONG_DOT);
     lv_obj_remove_flag(t->sub, LV_OBJ_FLAG_CLICKABLE);
     t->active = false;
+    t->styled = false;
 }
 
 static void tile_set_active(tile_t *t, bool active)
 {
     if (!t->panel) return;
+    if (t->styled && t->active == active) return;
+    t->styled = true;
     t->active = active;
     if (active) {
         lv_obj_set_style_bg_color(t->panel, BLOOM_COLOR_INK, 0);
@@ -607,33 +614,29 @@ static void controls_render(void)
     if (center.notifications) return;
 
     /* 6 Quick Tiles */
-    bool wifi_on = ui_settings_enabled(UI_SETTING_WIFI);
-    tile_set_active(&center.tiles[TILE_WIFI], wifi_on);
-    center_text(center.tiles[TILE_WIFI].title, epd_get_str(center_wifi));
-    {
-        char wifi_sub[40] = "";
+    rt_tick_t now_tick = rt_tick_get();
+    bool refresh_radio = !center.radio_polled || center.dirty ||
+                         center.wifi_sub_state != (uint8_t)status.wifi ||
+                         center.bt_sub_state != (uint8_t)status.bluetooth ||
+                         (rt_tick_t)(now_tick - center.radio_poll_tick) >= rt_tick_from_millisecond(500);
+    if (refresh_radio) {
+        center.radio_polled = true;
+        center.radio_poll_tick = now_tick;
+        center.wifi_sub_state = (uint8_t)status.wifi;
+        center.bt_sub_state = (uint8_t)status.bluetooth;
+        center.wifi_sub[0] = '\0';
+        center.bt_sub[0] = '\0';
 #ifdef RT_USING_WIFI
         if (status.wifi == UI_RADIO_CONNECTED) {
             wlan_snapshot_t ws;
             memset(&ws, 0, sizeof(ws));
             if (wlan_service_snapshot(&ws) == RT_EOK) {
                 if (ws.connected && ws.current.id.ssid[0])
-                    snprintf(wifi_sub, sizeof(wifi_sub), "%s", ws.current.id.ssid);
+                    snprintf(center.wifi_sub, sizeof(center.wifi_sub), "%s", ws.current.id.ssid);
                 wlan_service_snapshot_free(&ws);
             }
         }
 #endif
-        center_text(center.tiles[TILE_WIFI].sub,
-            wifi_sub[0] ? wifi_sub :
-            status.wifi == UI_RADIO_CONNECTED ? epd_get_str(center_connected) :
-            wifi_on ? epd_get_str(center_on) : epd_get_str(center_off));
-    }
-
-    bool bt_on = ui_settings_enabled(UI_SETTING_BLUETOOTH);
-    tile_set_active(&center.tiles[TILE_BT], bt_on);
-    center_text(center.tiles[TILE_BT].title, epd_get_str(center_bluetooth));
-    {
-        char bt_sub[48] = "";
 #ifndef _WIN32
         if (status.bluetooth == UI_RADIO_CONNECTED) {
             btpan_snapshot_t bs;
@@ -641,7 +644,7 @@ static void controls_render(void)
             if (btpan_snapshot(&bs) == RT_EOK) {
                 for (unsigned i = 0; i < bs.count; ++i) {
                     if (bs.devices[i].connected && bs.devices[i].name && bs.devices[i].name[0]) {
-                        snprintf(bt_sub, sizeof(bt_sub), "%s", bs.devices[i].name);
+                        snprintf(center.bt_sub, sizeof(center.bt_sub), "%s", bs.devices[i].name);
                         if (bs.devices[i].earphone || bs.devices[i].pan_connected) break;
                     }
                 }
@@ -649,11 +652,23 @@ static void controls_render(void)
             }
         }
 #endif
-        center_text(center.tiles[TILE_BT].sub,
-            bt_sub[0] ? bt_sub :
-            status.bluetooth == UI_RADIO_CONNECTED ? epd_get_str(center_connected) :
-            bt_on ? epd_get_str(center_on) : epd_get_str(center_off));
     }
+
+    bool wifi_on = ui_settings_enabled(UI_SETTING_WIFI);
+    tile_set_active(&center.tiles[TILE_WIFI], wifi_on);
+    center_text(center.tiles[TILE_WIFI].title, epd_get_str(center_wifi));
+    center_text(center.tiles[TILE_WIFI].sub,
+        center.wifi_sub[0] ? center.wifi_sub :
+        status.wifi == UI_RADIO_CONNECTED ? epd_get_str(center_connected) :
+        wifi_on ? epd_get_str(center_on) : epd_get_str(center_off));
+
+    bool bt_on = ui_settings_enabled(UI_SETTING_BLUETOOTH);
+    tile_set_active(&center.tiles[TILE_BT], bt_on);
+    center_text(center.tiles[TILE_BT].title, epd_get_str(center_bluetooth));
+    center_text(center.tiles[TILE_BT].sub,
+        center.bt_sub[0] ? center.bt_sub :
+        status.bluetooth == UI_RADIO_CONNECTED ? epd_get_str(center_connected) :
+        bt_on ? epd_get_str(center_on) : epd_get_str(center_off));
 
     bool tone_lit = center.light_available && center.light_percent > 0;
     tile_set_active(&center.tiles[TILE_TONE], tone_lit);
@@ -1161,6 +1176,8 @@ void ui_control_center_open(bool notifications)
     }
     selected = next;
     center.visible = true;
+    center.dirty = true;
+    center.radio_polled = false;
     center.page = 0;
     center.failed = false;
     center.action = ACTION_NONE;

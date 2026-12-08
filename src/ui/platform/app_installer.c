@@ -2,6 +2,7 @@
 #include "storage_internal.h"
 #include "storage_file_internal.h"
 #include "app_installer.h"
+#include "epd_pkg_service_internal.h"
 #include "epd_memory.h"
 #include "system_reset_guard.h"
 #include "boards/board_service.h"
@@ -583,6 +584,7 @@ void app_installer_init(void)
     for (storage_volume_t v = STORAGE_FLASH; v < STORAGE_COUNT; ++v)
         volume_ready_set(v, storage_available(v) && discard_interrupted(&paths[v]) &&
                            (v != STORAGE_FLASH || prepare_data(v)));
+    if (volume_ready[STORAGE_SD]) epd_pkg_service_cleanup_orphans();
     installer_io_active = false;
     sleep_guard_release(&cleanup_hold);
     if (!volume_ready[STORAGE_FLASH]) rt_kprintf("[apps] internal temporary file cleanup incomplete\n");
@@ -606,6 +608,7 @@ static void prepare_card(void *parameter)
     bool ready = volume_ready_set(STORAGE_SD, discard_interrupted(&paths[STORAGE_SD]) &&
                            prepare_data(STORAGE_SD) && storage_session_valid(STORAGE_SD, session));
     if (ready && app_installer_volume_ready(STORAGE_FLASH)) prepare_data(STORAGE_FLASH);
+    if (ready) epd_pkg_service_cleanup_orphans();
     installer_io_active = false;
     if (!ready && storage_available(STORAGE_SD)) rt_kprintf("[apps] TF temporary file cleanup incomplete\n");
     app_catalog_changed();
@@ -1123,8 +1126,13 @@ static int sap_recv_cmd(int argc, char **argv)
     snprintf(sap_rym.dest, sizeof(sap_rym.dest), "%s", argv[1]);
     sap_rym.fd = -1;
     struct rym_ctx rctx;
-    rt_err_t res = rym_recv_on_device(&rctx, rt_console_get_device(), RT_DEVICE_OFLAG_RDWR | RT_DEVICE_FLAG_INT_RX,
+    rt_device_t dev = rt_console_get_device();
+    rt_uint16_t orig_open_flag = dev ? dev->open_flag : 0;
+    rt_uint16_t rym_oflag = RT_DEVICE_OFLAG_RDWR |
+        ((dev && (dev->flag & RT_DEVICE_FLAG_DMA_RX)) ? RT_DEVICE_FLAG_DMA_RX : RT_DEVICE_FLAG_INT_RX);
+    rt_err_t res = rym_recv_on_device(&rctx, dev, rym_oflag,
                                       sap_rym_begin, sap_rym_data, sap_rym_end, 1000);
+    if (dev) dev->open_flag = orig_open_flag;
     if (sap_rym.fd >= 0) { close(sap_rym.fd); sap_rym.fd = -1; }
     rt_kprintf("sap_recv: res=%d dest=%s\n", (int)res, sap_rym.dest);
     return 0;

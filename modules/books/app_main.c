@@ -148,6 +148,7 @@ static void open_trace_worker_mark(uint32_t serial, unsigned stamp)
     rt_hw_interrupt_enable(level);
 }
 
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
 static int open_trace_age(unsigned stamp)
 {
     return open_trace.mask & (1u << stamp) ?
@@ -163,6 +164,7 @@ static int open_trace_profile(unsigned stage, unsigned end, bool calls)
     const epd_render_profile_item_t *b = &open_trace.profile[end].stage[stage];
     return (int32_t)(calls ? b->calls - a->calls : b->ticks - a->ticks);
 }
+#endif
 
 static void open_trace_poll(void)
 {
@@ -171,6 +173,7 @@ static void open_trace_poll(void)
     if (!lv_refreshing_done()) { open_trace.ready_busy = true; return; }
     if (!open_trace.ready_busy || !(open_trace.mask & (1u << OPEN_READER_DONE))) return;
     open_trace_stop();
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
     rt_kprintf("books open_ui serial=%u tick=%u hz=%u mask=%x attached=%d nav=%d ui=%d "
                "create=%d:%d scale=%d:%d resume=%d\n",
         (unsigned)open_trace.serial, (unsigned)open_trace.tick[OPEN_BEGIN], (unsigned)RT_TICK_PER_SECOND,
@@ -190,6 +193,7 @@ static void open_trace_poll(void)
         open_trace_profile(EPD_RENDER_BITMAP, 1, true), open_trace_profile(EPD_RENDER_BITMAP, 1, false),
         open_trace_profile(EPD_RENDER_SETTLE, 1, false), open_trace_profile(EPD_RENDER_COPY, 1, false),
         open_trace_profile(EPD_RENDER_SETTLE, 2, false), open_trace_profile(EPD_RENDER_COPY, 2, false));
+#endif
 }
 
 static bool page_input_ready(uint32_t key)
@@ -671,15 +675,29 @@ static void books_worker(epd_service_t *service)
     {
         rt_tick_t started = rt_tick_get();
         uint32_t trace = open_trace_worker_begin();
-        bool worked = ui_bookshelf_worker_step(service);
-        open_trace_worker_mark(trace, OPEN_SHELF_DONE);
-        worked |= books_cover_cache_worker_step(service, reader_session);
-        worked |= ui_reader_cache_worker_priority(service);
-        bool reader_worked = epd_reader_worker_step(service);
-        worked |= reader_worked;
-        worked |= ui_reader_cache_worker_step(service, reader_worked);
-        worked |= books_marks_worker(service);
-        open_trace_worker_mark(trace, OPEN_READER_DONE);
+        bool worked = false;
+        bool reader_worked = false;
+        if (reader_session) {
+            worked |= books_cover_cache_worker_step(service, reader_session);
+            worked |= ui_reader_cache_worker_priority(service);
+            reader_worked = epd_reader_worker_step(service);
+            worked |= reader_worked;
+            open_trace_worker_mark(trace, OPEN_READER_DONE);
+            worked |= ui_bookshelf_worker_step(service);
+            open_trace_worker_mark(trace, OPEN_SHELF_DONE);
+            worked |= ui_reader_cache_worker_step(service, reader_worked);
+            worked |= books_marks_worker(service);
+        } else {
+            worked = ui_bookshelf_worker_step(service);
+            open_trace_worker_mark(trace, OPEN_SHELF_DONE);
+            worked |= books_cover_cache_worker_step(service, reader_session);
+            worked |= ui_reader_cache_worker_priority(service);
+            reader_worked = epd_reader_worker_step(service);
+            worked |= reader_worked;
+            worked |= ui_reader_cache_worker_step(service, reader_worked);
+            worked |= books_marks_worker(service);
+            open_trace_worker_mark(trace, OPEN_READER_DONE);
+        }
         work_ticks += (rt_tick_t)(rt_tick_get() - started);
         /* Pending events do not block. Bound sub-tick rounds as well so a fast
          * producer cannot starve a lower-priority thread holding a shared lock. */

@@ -17,6 +17,9 @@ enum {
     EVENT_RESUME = 1u << 2
 };
 
+#define FLAC_IO_BUF_BYTES (128u * 1024u)
+#define FLAC_IO_READ_CHUNK (32u * 1024u)
+
 struct music_decoder {
     music_backend_wake_fn wake;
     void *wake_userdata;
@@ -26,6 +29,11 @@ struct music_decoder {
     int file_fd;
     bool file_eof;
     uint64_t file_bytes;
+    uint8_t *io_buf;
+    size_t io_cap;
+    uint64_t io_offset;
+    size_t io_pos;
+    size_t io_len;
     epd_pcm_output_t *output;
     int16_t *pcm;
     size_t pcm_capacity;
@@ -175,16 +183,50 @@ static FLAC__StreamDecoderReadStatus flac_read(const FLAC__StreamDecoder *decode
     (void)decoder;
     if (!*bytes || cancelled(b)) return FLAC__STREAM_DECODER_READ_STATUS_ABORT;
     if (*bytes > INT_MAX) *bytes = INT_MAX;
-    count = read(b->file_fd, buffer, *bytes);
-    if (count < 0) {
-        fail(b, MUSIC_BACKEND_IO, errno);
-        return FLAC__STREAM_DECODER_READ_STATUS_ABORT;
+    if (!b->io_buf) {
+        count = read(b->file_fd, buffer, *bytes);
+        if (count < 0) {
+            fail(b, MUSIC_BACKEND_IO, errno);
+            return FLAC__STREAM_DECODER_READ_STATUS_ABORT;
+        }
+        *bytes = (size_t)count;
+        b->file_eof = count == 0;
+        if (cancelled(b)) return FLAC__STREAM_DECODER_READ_STATUS_ABORT;
+        return count ? FLAC__STREAM_DECODER_READ_STATUS_CONTINUE :
+                       FLAC__STREAM_DECODER_READ_STATUS_END_OF_STREAM;
     }
-    *bytes = (size_t)count;
-    b->file_eof = count == 0;
-    if (cancelled(b)) return FLAC__STREAM_DECODER_READ_STATUS_ABORT;
-    return count ? FLAC__STREAM_DECODER_READ_STATUS_CONTINUE :
-                   FLAC__STREAM_DECODER_READ_STATUS_END_OF_STREAM;
+    size_t want = *bytes;
+    size_t copied = 0;
+    while (copied < want) {
+        if (b->io_pos < b->io_len) {
+            size_t avail = b->io_len - b->io_pos;
+            size_t take = want - copied;
+            if (take > avail) take = avail;
+            memcpy(buffer + copied, b->io_buf + b->io_pos, take);
+            b->io_pos += take;
+            copied += take;
+            continue;
+        }
+        if (copied > 0) break;
+        b->io_offset += (uint64_t)b->io_len;
+        b->io_pos = b->io_len = 0;
+        size_t req = b->io_cap > FLAC_IO_READ_CHUNK ? FLAC_IO_READ_CHUNK : b->io_cap;
+        count = read(b->file_fd, b->io_buf, req);
+        if (count < 0) {
+            fail(b, MUSIC_BACKEND_IO, errno);
+            return FLAC__STREAM_DECODER_READ_STATUS_ABORT;
+        }
+        if (count == 0) {
+            b->file_eof = true;
+            *bytes = 0;
+            return FLAC__STREAM_DECODER_READ_STATUS_END_OF_STREAM;
+        }
+        b->io_len = (size_t)count;
+        if (cancelled(b)) return FLAC__STREAM_DECODER_READ_STATUS_ABORT;
+    }
+    *bytes = copied;
+    b->file_eof = false;
+    return FLAC__STREAM_DECODER_READ_STATUS_CONTINUE;
 }
 
 static FLAC__StreamDecoderSeekStatus flac_file_seek(const FLAC__StreamDecoder *decoder,
@@ -198,10 +240,17 @@ static FLAC__StreamDecoderSeekStatus flac_file_seek(const FLAC__StreamDecoder *d
         fail(b, MUSIC_BACKEND_SEEK, EOVERFLOW);
         return FLAC__STREAM_DECODER_SEEK_STATUS_ERROR;
     }
+    if (b->io_buf && offset >= b->io_offset && offset <= b->io_offset + (uint64_t)b->io_len) {
+        b->io_pos = (size_t)(offset - b->io_offset);
+        b->file_eof = false;
+        return FLAC__STREAM_DECODER_SEEK_STATUS_OK;
+    }
     if (lseek(b->file_fd, target, SEEK_SET) != target) {
         fail(b, MUSIC_BACKEND_IO, errno);
         return FLAC__STREAM_DECODER_SEEK_STATUS_ERROR;
     }
+    b->io_offset = offset;
+    b->io_pos = b->io_len = 0;
     b->file_eof = false;
     return FLAC__STREAM_DECODER_SEEK_STATUS_OK;
 }
@@ -213,6 +262,10 @@ static FLAC__StreamDecoderTellStatus flac_tell(const FLAC__StreamDecoder *decode
     off_t position;
     (void)decoder;
     if (cancelled(b)) return FLAC__STREAM_DECODER_TELL_STATUS_ERROR;
+    if (b->io_buf) {
+        *offset = b->io_offset + (uint64_t)b->io_pos;
+        return FLAC__STREAM_DECODER_TELL_STATUS_OK;
+    }
     position = lseek(b->file_fd, 0, SEEK_CUR);
     if (position < 0) {
         fail(b, MUSIC_BACKEND_IO, errno);
@@ -453,6 +506,7 @@ int music_decoder_close(music_decoder_t *b)
         b->decoder = NULL;
     }
     if (b->file_fd >= 0) close(b->file_fd);
+    epd_app_free(b->io_buf);
     epd_app_free(b->pcm);
     epd_app_free(b->filename);
     session = b->snapshot.session_id;
@@ -507,6 +561,10 @@ int music_decoder_open(music_decoder_t *b, const char *path)
     if (file_bytes < 0 || lseek(b->file_fd, 0, SEEK_SET) != 0)
         return fail(b, MUSIC_BACKEND_IO, errno);
     b->file_bytes = (uint64_t)file_bytes;
+    b->io_buf = epd_app_alloc(FLAC_IO_BUF_BYTES, EPD_APP_PSRAM);
+    b->io_cap = b->io_buf ? FLAC_IO_BUF_BYTES : 0u;
+    b->io_offset = 0u;
+    b->io_pos = b->io_len = 0u;
     b->decoder = FLAC__stream_decoder_new();
     if (!b->decoder) return fail(b, MUSIC_BACKEND_NO_MEMORY, 0);
     init = FLAC__stream_decoder_init_stream(b->decoder, flac_read, flac_file_seek,
@@ -606,7 +664,7 @@ int music_decoder_pump(music_decoder_t *b)
     }
     size_t frame_bytes = (size_t)b->snapshot.channels * sizeof(int16_t);
     if (b->pcm_offset < b->pcm_bytes) {
-        size_t max_chunk = 320u * b->snapshot.channels;
+        size_t max_chunk = 512u * frame_bytes;
         bytes = b->pcm_bytes - b->pcm_offset;
         /* SDK FLAC example feeds small PCM blocks and retries when full. */
         if (bytes > max_chunk) bytes = max_chunk;
@@ -647,6 +705,7 @@ int music_decoder_pump(music_decoder_t *b)
             return rc ? 1 : 0;
         }
         uint32_t cached_ms = epd_pcm_output_cached_ms(b->output);
+        epd_pcm_output_set_draining(b->output);
         b->drain_start = rt_tick_get();
         b->drain_ticks = rt_tick_from_millisecond(cached_ms + 20);
         b->draining = true;

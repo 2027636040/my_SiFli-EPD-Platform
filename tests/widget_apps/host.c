@@ -1,11 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "platform/epd_widget.h"
-#include "words_fsrs.h"
-#include "words_learning.h"
 #include "weather_retry.h"
 #include "dfs_posix.h"
 
-#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -265,31 +262,31 @@ static void test_widget_store(void)
     /* Canvas publish/read roundtrip & bounds */
     uint8_t pixels[64 * 32];
     for (size_t i = 0; i < sizeof(pixels); ++i) pixels[i] = (uint8_t)(i * 7u);
-    CHECK(!epd_widget_publish_canvas("board", "c1", NULL, 10, 10));
-    CHECK(!epd_widget_publish_canvas("board", "c1", pixels, 0, 10));
-    CHECK(!epd_widget_publish_canvas("board", "c1", pixels, 256, 256)); /* 64 KiB > 32 KiB max */
+    CHECK(!epd_widget_publish_canvas("notes", "c1", NULL, 10, 10));
+    CHECK(!epd_widget_publish_canvas("notes", "c1", pixels, 0, 10));
+    CHECK(!epd_widget_publish_canvas("notes", "c1", pixels, 256, 256)); /* 64 KiB > 32 KiB max */
 
     /* fsync failure must clean .tmp and not publish */
     fail_canvas_fsync = true;
-    CHECK(!epd_widget_publish_canvas("board", "c1", pixels, 64, 32));
+    CHECK(!epd_widget_publish_canvas("notes", "c1", pixels, 64, 32));
     fail_canvas_fsync = false;
     uint8_t *rp = NULL;
     uint16_t rw = 0, rh = 0;
-    CHECK(!epd_widget_read_canvas("board", "c1", &rp, &rw, &rh) && rp == NULL);
+    CHECK(!epd_widget_read_canvas("notes", "c1", &rp, &rw, &rh) && rp == NULL);
 
     /* Valid publish & overwrite & read */
     uint32_t rev1 = epd_widget_revision();
-    CHECK(epd_widget_publish_canvas("board", "c1", pixels, 64, 32));
+    CHECK(epd_widget_publish_canvas("notes", "c1", pixels, 64, 32));
     CHECK(epd_widget_revision() == rev1 + 1u);
-    CHECK(epd_widget_read_canvas("board", "c1", &rp, &rw, &rh));
+    CHECK(epd_widget_read_canvas("notes", "c1", &rp, &rw, &rh));
     CHECK(rp != NULL && rw == 64 && rh == 32 && memcmp(rp, pixels, sizeof(pixels)) == 0);
     epd_app_free(rp);
 
     /* Corrupt canvas magic rejected without leaking memory */
-    mem_file_t *cf = file_find("/flash/system/widgets/board__c1.wl8");
+    mem_file_t *cf = file_find("/flash/system/widgets/notes__c1.wl8");
     CHECK(cf != NULL && cf->size > 4);
     cf->data[0] ^= 0xFFu;
-    CHECK(!epd_widget_read_canvas("board", "c1", &rp, &rw, &rh) && rp == NULL);
+    CHECK(!epd_widget_read_canvas("notes", "c1", &rp, &rw, &rh) && rp == NULL);
 
     /* Publish canvas alongside existing weather/today_1 snapshot to verify clear removes BOTH */
     CHECK(epd_widget_publish_canvas("weather", "today_1", pixels, 64, 32));
@@ -319,96 +316,7 @@ static void test_widget_store(void)
     puts("PASS epd_widget_store (snapshot clamp, ID safety, canvas atomic publish/corrupt/clear)");
 }
 
-/* ---- 2. modules/words/core FSRS-6 & learning tests ---- */
-static void test_words_fsrs_and_learning(void)
-{
-    const int64_t t0 = 1700000000LL;
-    words_card_t fresh = {0};
-    words_card_t again = {0}, hard = {0}, good = {0}, easy = {0};
-
-    /* Invalid inputs leave result unchanged */
-    words_card_t sentinel = { .stability = 42.0, .difficulty = 5.0, .reviews = 7 };
-    words_card_t out = sentinel;
-    CHECK(!words_fsrs_review(NULL, WORDS_GOOD, t0, &out));
-    CHECK(!words_fsrs_review(&fresh, (words_rating_t)0, t0, &out));
-    CHECK(!words_fsrs_review(&fresh, (words_rating_t)5, t0, &out));
-    CHECK(!words_fsrs_review(&fresh, WORDS_GOOD, -1, &out));
-    CHECK(out.stability == 42.0 && out.reviews == 7);
-
-    /* Initial ratings monotonicity: AGAIN < HARD < GOOD < EASY */
-    CHECK(words_fsrs_review(&fresh, WORDS_AGAIN, t0, &again));
-    CHECK(words_fsrs_review(&fresh, WORDS_HARD, t0, &hard));
-    CHECK(words_fsrs_review(&fresh, WORDS_GOOD, t0, &good));
-    CHECK(words_fsrs_review(&fresh, WORDS_EASY, t0, &easy));
-    CHECK(again.phase == WORDS_LEARNING && again.step == 0 && again.due == t0 + 60);
-    CHECK(hard.phase == WORDS_LEARNING && hard.step == 0 && hard.due == t0 + 330);
-    CHECK(good.phase == WORDS_LEARNING && good.step == 1 && good.due == t0 + 600);
-    /* FSRS-6 initial EASY stability w[3]=8.2956 -> rounded interval = 8 days exactly */
-    CHECK(easy.phase == WORDS_REVIEW && easy.step == 0 && easy.due == t0 + 8LL * 86400LL);
-    CHECK(fabs(easy.stability - 8.2956) < 1e-9);
-    CHECK(again.stability < hard.stability && hard.stability < good.stability && good.stability < easy.stability);
-    CHECK(again.difficulty >= hard.difficulty && hard.difficulty >= good.difficulty && good.difficulty >= easy.difficulty);
-
-    /* Backwards clock rejected on non-new card */
-    CHECK(!words_fsrs_review(&good, WORDS_GOOD, t0 - 1, &out));
-
-    /* Learning step 1 -> GOOD graduates to REVIEW; lapse in REVIEW -> RELEARNING -> REVIEW */
-    words_card_t rev = {0}, rel = {0}, back = {0};
-    CHECK(words_fsrs_review(&good, WORDS_GOOD, t0 + 600, &rev));
-    CHECK(rev.phase == WORDS_REVIEW && rev.reviews == 2 && rev.lapses == 0 && rev.due >= t0 + 600 + 86400);
-
-    int64_t next_t = rev.due;
-    CHECK(words_fsrs_review(&rev, WORDS_AGAIN, next_t, &rel));
-    CHECK(rel.phase == WORDS_RELEARNING && rel.lapses == 1 && rel.due == next_t + 600);
-    CHECK(rel.stability >= 0.001 && rel.stability < rev.stability);
-
-    CHECK(words_fsrs_review(&rel, WORDS_GOOD, next_t + 600, &back));
-    CHECK(back.phase == WORDS_REVIEW && isfinite(back.stability) && back.difficulty >= 1.0 && back.difficulty <= 10.0);
-
-    /* Multi-year review stability loop stays finite & bounded <= 36500 days */
-    words_card_t cur = easy;
-    for (int i = 0; i < 40; ++i)
-    {
-        words_card_t nxt = {0};
-        CHECK(words_fsrs_review(&cur, WORDS_GOOD, cur.due, &nxt));
-        CHECK(isfinite(nxt.stability) && isfinite(nxt.difficulty));
-        CHECK(nxt.difficulty >= 1.0 && nxt.difficulty <= 10.0);
-        CHECK(nxt.due - cur.due <= 36500LL * 86400LL);
-        cur = nxt;
-    }
-
-    /* words_learning.c: due selection priority (LEARNING/RELEARNING before REVIEW, earliest due first, skip NEW/PAUSED) */
-    words_index_t idx[5] = {
-        { .due = t0 - 100, .hash = 1, .phase = WORDS_NEW, .flags = 0 },
-        { .due = t0 - 200, .hash = 2, .phase = WORDS_LEARNING, .flags = WORDS_PAUSED },
-        { .due = t0 - 50,  .hash = 3, .phase = WORDS_REVIEW, .flags = 0 },
-        { .due = t0 - 10,  .hash = 4, .phase = WORDS_RELEARNING, .flags = 0 },
-        { .due = t0 + 50,  .hash = 5, .phase = WORDS_LEARNING, .flags = 0 },
-    };
-    CHECK(words_due_select(idx, 5, t0) == 3); /* RELEARNING beats earlier REVIEW */
-    idx[3].flags = WORDS_PAUSED;
-    CHECK(words_due_select(idx, 5, t0) == 2); /* Falls back to REVIEW */
-    CHECK(words_word_hash("apple") == words_word_hash("apple"));
-    CHECK(words_word_hash("apple") != words_word_hash("apply"));
-
-    /* words_record_rate & words_count_record */
-    words_record_t rec = {0}, r1 = {0}, r2 = {0};
-    strcpy(rec.word, "epd");
-    rec.flags = WORDS_COLLECTED;
-    CHECK(words_record_rate(&rec, WORDS_GOOD, t0, 100, &r1));
-    CHECK(r1.first_day == 100 && r1.rated_day == 100 && r1.day_ratings == 1);
-    CHECK(words_record_rate(&r1, WORDS_GOOD, t0 + 600, 100, &r2));
-    CHECK(r2.day_ratings == 2);
-    r2.flags |= WORDS_PAUSED;
-    CHECK(!words_record_rate(&r2, WORDS_GOOD, t0 + 1200, 100, &r1));
-
-    words_counts_t cnt = {0};
-    words_count_record(&cnt, &r2, 100);
-    CHECK(cnt.added == 1 && cnt.reviewed == 0 && cnt.ratings == 2 && cnt.collected == 1);
-    puts("PASS words FSRS-6 & learning (monotonicity, transitions, bounds, due priority, counts)");
-}
-
-/* ---- 3. modules/weather/weather_retry.c tests ---- */
+/* ---- 2. modules/weather/weather_retry.c tests ---- */
 static void test_weather_retry(void)
 {
     /* HTTP status classification */
@@ -478,7 +386,6 @@ static void test_weather_retry(void)
 int main(void)
 {
     test_widget_store();
-    test_words_fsrs_and_learning();
     test_weather_retry();
     return 0;
 }

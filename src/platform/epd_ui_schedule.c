@@ -47,6 +47,13 @@ rt_err_t epd_ui_schedule_start(void)
     result = set_priority(rt_thread_find("epic_task"), draw_priority);
     if (result != RT_EOK) return result;
 #endif
+    /* Keep the EPD display driver thread below audio server/decoders and BT. */
+    rt_thread_t lcd = rt_thread_find("lcd_task");
+    if (lcd)
+    {
+        result = set_priority(lcd, RT_THREAD_PRIORITY_HIGH + 2);
+        if (result != RT_EOK) return result;
+    }
     rt_thread_t owner = rt_thread_self();
     result = set_priority(owner, RT_THREAD_PRIORITY_MIDDLE);
     if (result == RT_EOK) lv_timer_handler_set_resume_cb(timer_resumed, owner);

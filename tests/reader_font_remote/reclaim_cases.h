@@ -114,4 +114,26 @@ static void reclaim_protected_cancel(void)
     ui_reader_font_remote_release(&held); font->release_glyph(font, &d); idle();
     assert(!fonts && !sources && !allocations && !pixel_bytes && !descriptor_bytes);
 }
+
+static void reclaim_zero_release_republishes(void)
+{
+    lv_font_t *font = create(0); ready_font(font); prepare(font, "AB", true);
+    epd_app_font_page_t page = ui_reader_font_remote_page_create(); assert(page);
+    assert(ui_reader_font_remote_page_pin(page, font, 'A', 0, true) == 1);
+    /* Releasing a pin from a non-SYSTEM app owner must still publish under SYSTEM. */
+    epd_memory_owner_t saved_owner = fixture_owner;
+    fixture_owner = 522;
+    ui_reader_font_remote_page_release(page);
+    assert(fixture_owner == 522);
+    fixture_owner = saved_owner;
+    assert(remote_reclaimable > 0 && cache_update_reclaimable == remote_reclaimable);
+    /* When shrink_satisfied() exits with *released == 0 (e.g. concurrent free),
+     * remote_resource_shrink must still republish so epd_resource keeps the offer. */
+    unsigned calls_before = cache_update_calls;
+    size_t released = 123;
+    assert(remote_resource_shrink(NULL, 1, 0, &released) == EPD_RESOURCE_OK);
+    assert(released == 0 && cache_update_calls == calls_before + 1);
+    assert(cache_update_reclaimable == remote_reclaimable);
+    destroy(font);
+}
 #endif

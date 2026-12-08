@@ -1,7 +1,7 @@
 {
   "abi": 2,
   "id": "books",
-  "version": 116,
+  "version": 126,
   "data_version": 1,
   "name": "书架",
   "default_locale": "zh_cn",

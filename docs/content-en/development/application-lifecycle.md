@@ -69,7 +69,7 @@ static void on_poll_timer(lv_timer_t *timer)
 
 ## 2. Managed Background Service (`epd_app_background`)
 
-Apps that need to continue downloading, periodic refreshing, streaming AI calls, media playback, or publishing summaries to the Content Board (`board`) after their foreground page closes must integrate with the platform's Managed Background Service manager. **Spawning unmanaged raw threads via `rt_thread_create()` is strictly prohibited.**
+Apps that need to continue downloading, periodic refreshing, streaming AI calls, media playback, or publishing platform service summaries after their foreground page closes must integrate with the platform's Managed Background Service manager. **Spawning unmanaged raw threads via `rt_thread_create()` is strictly prohibited.**
 
 ### 1. Manifest & Symbol Export
 
@@ -159,7 +159,7 @@ const epd_background_t epd_app_background = {
 };
 ```
 
-At least one of `run` or `ui_process` must be set, or both may be set together (sharing the same service slot and module reference). For a complete real-world example combining AI, TTS, and Content Board (`board`) summaries, see [docs/examples/ai_summary/app_main.c](../../examples/ai_summary/app_main.c).
+At least one of `run` or `ui_process` must be set, or both may be set together (sharing the same service slot and module reference). For a complete real-world example combining AI, TTS, and platform service summaries, see [docs/examples/ai_summary/app_main.c](../../examples/ai_summary/app_main.c).
 
 ### 4. On-Demand Startup vs. Resident Startup
 

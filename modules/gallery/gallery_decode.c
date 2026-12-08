@@ -3,6 +3,7 @@
 #include "epd_image.h"
 #include "epd_resource_runtime.h"
 #include "../../src/ui/platform/epd_gray_quantize.h"
+#include "../../src/ui/platform/epd_gray_enhance.h"
 #include "gallery.h"
 #include <dfs_posix.h>
 #include <string.h>
@@ -107,6 +108,14 @@ bool gallery_render(gallery_decoder_t *decoder, gallery_result_t *result, const 
     raster_fit(decoder->source_width, decoder->source_height,
                decoder->max_width, decoder->max_height, &w, &h, true);
     if (!gallery_image_alloc(result, w, h)) { result->error_code = GALLERY_STATUS_MEMORY; return false; }
+    {
+        size_t scratch_bytes = (decoder->width >= 16u && decoder->height >= 16u)
+                                   ? (size_t)decoder->width * 2u : 0u;
+        uint8_t *scratch = scratch_bytes ? epd_app_alloc(scratch_bytes, EPD_APP_PSRAM) : NULL;
+        epd_gray_enhance_l8(decoder->gray, decoder->width, decoder->height, decoder->width,
+                            scratch, scratch ? scratch_bytes : 0u);
+        epd_app_free(scratch);
+    }
     unsigned stride = result->image.header.stride;
     uint8_t *data = (uint8_t *)result->image.data;
     size_t data_cap = RT_ALIGN(result->image.data_size, 32);

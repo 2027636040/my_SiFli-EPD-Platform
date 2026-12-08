@@ -10,7 +10,7 @@ Header: `#include "platform/epd_ai.h"` (source: [src/platform/epd_ai.h](../../..
 The platform centrally manages AI provider endpoints, API keys, wire-protocol encoding (Responses / Chat Completions / Messages), TLS network transport, and per-application user authorization. Dynamic Apps (`.sap`, ABI v2) store zero secrets and focus purely on prompts, conversation history, streaming presentation, and application logic.
 
 ::: tip Minimal Runnable Template
-Run `python tools/epd_dev.py init myai --template ai --dir "C:/work/myai"` to scaffold a complete **AI streaming summary + Content Board (`board`) summary publishing + TTS read-aloud** project (source: [docs/examples/ai_summary](../../examples/ai_summary/README.md)), or inspect the full multi-turn chat application in [modules/ai_demo](../../../modules/ai_demo).
+Run `python tools/epd_dev.py init myai --template ai --dir "C:/work/myai"` to scaffold a complete **AI streaming summary + service summary publishing + TTS read-aloud** project (source: [docs/examples/ai_summary](../../examples/ai_summary/README.md)), or inspect the full multi-turn chat application in [modules/ai_demo](../../../modules/ai_demo).
 :::
 
 ## 1. Initial On-Device Configuration & Authorization

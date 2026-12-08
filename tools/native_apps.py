@@ -11,7 +11,6 @@ import tempfile
 from package_app import build_package, package_entries, relative_name, write_sap
 from check_app_imports import verify
 from i18n import read_json
-from prebuilt_dictionary import unpack
 
 
 def application_directory(repo, name):
@@ -53,7 +52,7 @@ def select_apps(value, repo=None):
     return names
 
 
-def add_selected_packages(env, sdk, repo, names, dictionary=None):
+def add_selected_packages(env, sdk, repo, names):
     if not names:
         return {}
     repo = Path(repo).resolve()
@@ -66,9 +65,7 @@ def add_selected_packages(env, sdk, repo, names, dictionary=None):
     packages = {}
     for name in names:
         builder = PACKAGE_BUILDERS.get(name, add_generic_package)
-        options = {'dictionary': dictionary} if name == 'words' else {}
-        if name not in PACKAGE_BUILDERS:
-            options['app_id'] = name
+        options = {'app_id': name} if name not in PACKAGE_BUILDERS else {}
         packages[name] = builder(env, sdk, repo, rgb565, palette, **options)
     return packages
 
@@ -213,7 +210,7 @@ def add_package(env, sdk, repo, app_id, inputs, rgb565=True, palette=None, resou
         shared += ['modules/common/image']
     if app_id == 'books':
         shared += ['modules/common/reader']
-    if app_id == 'weather':
+    if app_id in ('weather', 'store'):
         shared += ['modules/common/http']
     if shared:
         module_inputs += [str(p) for directory in shared
@@ -318,51 +315,11 @@ def add_gallery_package(env, sdk, repo, rgb565=True, palette=None):
     return add_package(env, sdk, repo, 'gallery', {}, rgb565, palette)
 
 
-def add_words_package(env, sdk, repo, rgb565=True, palette=None, dictionary=None):
-    from SCons.Script import Action
+def add_store_package(env, sdk, repo, rgb565=True, palette=None):
     repo = Path(repo).resolve()
-    module_dir = repo / 'modules/words'
-    archive = None
-    if dictionary:
-        dictionary = Path(dictionary).resolve()
-        report = dictionary.with_suffix('.wdb.json')
-        sources = (dictionary, report)
-    else:
-        archive = module_dir / 'assets/dictionary/library.wdb.gz'
-        report = module_dir / 'assets/dictionary/library.wdb.json'
-        dictionary = Path(env['build_dir']).resolve() / 'words-dictionary/library.wdb'
-        sources = (archive, report)
-    for source in sources:
-        if not source.is_file():
-            raise ValueError('words requires dictionary and report: ' + str(source) +
-                             '; set WORDS_DICTIONARY=<file.wdb> with its matching <file.wdb.json> report')
-    if archive is not None:
-        def restore_dictionary(target, source, env):
-            unpack(str(source[0]), str(source[1]), str(target[0]))
-            return 0
-
-        restored = env.Command(str(dictionary), [str(archive), str(report),
-                                                str(Path(__file__).with_name('prebuilt_dictionary.py'))],
-                               Action(restore_dictionary, 'Restore words dictionary'))
-        env.Precious(restored)
-    resources = {'library.wdb': dictionary,
-                 'library.wdb.json': report,
-                 'LICENSE.ecdict': module_dir / 'LICENSE.ecdict',
-                 'LICENSE.fsrs': module_dir / 'LICENSE.fsrs',
-                 'SOURCES.txt': module_dir / 'SOURCES.txt'}
-    return add_package(env, sdk, repo, 'words', {}, rgb565, palette, resources)
-
-
-def add_board_package(env, sdk, repo, rgb565=True, palette=None):
-    repo = Path(repo).resolve()
-    root = repo / 'modules/board/res'
-    resources = {path.relative_to(root).as_posix(): path
-                 for path in sorted(root.rglob('*')) if path.is_file()}
-    return add_package(env, sdk, repo, 'board', {}, rgb565, palette, resources)
-
-
-def add_hello_package(env, sdk, repo, rgb565=True, palette=None):
-    return add_package(env, sdk, repo, 'hello', {}, rgb565, palette)
+    return add_package(env, sdk, repo, 'store', {}, rgb565, palette, resources={
+        'licenses/cJSON.txt': repo / 'SiFli-SDK/external/cJSON-1.7.17/LICENSE',
+    })
 
 
 def add_ai_demo_package(env, sdk, repo, rgb565=True, palette=None):
@@ -385,6 +342,5 @@ def add_music_package(env, sdk, repo, rgb565=True, palette=None):
 
 
 PACKAGE_BUILDERS = {'weather': add_weather_package, 'books': add_books_package,
-                    'gallery': add_gallery_package, 'words': add_words_package,
-                    'board': add_board_package, 'hello': add_hello_package,
+                    'gallery': add_gallery_package, 'store': add_store_package,
                     'music': add_music_package, 'ai_demo': add_ai_demo_package}

@@ -72,7 +72,7 @@ description: "按模块速览全部公开头文件、486 个增量零膨胀运�
 - `epd_service_wait(service, ticks)` 接收 RT-Thread **tick**（如 `RT_TICK_PER_SECOND` 或 `rt_tick_from_millisecond(ms)`），返回 `EPD_SERVICE_WAKE` / `EPD_SERVICE_NETWORK` / `EPD_SERVICE_STOP` 位掩码。
 - `epd_service_sleep_acquire(service)` 返回 `bool`（`true` 表示加锁成功），申请失败不得继续受理新任务，所有清理结束后配对调用 `epd_service_sleep_release(service)`。
 - `epd_service_on_stop(service, cb, ctx)` 可注册停止回调，用于在模块卸载或休眠时立即取消在途 AI/HTTP/计算请求。
-- `epd_service_publish_summary(service, text)` 发布应用摘要副本供内容看板展示。
+- `epd_service_publish_summary(service, text)` 发布应用摘要文本供平台服务查询。
 
 ### 通知、媒体、声音与系统设置
 

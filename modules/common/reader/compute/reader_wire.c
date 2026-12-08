@@ -77,7 +77,7 @@ size_t reader_wire_encode(void *buffer, size_t capacity, const epd_reader_batch_
                     if (seed.glyph_count < b->limit) return 0;
                     break;
                 }
-                if (g.bytes > 4 || g.bytes > b->length - i || g.width > UINT16_MAX) return 0;
+                if (g.bytes > 4 || g.bytes > b->length - i) return 0;
                 reader_wire_glyph_t glyph = {i, g};
                 memcpy(at, &glyph, sizeof(glyph)); at += sizeof(glyph);
                 ++seed.glyph_count;
@@ -128,7 +128,7 @@ bool reader_wire_load(epd_reader_batch_t *b, const reader_wire_request_t *q)
             reader_wire_glyph_t g;
             memcpy(&g, at, sizeof(g)); at += sizeof(g);
             if (g.offset != offset || offset >= seed.data_bytes || !g.glyph.bytes || g.glyph.bytes > 4 ||
-                g.glyph.bytes > seed.data_bytes - offset || g.glyph.width > UINT16_MAX) return false;
+                g.glyph.bytes > seed.data_bytes - offset) return false;
             b->glyphs[offset] = g.glyph;
             offset += g.glyph.bytes;
         }

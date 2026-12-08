@@ -21,7 +21,7 @@ def main():
         'int rt_event_send(struct rt_event *, unsigned);\n')
     cc, env = compiler_environment('cl')
     reader = ROOT / 'modules/common/reader'
-    includes = [ROOT / 'tests/unified_resource/stubs', ROOT / 'tests/unified_identity/stubs', ROOT / 'src/platform', reader, reader / 'compute/include']
+    includes = [ROOT / 'tests/unified_resource/stubs', ROOT / 'src/platform', reader, reader / 'compute/include']
     sources = [ROOT / 'tests/unified_memory/public_api_host.c', reader / 'reader_page_cache.c',
                reader / 'reader_page_resource.c'] + [ROOT / 'src/platform' / name for name in
                ('epd_resource.c', 'epd_resource_runtime.c', 'epd_memory_manager.c', 'epd_operation.c')]

@@ -1414,17 +1414,20 @@ static void render(music_page_t *page)
         }
         const char *track = snapshot->title[0] ? snapshot->title :
                             snapshot->current_path[0] ? basename_of(snapshot->current_path) : text(T_no_track);
-        {
+        /* Avoid synchronous /flash SPI NOR erases while audio is playing; the
+         * Launcher media widget reads live playback state directly from RAM via
+         * epd_media_read(), so persist the static snapshot only when idle/paused. */
+        if (!snapshot->playing) {
             epd_widget_snapshot_t ws;
             memset(&ws, 0, sizeof(ws));
             ws.tpl = EPD_WIDGET_TPL_MEDIA;
-            ws.flags = snapshot->playing ? EPD_WIDGET_FLAG_PLAYING : 0;
+            ws.flags = 0;
             if (snapshot->duration_seconds)
                 ws.progress = (uint8_t)LV_MIN(100u, (unsigned)((uint64_t)snapshot->position_seconds * 100u / snapshot->duration_seconds));
             snprintf(ws.title, sizeof(ws.title), "%.63s", text(T_title));
             snprintf(ws.primary, sizeof(ws.primary), "%.47s", track);
             snprintf(ws.secondary, sizeof(ws.secondary), "%.79s", snapshot->artist[0] ? snapshot->artist : "");
-            snprintf(ws.badge, sizeof(ws.badge), "%.31s", snapshot->playing ? text(T_play) : text(T_pause));
+            snprintf(ws.badge, sizeof(ws.badge), "%.31s", text(T_pause));
             epd_widget_publish("music", "player", &ws);
         }
         if (is_list(page->view)) {

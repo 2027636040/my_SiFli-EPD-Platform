@@ -54,7 +54,7 @@ Third-party and external Dynamic App projects should use [tools/epd_dev.py](../.
 
 ```powershell
 # Scaffold a new app project
-python tools/epd_dev.py init myapp --template hello --dir "C:/work/my app"
+python tools/epd_dev.py init myapp --template managed --dir "C:/work/my app"
 
 # Compile, validate imports, package .sap, and generate clangd compile_commands.json
 python tools/epd_dev.py build --dir "C:/work/my app" --compile-commands
@@ -79,7 +79,7 @@ python tools/build_app_sdk.py --firmware project/build_sf32lb57-epd-gyd7n6_hcpu
 Once main firmware has been built at least once, you can batch-compile Dynamic Apps under `modules/`, emitting `.sap` packages into `project/build_<board>/app-packages/<id>.sap`:
 
 ```powershell
-scons -C modules APPS=hello -j8
+scons -C modules APPS=store -j8
 scons -C modules APPS=weather,books,notes -j8
 scons -C modules APPS=all FIRMWARE=build_sf32lb57-epd-gyd7n6_hcpu -j8
 ```
@@ -92,9 +92,8 @@ scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=../boards 
 
 | Argument | Description |
 | --- | --- |
-| `APPS` | Comma-separated app IDs; `all` selects the 9 apps defined by `select_apps()` in `tools/native_apps.py`; omitting `APPS` or passing `none` skips app builds. |
+| `APPS` | Comma-separated app IDs; `all` selects the 7 apps defined by `select_apps()` in `tools/native_apps.py`; omitting `APPS` or passing `none` skips app builds. |
 | `FIRMWARE` | Paired firmware build directory name (relative to `project/`) or absolute path; defaults to `build_sf32lb57-epd-gyd7n6_hcpu`. |
-| `WORDS_DICTIONARY` | Optional WDB dictionary path (relative or absolute, with a companion `<file>.wdb.json` report in the same folder; when omitted, automatically decompresses `modules/words/assets/dictionary/library.wdb.gz`). |
 
 ### Official App Set Matrix
 
@@ -103,14 +102,11 @@ scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=../boards 
 | Bookshelf | `books` | Yes | Yes |
 | Weather | `weather` | Yes | Yes |
 | AI Chat | `ai_demo` | Yes | Yes |
-| Content Board | `board` | Yes | Yes |
 | Calendar | `calendr` | Yes | Yes |
 | Gallery | `gallery` | Yes | Yes |
 | Music | `music` | Yes | Yes |
 | Notes | `notes` | Explicit ID required | Yes |
-| Words | `words` | Yes | No |
-| Touch Demo | `hello` | Yes | No |
-| Network Demo / Config Demo | `netdemo`, `cfgdemo` | Explicit ID required | No |
+| App Store | `store` | Yes | Yes |
 
 ## 3. Building Preinstalled Filesystem Images & Importing Backups
 
@@ -119,7 +115,7 @@ scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=../boards 
 ```powershell
 # Compile the specified apps, pack them into fs_root.bin, and add fs_root.bin to the flashing manifest
 scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=../boards `
-  PREINSTALL=books,weather,ai_demo,board,calendr,gallery,music,notes STORAGE_IMAGE=1 -j8
+  PREINSTALL=books,weather,ai_demo,calendr,gallery,music,notes,store STORAGE_IMAGE=1 -j8
 ```
 
 - `PREINSTALL` automatically compiles the listed apps and stages them into the `4.375 MiB` LittleFS Internal Flash Volume image; if `APPS` is also passed, the union of both lists is compiled while only `PREINSTALL` apps are embedded into `fs_root.bin`.

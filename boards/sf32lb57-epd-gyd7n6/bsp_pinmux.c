@@ -54,7 +54,9 @@ extern void BSP_EPD_SetBusRetention(bool retain);
 
 static void bsp_set_poweroff_retention(bool retain)
 {
-    static const pin_pad enables[] = {PAD_PA08, PAD_PA09, PAD_PA53, PAD_PA54, PAD_PA57};
+    static const pin_pad enables[] = {
+        PAD_PA08, PAD_PA09, PAD_PA42, PAD_PA43, PAD_PA44, PAD_PA53, PAD_PA54, PAD_PA57
+    };
     for (unsigned i = 0; i < sizeof(enables) / sizeof(enables[0]); ++i)
     {
         if (retain)
@@ -83,6 +85,17 @@ void bsp_epd_poweroff_io(void)
 #else
     BSP_GPIO_Set(8, 0, 1);
 #endif
+
+    /* Force TPS65185 WAKEUP/PWRCOM/PWRUP low and latch them across Hibernate
+     * so HV rails and standby bias stay completely off regardless of VBAT decay. */
+    static const uint8_t tps_pins[] = {42, 43, 44};
+    for (unsigned i = 0; i < sizeof(tps_pins); ++i)
+    {
+        unsigned int pin = tps_pins[i];
+        HAL_PIN_Set(PAD_PA00 + pin, GPIO_A0 + pin, PIN_NOPULL, 1);
+        BSP_GPIO_Set(pin, 0, 1);
+        HAL_PIN_SetMode(PAD_PA00 + pin, 1, PIN_DIGITAL_O_NORMAL);
+    }
 
     /* The panel's logic supply stays on after its high-voltage rails go off. */
     BSP_EPD_BusIdle();

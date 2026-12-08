@@ -671,7 +671,7 @@ bool bookshelf_action(int *request, bool *opened)
         {
             unsigned idx = current->bookshelf_menu_book;
             bookshelf_sheet_close();
-            if (ui_bookshelf_publish_book(idx, true))
+            if (ui_bookshelf_publish_book_forced(idx, true))
                 epd_app_toast(epd_get_str(books_cover_published), 1800);
             return true;
         }
@@ -720,7 +720,7 @@ bool bookshelf_action(int *request, bool *opened)
             if (!ui_bookshelf_book(index)) return true;
             bookshelf_sheet_close();
             ui_bookshelf_metadata_cancel();
-            ui_bookshelf_publish_book(index, true);
+            ui_bookshelf_publish_book(index, false);
             /* ui_reader_open replaces the previous session even when opening fails. */
             reader_session = false;
             if (!ui_reader_open(index))
@@ -804,6 +804,7 @@ void books_process(void)
     } else if (refresh_pending) {
         if (!idle) refresh_busy = true;
         else if (refresh_busy) {
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
             /* The page is a bitmap. These counters cover global font draw
              * callbacks; remote preparation/I/O have separate diagnostics. */
             epd_app_font_cache_stats_t glyphs;
@@ -817,6 +818,7 @@ void books_process(void)
                 (unsigned)(glyphs.glyph_misses - refresh_glyphs.glyph_misses),
                 (unsigned)(glyphs.source_bitmap_calls - refresh_glyphs.source_bitmap_calls), source_ms,
                 (unsigned)(glyphs.prepare_failures - refresh_glyphs.prepare_failures));
+#endif
             refresh_pending = false;
         }
     }
@@ -1389,6 +1391,7 @@ static void reader_render(void)
     {
         if (submit_trace.active)
         {
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
             unsigned elapsed = lv_tick_elaps(submit_trace.started);
             if (first_content || elapsed >= 32)
                 rt_kprintf("books submit page=%u observed_ms=%u poll_gap_ms=%u max_gap_ms=%u step_ms=%u commit_call_ms=%u render_ms=%u busy_polls=%u max_step_ms=%u max_render_ms=%u\n",
@@ -1396,6 +1399,7 @@ static void reader_render(void)
                     (unsigned)submit_trace.max_gap_ms, (unsigned)submit_trace.step_ms,
                     (unsigned)submit_trace.last_step_ms, (unsigned)submit_trace.render_ms,
                     submit_trace.busy_polls, (unsigned)submit_trace.max_step_ms, (unsigned)submit_trace.max_render_ms);
+#endif
         }
         if (reading->page != refresh_page || submit_trace.active)
         {

@@ -34,19 +34,6 @@
       ]
     },
     {
-      "id": "board-model",
-      "entry": "tests/board_model/run.py",
-      "platform": "windows",
-      "groups": ["quick", "full"],
-      "timeout_s": 120,
-      "risks": ["APP-02"],
-      "covers": [
-        "modules/board/",
-        "tools/preview_board.py",
-        "tests/board_model/"
-      ]
-    },
-    {
       "id": "ai-speech-protocol",
       "entry": "tests/ai_speech_protocol/run.py",
       "platform": "windows",
@@ -101,6 +88,19 @@
         "modules/common/reader/",
         "modules/books/",
         "tests/reader_prefetch/"
+      ]
+    },
+    {
+      "id": "reader-typography",
+      "entry": "tests/books_reader_ui/typography_run.py",
+      "platform": "windows",
+      "groups": ["quick", "full"],
+      "timeout_s": 120,
+      "risks": ["READ-01"],
+      "covers": [
+        "modules/common/reader/compute/",
+        "modules/common/reader/reader_view.c",
+        "tests/books_reader_ui/"
       ]
     },
     {
@@ -196,7 +196,6 @@
         "src/platform/epd_cold_",
         "src/services/app_background",
         "src/ui/ui_settings_store.c",
-        "modules/hello/hello_state.c",
         "docs/examples/managed_app/",
         "docs/examples/managed_operation/",
         "tests/unified_operation/"
@@ -363,7 +362,6 @@
         "src/platform/epd_operation.c",
         "src/platform/epd_operation_runtime.c",
         "src/services/app_background_events.c",
-        "modules/hello/hello_state.c",
         "tests/unified_operation/"
       ]
     },
@@ -458,7 +456,6 @@
       "risks": ["APP-02", "UI-01"],
       "covers": [
         "src/ui/platform/epd_widget_store.c",
-        "modules/words/core/",
         "modules/weather/weather_retry.c",
         "modules/calendr/calendar_model.c",
         "modules/calendr/calendar_store.c",
@@ -538,7 +535,6 @@
         "src/platform/epd_cold_",
         "src/services/app_background",
         "src/ui/ui_settings_store.c",
-        "modules/hello/hello_state.c",
         "docs/examples/managed_app/",
         "docs/examples/managed_operation/",
         "tests/unified_operation/"
@@ -663,13 +659,40 @@
       "risks": ["APP-02", "UI-01", "MEM-01"],
       "covers": [
         "src/ui/platform/epd_widget_store.c",
-        "modules/words/core/",
         "modules/weather/weather_retry.c",
         "modules/calendr/calendar_model.c",
         "modules/calendr/calendar_store.c",
         "src/platform/epd_calendar.c",
         "tests/widget_apps/",
         "tests/calendar/calendar_test.c"
+      ]
+    },
+    {
+      "id": "pkg-service",
+      "entry": "tests/pkg_service/run.py",
+      "platform": "windows",
+      "groups": ["quick", "full"],
+      "timeout_s": 60,
+      "risks": ["APP-01", "STO-01"],
+      "covers": [
+        "src/ui/platform/epd_pkg_service.h",
+        "src/ui/platform/epd_pkg_service_internal.h",
+        "src/ui/platform/epd_pkg_service.c",
+        "tests/pkg_service/"
+      ]
+    },
+    {
+      "id": "bt-hid",
+      "entry": "tests/bt_hid/run.py",
+      "platform": "windows",
+      "groups": ["quick", "full"],
+      "timeout_s": 60,
+      "risks": ["NET-01", "PWR-01"],
+      "covers": [
+        "src/platform/epd_bt_hid.h",
+        "src/services/net/bt_hid_internal.h",
+        "src/services/net/bt_hid.c",
+        "tests/bt_hid/"
       ]
     }
   ]

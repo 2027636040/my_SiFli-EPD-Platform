@@ -246,7 +246,7 @@ def agents_markdown(profile, export_count, fs_mib):
 1. Activate the matching Windows native SiFli SDK (`SiFli-SDK/export.ps1`) so `SIFLI_SDK`, `scons`, and `arm-none-eabi-gcc` are in PATH.
 2. Create an app from a template anywhere on disk (spaces in path are supported):
    ```powershell
-   python tools/epd_dev.py init myapp --template hello --dir "C:/work/my app"
+   python tools/epd_dev.py init myapp --template managed --dir "C:/work/my app"
    ```
 3. Build, check imports against `firmware/exports.json`, and package `.sap`:
    ```powershell
@@ -334,9 +334,7 @@ def build_sdk(firmware_dir, output_zip=None, output_dir=None, nm=None):
         # 4. Templates
         tpl_out = stage / 'templates'
         tpl_out.mkdir()
-        for tpl_name, src_rel in (('hello', 'modules/hello'),
-                                  ('cfgdemo', 'modules/cfgdemo'),
-                                  ('managed', 'docs/examples/managed_app'),
+        for tpl_name, src_rel in (('managed', 'docs/examples/managed_app'),
                                   ('ai', 'docs/examples/ai_summary')):
             src = ROOT / src_rel
             if src.is_dir():

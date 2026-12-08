@@ -23,7 +23,7 @@ title: "ADR-007：便携式 App SDK 与 Stage B 预检"
 
 ### 1. 便携式 App SDK（`epd-app-sdk-<board>.zip`）与统一 CLI（`epd_dev.py`）
 
-- 由 `tools/build_app_sdk.py`（并集成进 `tools/build_release.py` 发布流水线）生成与固件版本严格配套的独立压缩包，内置 `firmware/exports.json`、完整公开 `include/` 头文件、构建/校验/推送工具链（`tools/`）、4 个官方模板（`hello`、`cfgdemo`、`managed`、`ai`）以及面向 IDE 与 AI 助手的 `docs/{api-index.json,app.schema.json,AGENTS.md}`。
+- 由 `tools/build_app_sdk.py`（并集成进 `tools/build_release.py` 发布流水线）生成与固件版本严格配套的独立压缩包，内置 `firmware/exports.json`、完整公开 `include/` 头文件、构建/校验/推送工具链（`tools/`）、官方模板（`managed`、`ai`）以及面向 IDE 与 AI 助手的 `docs/{api-index.json,app.schema.json,AGENTS.md}`。
 - 统一提供 `tools/epd_dev.py` 作为标准开发入口，覆盖 `init`、`check`、`build --compile-commands`、`push`、`device-info`、`logs` 与 `diag`。
 - 同时提供纯 Python 零工具链离线核验工具 `tools/check_community_sap.py`，便于社区提交与 CI 自动审计第三方 `.sap` 包。
 

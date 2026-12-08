@@ -170,8 +170,12 @@ static int transfer(epd_reading_data_t c, rd_request_t *q, const void *data, rd_
 
 static void log_bytes(epd_reading_data_t c, const char *operation, size_t size, uint64_t tx, uint64_t rx)
 {
+#if !defined(BSP_USING_RTTHREAD) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE)
     rt_kprintf("[reading-data] backend=ACPU op=%s bytes=%lu tx_bytes=%lu rx_bytes=%lu\n", operation,
                (unsigned long)size, (unsigned long)(c->tx_bytes - tx), (unsigned long)(c->rx_bytes - rx));
+#else
+    (void)c; (void)operation; (void)size; (void)tx; (void)rx;
+#endif
 }
 
 int epd_reading_data_hash_skip(epd_reading_data_t c, const void *data, size_t size,

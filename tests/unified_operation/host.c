@@ -10,7 +10,6 @@
 #include "epd_operation_runtime.h"
 #include "epd_resource_runtime.h"
 #include "operation_example.h"
-#include "hello_state.h"
 #include "epd_memory.h"
 #include "ui_settings_store.h"
 #include <sleep_guard.h>
@@ -766,18 +765,6 @@ static void checkpoint_bind(epd_memory_owner_t owner,const char *id)
     CHECK(app_background_should_start(id,true));
     CHECK(app_background_bind(id,owner)==EPD_MEMORY_OK);
 }
-static void checkpoint_open(epd_memory_owner_t owner,hello_state_t *state)
-{
-    epd_memory_owner_t previous=epd_memory_owner_enter(owner);
-    CHECK(hello_state_open(state));
-    epd_memory_owner_leave(previous);
-}
-static void checkpoint_increment(epd_memory_owner_t owner,hello_state_t *state)
-{
-    epd_memory_owner_t previous=epd_memory_owner_enter(owner);
-    CHECK(hello_state_increment(state));
-    epd_memory_owner_leave(previous);
-}
 static epd_cold_runtime_snapshot_t checkpoint_view(epd_memory_owner_t owner)
 {
     epd_cold_runtime_snapshot_t state;
@@ -789,7 +776,7 @@ static bool checkpoint_call(epd_memory_owner_t owner, bool (*call)(epd_checkpoin
     bool result=call(id);
     epd_memory_owner_leave(previous);return result;
 }
-static void checkpoint_finish(epd_memory_owner_t owner,hello_state_t *model)
+static void checkpoint_finish(epd_memory_owner_t owner,epd_checkpoint_t *checkpoint)
 {
     epd_app_background_state_t terminal;
     epd_app_background_snapshot_t before;
@@ -797,11 +784,11 @@ static void checkpoint_finish(epd_memory_owner_t owner,hello_state_t *model)
     CHECK(app_background_prepare_close(owner,&terminal)==EPD_MEMORY_OK);
     CHECK(terminal==(before.effective==EPD_APP_BG_STATE ? EPD_APP_BG_COLD : EPD_APP_BG_RELEASED));
     CHECK(!owner_closed[owner] && refs[owner]>=3);
-    CHECK(!checkpoint_call(owner,epd_checkpoint_changed,model->checkpoint));
+    CHECK(!checkpoint_call(owner,epd_checkpoint_changed,*checkpoint));
     epd_cold_runtime_close_owner(owner);epd_cold_runtime_close_owner(owner);
-    CHECK(epd_cold_runtime_owner_busy(owner) && model->checkpoint);
+    CHECK(epd_cold_runtime_owner_busy(owner) && *checkpoint);
     checkpoint_pump();
-    CHECK(!epd_cold_runtime_owner_busy(owner) && !model->checkpoint && !owner_closed[owner]);
+    CHECK(!epd_cold_runtime_owner_busy(owner) && !*checkpoint && !owner_closed[owner]);
     epd_operation_runtime_close_owner(owner);
     CHECK(owner_closed[owner] && epd_operation_runtime_owner_drained(owner));
     epd_app_background_snapshot_t background;
@@ -820,94 +807,9 @@ static void checkpoint_save(epd_memory_owner_t owner)
     checkpoint_pump();
     CHECK(checkpoint_view(owner).durable);
 }
-static void checkpoint_cycle(void)
-{
-    CHECK(epd_operation_runtime_init());checkpoint_bind(1,"counter-demo");
-    hello_state_t old={0};checkpoint_open(1,&old);
-    epd_app_background_snapshot_t policy;
-    CHECK(app_background_snapshot(1,&policy)==EPD_MEMORY_OK && policy.effective==EPD_APP_BG_RELEASE);
-    checkpoint_increment(1,&old);checkpoint_increment(1,&old);
-    CHECK(app_background_snapshot(1,&policy)==EPD_MEMORY_OK && policy.effective==EPD_APP_BG_STATE);
-    CHECK(!io_calls && old.count==2);checkpoint_pump();checkpoint_save(1);
-    CHECK(commits==1 && checkpoint_view(1).saved_revision==2);
-    checkpoint_finish(1,&old);
-    hello_state_t fresh={0};checkpoint_bind(2,"counter-demo");checkpoint_open(2,&fresh);
-    CHECK(!fresh.count && checkpoint_view(2).restoring);checkpoint_pump();CHECK(fresh.count==2);
-    checkpoint_save(2);CHECK(commits==1);checkpoint_finish(2,&fresh);
-}
-static void checkpoint_explicit_stop(void)
-{
-    enforce_retain_account=true;
-    CHECK(epd_operation_runtime_init());checkpoint_bind(1,"counter-demo");
-    hello_state_t model={0};checkpoint_open(1,&model);checkpoint_pump();
-    CHECK(!checkpoint_view(1).failed && !checkpoint_view(1).restoring && !context);
-    checkpoint_increment(1,&model);
-    CHECK(app_background_foreground(1,false)==EPD_MEMORY_OK);
-    CHECK(app_background_request_stop(1)==EPD_MEMORY_OK && !app_background_accepting(1));
-    epd_app_background_state_t terminal;
-    CHECK(app_background_prepare_close(1,&terminal)==EPD_MEMORY_WAITING);
-    checkpoint_pump();CHECK(commits==1 && checkpoint_view(1).durable);
-    checkpoint_finish(1,&model);
-
-    hello_state_t restored={0};checkpoint_bind(2,"counter-demo");checkpoint_open(2,&restored);
-    checkpoint_pump();CHECK(restored.count==1);
-    checkpoint_save(2);CHECK(commits==1);
-    CHECK(app_background_request_stop(2)==EPD_MEMORY_OK && !app_background_accepting(2));
-    checkpoint_finish(2,&restored);CHECK(commits==1);
-}
-static void checkpoint_save_failure(void)
-{
-    CHECK(epd_operation_runtime_init());checkpoint_bind(1,"counter-demo");
-    hello_state_t old={0};checkpoint_open(1,&old);checkpoint_increment(1,&old);
-    checkpoint_pump();checkpoint_save(1);checkpoint_finish(1,&old);
-    hello_state_t fresh={0};checkpoint_bind(2,"counter-demo");checkpoint_open(2,&fresh);checkpoint_pump();
-    CHECK(fresh.count==1);checkpoint_increment(2,&fresh);fail_write=true;
-    CHECK(app_background_foreground(2,false)==EPD_MEMORY_OK);
-    epd_app_background_state_t terminal;
-    CHECK(app_background_prepare_close(2,&terminal)==EPD_MEMORY_WAITING);checkpoint_pump();
-    CHECK(checkpoint_view(2).failed && !checkpoint_view(2).durable && commits==1);
-    CHECK(!checkpoint_call(2,epd_checkpoint_unregister,fresh.checkpoint));
-    unsigned attempts=io_calls;checkpoint_pump();
-    CHECK(io_calls==attempts && app_background_prepare_close(2,&terminal)!=EPD_MEMORY_OK);
-    CHECK(epd_cold_runtime_owner_busy(2) && !owner_closed[2] && fresh.count==2);
-    /* The prior file remains readable while the accepted replacement is failed. */
-    epd_cold_state_spec_t spec={"counter-demo/counter",0,99,1,0,false};epd_cold_state_t load;
-    CHECK(epd_cold_state_load(&spec,&load));settings_pump();unsigned char bytes[16];size_t size;
-    CHECK(epd_cold_state_copy(load,bytes,sizeof(bytes),&size) && size==16 && bytes[12]==1);
-    CHECK(epd_cold_state_release(load));
-    fail_write=false;CHECK(checkpoint_call(2,epd_checkpoint_retry,fresh.checkpoint));checkpoint_pump();
-    CHECK(commits==2 && checkpoint_view(2).durable);checkpoint_finish(2,&fresh);
-    hello_state_t restored={0};checkpoint_bind(3,"counter-demo");checkpoint_open(3,&restored);checkpoint_pump();
-    CHECK(restored.count==2);checkpoint_save(3);checkpoint_finish(3,&restored);
-}
-static void checkpoint_reopen(void)
-{
-    CHECK(epd_operation_runtime_init());checkpoint_bind(1,"counter-demo");
-    hello_state_t model={0};checkpoint_open(1,&model);checkpoint_pump();checkpoint_increment(1,&model);
-    CHECK(app_background_foreground(1,false)==EPD_MEMORY_OK);epd_app_background_state_t terminal;
-    CHECK(app_background_prepare_close(1,&terminal)==EPD_MEMORY_WAITING);
-    (void)epd_operation_runtime_ui_pump(8);CHECK(checkpoint_view(1).busy && !commits);
-    CHECK(app_background_foreground(1,true)==EPD_MEMORY_OK);checkpoint_pump();
-    CHECK(commits==1 && app_background_prepare_close(1,&terminal)==EPD_MEMORY_WAITING);
-    CHECK(!owner_closed[1] && model.checkpoint);
-    checkpoint_increment(1,&model);checkpoint_save(1);CHECK(commits==2);checkpoint_finish(1,&model);
-    hello_state_t fresh={0};checkpoint_bind(2,"counter-demo");checkpoint_open(2,&fresh);checkpoint_pump();
-    CHECK(fresh.count==2);checkpoint_save(2);checkpoint_finish(2,&fresh);
-}
-static void checkpoint_edit_before_restore(void)
-{
-    CHECK(epd_operation_runtime_init());checkpoint_bind(1,"counter-demo");
-    hello_state_t old={0};checkpoint_open(1,&old);checkpoint_pump();
-    for(unsigned i=0;i<5;++i) checkpoint_increment(1,&old);
-    checkpoint_save(1);checkpoint_finish(1,&old);
-    hello_state_t fresh={0};checkpoint_bind(2,"counter-demo");checkpoint_open(2,&fresh);
-    checkpoint_increment(2,&fresh);checkpoint_pump();CHECK(fresh.count==6);
-    CHECK(checkpoint_view(2).data_revision==6);checkpoint_save(2);checkpoint_finish(2,&fresh);
-    hello_state_t restored={0};checkpoint_bind(3,"counter-demo");checkpoint_open(3,&restored);checkpoint_pump();
-    CHECK(restored.count==6);checkpoint_save(3);checkpoint_finish(3,&restored);
-}
 typedef struct {
-    hello_state_t data;
+    uint32_t count;
+    epd_checkpoint_t checkpoint;
     epd_memory_owner_t owner;
     unsigned captures, restores, detaches;
     bool edit_in_capture, restore_failure;
@@ -917,11 +819,11 @@ static bool checkpoint_capture(void *user,void *bytes,size_t capacity,size_t *si
     checkpoint_model_t *model=user;
     CHECK(!irq_depth && current==&threads[0] && context==model->owner && capacity>=4);
     unsigned char *out=bytes;
-    for(unsigned i=0;i<4;++i) out[i]=(unsigned char)(model->data.count>>(i*8));
+    for(unsigned i=0;i<4;++i) out[i]=(unsigned char)(model->count>>(i*8));
     *size=4;++model->captures;
     if(model->edit_in_capture) {
         model->edit_in_capture=false;
-        CHECK(epd_checkpoint_changed(model->data.checkpoint));++model->data.count;
+        CHECK(epd_checkpoint_changed(model->checkpoint));++model->count;
         CHECK(!epd_operation_runtime_ui_pump(8));
     }
     return true;
@@ -932,20 +834,20 @@ static bool checkpoint_restore_model(void *user,const void *bytes,size_t size)
     CHECK(!irq_depth && current==&threads[0] && context==model->owner && size==4);
     ++model->restores;if(model->restore_failure) return false;
     const unsigned char *in=bytes;
-    model->data.count=(uint32_t)in[0]|(uint32_t)in[1]<<8|(uint32_t)in[2]<<16|(uint32_t)in[3]<<24;
+    model->count=(uint32_t)in[0]|(uint32_t)in[1]<<8|(uint32_t)in[2]<<16|(uint32_t)in[3]<<24;
     return true;
 }
 static void checkpoint_detach_model(void *user)
 {
     checkpoint_model_t *model=user;
     CHECK(!irq_depth && current==&threads[0] && context==model->owner && !owner_closed[context]);
-    CHECK(epd_cold_runtime_owner_busy(context));++model->detaches;model->data.checkpoint=0;
+    CHECK(epd_cold_runtime_owner_busy(context));++model->detaches;model->checkpoint=0;
 }
 static bool checkpoint_model_open(checkpoint_model_t *model,uint32_t version)
 {
     epd_checkpoint_spec_t spec={"model",1,version,4,false,model,checkpoint_capture,checkpoint_restore_model,checkpoint_detach_model};
     epd_memory_owner_t previous=epd_memory_owner_enter(model->owner);
-    bool ok=epd_checkpoint_register(&spec,&model->data.checkpoint);
+    bool ok=epd_checkpoint_register(&spec,&model->checkpoint);
     if(ok) {
         epd_app_background_policy_t policy={EPD_APP_BG_STATE,0,EPD_APP_BG_RELEASE};
         CHECK(epd_app_background_set(&policy,NULL)==EPD_MEMORY_OK);
@@ -959,34 +861,34 @@ static void checkpoint_reentrant_capture(void)
     CHECK(checkpoint_model_open(&model,7));checkpoint_pump();
     epd_app_background_state_t terminal;CHECK(app_background_foreground(1,false)==EPD_MEMORY_OK);
     CHECK(app_background_prepare_close(1,&terminal)==EPD_MEMORY_WAITING);checkpoint_pump();
-    CHECK(commits==1 && model.data.count==1 && checkpoint_view(1).data_revision==2 && !checkpoint_view(1).durable);
+    CHECK(commits==1 && model.count==1 && checkpoint_view(1).data_revision==2 && !checkpoint_view(1).durable);
     CHECK(app_background_prepare_close(1,&terminal)==EPD_MEMORY_WAITING);checkpoint_pump();
-    CHECK(commits==2 && model.captures==2);checkpoint_finish(1,&model.data);CHECK(model.detaches==1);
+    CHECK(commits==2 && model.captures==2);checkpoint_finish(1,&model.checkpoint);CHECK(model.detaches==1);
 }
 static void checkpoint_restore_retry(void)
 {
     CHECK(epd_operation_runtime_init());checkpoint_bind(1,"model-demo");
-    checkpoint_model_t old={0};old.owner=1;old.data.count=17;
-    CHECK(checkpoint_model_open(&old,7));checkpoint_pump();checkpoint_save(1);checkpoint_finish(1,&old.data);
+    checkpoint_model_t old={0};old.owner=1;old.count=17;
+    CHECK(checkpoint_model_open(&old,7));checkpoint_pump();checkpoint_save(1);checkpoint_finish(1,&old.checkpoint);
     checkpoint_model_t fresh={0};fresh.owner=2;fresh.restore_failure=true;
     checkpoint_bind(2,"model-demo");CHECK(checkpoint_model_open(&fresh,7));checkpoint_pump();
-    CHECK(fresh.restores==1 && !fresh.data.count && checkpoint_view(2).failed && allocations==1);
+    CHECK(fresh.restores==1 && !fresh.count && checkpoint_view(2).failed && allocations==1);
     unsigned reads=io_calls;checkpoint_pump();CHECK(fresh.restores==1 && reads==io_calls);
-    fresh.restore_failure=false;CHECK(checkpoint_call(2,epd_checkpoint_retry,fresh.data.checkpoint));checkpoint_pump();
-    CHECK(fresh.restores==2 && fresh.data.count==17 && !allocations);
-    checkpoint_save(2);CHECK(commits==1);checkpoint_finish(2,&fresh.data);CHECK(fresh.detaches==1);
+    fresh.restore_failure=false;CHECK(checkpoint_call(2,epd_checkpoint_retry,fresh.checkpoint));checkpoint_pump();
+    CHECK(fresh.restores==2 && fresh.count==17 && !allocations);
+    checkpoint_save(2);CHECK(commits==1);checkpoint_finish(2,&fresh.checkpoint);CHECK(fresh.detaches==1);
 }
 static void checkpoint_format_and_duplicate(void)
 {
     CHECK(epd_operation_runtime_init());checkpoint_bind(1,"model-demo");
-    checkpoint_model_t old={0};old.owner=1;old.data.count=23;
+    checkpoint_model_t old={0};old.owner=1;old.count=23;
     CHECK(checkpoint_model_open(&old,7));checkpoint_pump();
     checkpoint_model_t duplicate={0};duplicate.owner=1;CHECK(!checkpoint_model_open(&duplicate,7));
-    checkpoint_save(1);checkpoint_finish(1,&old.data);
+    checkpoint_save(1);checkpoint_finish(1,&old.checkpoint);
     checkpoint_model_t wrong={0};wrong.owner=2;checkpoint_bind(2,"model-demo");
     CHECK(checkpoint_model_open(&wrong,8));checkpoint_pump();
-    CHECK(!wrong.restores && !wrong.data.count && checkpoint_view(2).failed && commits==1);
-    CHECK(checkpoint_call(2,epd_checkpoint_unregister,wrong.data.checkpoint));checkpoint_pump();
+    CHECK(!wrong.restores && !wrong.count && checkpoint_view(2).failed && commits==1);
+    CHECK(checkpoint_call(2,epd_checkpoint_unregister,wrong.checkpoint));checkpoint_pump();
     CHECK(wrong.detaches==1 && !epd_cold_runtime_owner_busy(2) && !allocations);
     epd_memory_owner_t previous=epd_memory_owner_enter(2);
     epd_app_background_policy_t policy={EPD_APP_BG_RELEASE,0,EPD_APP_BG_RELEASE};
@@ -997,8 +899,8 @@ static void checkpoint_format_and_duplicate(void)
     CHECK(app_background_report(2,state.revision,terminal)==EPD_MEMORY_OK);
     CHECK(app_background_unbind(2)==EPD_MEMORY_OK);CHECK(epd_memory_owner_close(2));epd_memory_owner_release(2);
     checkpoint_model_t correct={0};correct.owner=3;checkpoint_bind(3,"model-demo");
-    CHECK(checkpoint_model_open(&correct,7));checkpoint_pump();CHECK(correct.data.count==23);
-    checkpoint_save(3);CHECK(commits==1);checkpoint_finish(3,&correct.data);
+    CHECK(checkpoint_model_open(&correct,7));checkpoint_pump();CHECK(correct.count==23);
+    checkpoint_save(3);CHECK(commits==1);checkpoint_finish(3,&correct.checkpoint);
 }
 static void checkpoint_init_abort(void)
 {
@@ -1027,7 +929,6 @@ static void checkpoint_init_abort(void)
         CHECK(app_background_unbind(owner)==EPD_MEMORY_OK);epd_memory_owner_release(owner);
     }
 }
-#include "checkpoint_notify.inc"
 #include "cold_budget.inc"
 int main(int argc, char **argv)
 {
@@ -1055,17 +956,10 @@ int main(int argc, char **argv)
         {"task_shared_owner",task_shared_owner},{"task_yield_and_return",task_yield_and_return},
         {"task_start_failure",task_start_failure},
         {"public_example",public_example},
-        {"checkpoint_cycle",checkpoint_cycle},{"checkpoint_explicit_stop",checkpoint_explicit_stop},
-        {"checkpoint_save_failure",checkpoint_save_failure},
-        {"checkpoint_reopen",checkpoint_reopen},{"checkpoint_edit_before_restore",checkpoint_edit_before_restore},
         {"checkpoint_reentrant_capture",checkpoint_reentrant_capture},
         {"checkpoint_restore_retry",checkpoint_restore_retry},
         {"checkpoint_format_and_duplicate",checkpoint_format_and_duplicate},
         {"checkpoint_init_abort",checkpoint_init_abort},
-        {"checkpoint_notify_saving",checkpoint_notify_saving},
-        {"checkpoint_notify_retry",checkpoint_notify_retry},
-        {"checkpoint_notify_progress",checkpoint_notify_progress},
-        {"checkpoint_notify_revision",checkpoint_notify_revision},
         {"runtime_global_objects",runtime_global_objects},
         {"settings_reset",settings_reset},{"settings_during_write",settings_during_write}};
     bool found=false;

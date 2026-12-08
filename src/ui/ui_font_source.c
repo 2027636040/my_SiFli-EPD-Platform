@@ -30,8 +30,12 @@ static void source_publish(void)
     size_t reclaimable = source_reclaimable();
     if (!source_resource.provider || (source_published == source_physical &&
         source_published_free == reclaimable)) return;
-    if (epd_resource_cache_update_region(&source_resource, EPD_MEMORY_REGION_HCPU_PSRAM,
-            source_physical, reclaimable, 4, 0) == EPD_RESOURCE_OK)
+    epd_memory_owner_t previous = epd_memory_owner_enter_trusted(EPD_MEMORY_OWNER_SYSTEM);
+    if (previous == EPD_MEMORY_OWNER_INVALID) return;
+    int updated = epd_resource_cache_update_region(&source_resource, EPD_MEMORY_REGION_HCPU_PSRAM,
+            source_physical, reclaimable, 4, 0);
+    epd_memory_owner_leave_trusted(previous);
+    if (updated == EPD_RESOURCE_OK)
     {
         source_published = source_physical;
         source_published_free = reclaimable;

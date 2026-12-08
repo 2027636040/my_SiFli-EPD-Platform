@@ -20,7 +20,7 @@ description: "按安装卷解析应用代码/数据/缓存目录，使用原子�
 
 ## 二、结构化配置与整文件原子保存
 
-- **固定结构记录**：使用 `storage_record_load()` / `storage_record_save()`（带 magic、version、长度与 CRC32 校验，内部自动处理临时文件、同步与原子重命名）。参考 [modules/cfgdemo/config_io.c](../../../modules/cfgdemo/config_io.c) 的受管异步封装，或直接在受管 worker 中同步调用：
+- **固定结构记录**：使用 `storage_record_load()` / `storage_record_save()`（带 magic、version、长度与 CRC32 校验，内部自动处理临时文件、同步与原子重命名），可在受管 worker 中同步调用：
 
 ```c
 #include "services/storage_file.h"
@@ -34,7 +34,7 @@ static bool load_config(saved_config_t *config)
     char path[STORAGE_PATH_MAX];
     saved_config_t loaded;
     config->presses = 0;
-    if (!storage_app_path(path, sizeof(path), "cfgdemo",
+    if (!storage_app_path(path, sizeof(path), "myapp",
                           STORAGE_APP_DATA, "settings.bin") ||
         !storage_record_load(path, 0x43464731u, 1u, &loaded, sizeof(loaded))) {
         return false;
@@ -48,9 +48,9 @@ static bool save_config(const saved_config_t *config)
     char dir[STORAGE_PATH_MAX];
     char path[STORAGE_PATH_MAX];
     if (storage_changing() ||
-        !storage_app_path(dir, sizeof(dir), "cfgdemo", STORAGE_APP_DATA, "") ||
+        !storage_app_path(dir, sizeof(dir), "myapp", STORAGE_APP_DATA, "") ||
         !storage_mkdirs(dir) ||
-        !storage_app_path(path, sizeof(path), "cfgdemo", STORAGE_APP_DATA, "settings.bin")) {
+        !storage_app_path(path, sizeof(path), "myapp", STORAGE_APP_DATA, "settings.bin")) {
         return false;
     }
     return storage_record_save(path, 0x43464731u, 1u, config, sizeof(*config));

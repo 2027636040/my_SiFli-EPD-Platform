@@ -1,26 +1,6 @@
 {
   "templates": [
     {
-      "id": "hello",
-      "template": "hello",
-      "title": "触摸与状态示例",
-      "titleEn": "Touch & Checkpoint State Sample",
-      "description": "最小动态应用模板：页面缩放、触摸反馈、子页返回、多语言与检查点状态恢复。",
-      "descriptionEn": "Minimal dynamic app template demonstrating UI scaling, touch feedback, subpage navigation, localization, and cold-state checkpoint recovery.",
-      "source": "modules/hello/",
-      "sdkTemplate": true
-    },
-    {
-      "id": "cfgdemo",
-      "template": "cfgdemo",
-      "title": "异步配置存储示例",
-      "titleEn": "Async Configuration Storage Sample",
-      "description": "使用受管异步操作与 storage_record 持久化应用配置。",
-      "descriptionEn": "Persists application settings safely via managed asynchronous operations and storage_record.",
-      "source": "modules/cfgdemo/",
-      "sdkTemplate": true
-    },
-    {
       "id": "memdemo",
       "template": "managed",
       "title": "标准受管应用示例",
@@ -35,8 +15,8 @@
       "template": "ai",
       "title": "AI 摘要与语音朗读示例",
       "titleEn": "AI Summary & TTS Playback Sample",
-      "description": "使用设备托管凭据（应用内不存 API Key）的受管 AI 流式摘要、内容看板摘要发布与受控 TTS 语音朗读。",
-      "descriptionEn": "Demonstrates managed AI streaming summaries using device-managed credentials (no API key in the app), Content Board summary publishing, and controlled TTS playback.",
+      "description": "使用设备托管凭据（应用内不存 API Key）的受管 AI 流式摘要、平台摘要发布与受控 TTS 语音朗读。",
+      "descriptionEn": "Demonstrates managed AI streaming summaries using device-managed credentials (no API key in the app), platform summary publishing, and controlled TTS playback.",
       "source": "docs/examples/ai_summary/",
       "sdkTemplate": true
     },
@@ -53,12 +33,12 @@
   ],
   "apps": [
     {
-      "id": "netdemo",
-      "title": "网络状态示例",
-      "titleEn": "Network Status Sample",
-      "description": "受管后台服务监听网络事件并通过 UI 步进刷新页面。",
-      "descriptionEn": "Managed background service subscribing to network events and updating UI via bounded UI steps.",
-      "source": "modules/netdemo/"
+      "id": "store",
+      "title": "应用商店",
+      "titleEn": "App Store",
+      "description": "在线浏览、搜索、断点续传下载与静默安装/更新动态应用。",
+      "descriptionEn": "Browse, search, download with resume, and install or update dynamic apps online.",
+      "source": "modules/store/"
     },
     {
       "id": "books",
@@ -72,8 +52,8 @@
       "id": "weather",
       "title": "天气",
       "titleEn": "Weather",
-      "description": "后台 HTTPS 定时拉取、自定义设置页与看板摘要发布。",
-      "descriptionEn": "Periodic background HTTPS weather fetching, custom settings page, and Content Board summary publishing.",
+      "description": "后台 HTTPS 定时拉取、自定义设置页与桌面天气小组件。",
+      "descriptionEn": "Periodic background HTTPS weather fetching, custom settings page, and weather home widget.",
       "source": "modules/weather/"
     },
     {
@@ -83,14 +63,6 @@
       "description": "多模型流式对话、会话历史管理、联网搜索与语音交互。",
       "descriptionEn": "Multi-model streaming chat, session history persistence, web search grounding, and voice interaction.",
       "source": "modules/ai_demo/"
-    },
-    {
-      "id": "board",
-      "title": "内容看板",
-      "titleEn": "Content Board",
-      "description": "JSON 卡片布局引擎、设备端设置页导入导出与多服务摘要聚合。",
-      "descriptionEn": "JSON card layout engine, on-device template import/export, and multi-service summary aggregation.",
-      "source": "modules/board/"
     },
     {
       "id": "calendr",
@@ -123,14 +95,6 @@
       "description": "笔记本管理、正文编辑、图片/录音附件、语音转写与 AI 整理。",
       "descriptionEn": "Notebook management, rich text editing, image and audio attachments, speech transcription, and AI summarization.",
       "source": "modules/notes/"
-    },
-    {
-      "id": "words",
-      "title": "单词",
-      "titleEn": "Vocabulary",
-      "description": "本地词库检索、记忆学习曲线与学习进度记录。",
-      "descriptionEn": "Offline dictionary lookup, spaced-repetition learning curves, and study progress tracking.",
-      "source": "modules/words/"
     }
   ]
 }

@@ -72,7 +72,7 @@ The 32 internal platform memory-accounting settlement and trusted-context primit
 - `epd_service_wait(service, ticks)` takes RT-Thread **ticks** (e.g., `RT_TICK_PER_SECOND` or `rt_tick_from_millisecond(ms)`) and returns a bitmask of `EPD_SERVICE_WAKE` / `EPD_SERVICE_NETWORK` / `EPD_SERVICE_STOP`.
 - `epd_service_sleep_acquire(service)` acquires a Sleep Lock and returns `bool` (`true` on success); if acquisition fails, do not accept new work, and pair every successful acquisition with `epd_service_sleep_release(service)` once all cleanup finishes.
 - `epd_service_on_stop(service, cb, ctx)` registers a stop callback to immediately cancel in-flight AI, HTTP, or heterogeneous compute requests upon module unload or Wallpaper System Sleep.
-- `epd_service_publish_summary(service, text)` publishes a copy of the app's summary text for display on the Content Board (`board`).
+- `epd_service_publish_summary(service, text)` publishes a copy of the app's summary text to the platform summary store.
 
 ### Notifications, Media, Sound & System Settings
 

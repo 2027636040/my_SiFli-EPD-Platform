@@ -877,6 +877,19 @@ static int fast_tjpgd_out(JDEC *jd, void *bitmap, JRECT *rect)
     return 1;
 }
 
+static void fast_cover_polish(uint8_t *pixels, unsigned w, unsigned h, unsigned stride)
+{
+    size_t scratch_bytes = (w >= 16u && h >= 16u) ? (size_t)w * 2u : 0u;
+    uint8_t *scratch = scratch_bytes ? fast_alloc(scratch_bytes) : NULL;
+    epd_gray_enhance_l8(pixels, w, h, stride, scratch, scratch ? scratch_bytes : 0u);
+    epd_app_free(scratch);
+    for (unsigned y = 0; y < h; ++y) {
+        uint8_t *row = pixels + (size_t)y * stride;
+        for (unsigned x = 0; x < w; ++x)
+            row[x] = (uint8_t)(epd_gray4_dither(row[x], x, y) * 17u);
+    }
+}
+
 static bool fast_epic_scale_to_cover(document_t *d, const uint8_t *src, unsigned src_stride,
                                      unsigned src_w, unsigned src_h,
                                      unsigned dst_w, unsigned dst_h)
@@ -888,6 +901,7 @@ static bool fast_epic_scale_to_cover(document_t *d, const uint8_t *src, unsigned
         for (unsigned row = 0; row < dst_h; ++row)
             memcpy((uint8_t *)d->cover.image.data + (size_t)row * dst_stride,
                    src + (size_t)row * src_stride, dst_w);
+        fast_cover_polish((uint8_t *)d->cover.image.data, dst_w, dst_h, dst_stride);
         return true;
     }
     size_t dst_cap = RT_ALIGN(d->cover.image.data_size, 32u);
@@ -895,8 +909,10 @@ static bool fast_epic_scale_to_cover(document_t *d, const uint8_t *src, unsigned
         if (epd_image_epic_gray_transform(src, src_stride, 0, 0, src_w, src_h,
                                           (uint8_t *)d->cover.image.data,
                                           dst_w, dst_h, dst_stride, dst_cap,
-                                          false, false, fast_cancelled, d))
+                                          false, false, fast_cancelled, d)) {
+            fast_cover_polish((uint8_t *)d->cover.image.data, dst_w, dst_h, dst_stride);
             return true;
+        }
         if (cancelled(d)) break;
         rt_thread_delay(rt_tick_from_millisecond(2));
     }

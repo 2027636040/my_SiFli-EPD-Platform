@@ -20,8 +20,8 @@ Dynamic Apps are independently built, packaged, installed, and updated native AR
 ### Common `epd_dev.py` Quick Reference
 
 ```powershell
-# 1. Scaffold from a template (hello / cfgdemo / managed / ai)
-python tools/epd_dev.py init myapp --template hello --dir "C:/work/my app"
+# 1. Scaffold from a template (managed / ai)
+python tools/epd_dev.py init myapp --template managed --dir "C:/work/my app"
 
 # 2. Statically validate app.json, i18n, exports.map, and compiled .so symbol imports
 python tools/epd_dev.py check --dir "C:/work/my app"
@@ -46,7 +46,7 @@ python tools/epd_dev.py device-info --host 192.168.169.1 --user admin
 scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=../boards -j8
 
 # 2. Compile specific Dynamic Apps individually (outputs to project/build_<board>/app-packages/<id>.sap)
-scons -C modules APPS=hello,notes -j8
+scons -C modules APPS=store,notes -j8
 ```
 
 ## 2. Standard App Project Structure
@@ -82,7 +82,7 @@ The build system automatically adds the public header directories to the compile
 | `platform/epd_ai.h` / `platform/epd_speech.h` / `platform/epd_record.h` / `platform/epd_pcm_output.h` / `platform/epd_tls_config.h` | Platform-managed AI (device-managed credentials; the app stores no API key), online ASR/TTS, audio recording, PCM playback, and TLS clock configuration |
 | `platform/epd_activity_work.h` / `platform/epd_compute.h` / `platform/epd_render_profile.h` | Heavy-task resource admission, cross-core compute client, and render timing profiling |
 | `platform/app_content.h` / `platform/epd_app_library.h` | File-open content handoff and private companion library (`codecs/<lib>.so`) loading |
-| `services/app_service.h` | Managed Background Services, event waiting, Sleep Locks, and Content Board digest publishing |
+| `services/app_service.h` | Managed Background Services, event waiting, Sleep Locks, and service summary publishing |
 | `services/storage.h` / `services/storage_file.h` | Storage volume queries, app directory resolution, atomic file commits, and structured record I/O |
 | `services/net/network.h` / `services/system_time.h` | Unified network reachability state and system time formatting |
 

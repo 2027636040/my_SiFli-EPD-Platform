@@ -21,6 +21,7 @@
 #include "platform/app_catalog.h"
 #include "platform/app_package.h"
 #include "platform/app_installer.h"
+#include "platform/epd_pkg_service.h"
 #include "platform/app_memory_usage.h"
 #include "apps/ui_home_model.h"
 #include <dfs_posix.h>
@@ -968,6 +969,32 @@ static void layout_restore(connection_t *c)
     reply(c, 200, c->response, NULL);
 }
 
+static void pkg_repo_read(connection_t *c)
+{
+    char url[EPD_PKG_URL_MAX] = {0};
+    if (!epd_pkg_repo_url_get(url, sizeof(url))) { failure(c, 503); return; }
+    portal_json_t j; portal_json_init(&j, c->response, sizeof(c->response));
+    portal_json_raw(&j, "{\"url\":"); portal_json_string(&j, url); portal_json_raw(&j, "}");
+    if (j.failed) failure(c, 500); else reply(c, 200, c->response, NULL);
+}
+
+static void pkg_repo_write(connection_t *c)
+{
+    cJSON *body = body_json(c);
+    if (!body) return;
+    cJSON *val = cJSON_GetObjectItemCaseSensitive(body, "url");
+    if (!cJSON_IsString(val)) { cJSON_Delete(body); failure(c, 400); return; }
+    char url[EPD_PKG_URL_MAX];
+    int n = snprintf(url, sizeof(url), "%s", val->valuestring);
+    cJSON_Delete(body);
+    if (n < 0 || (size_t)n >= sizeof(url)) { failure(c, 400); return; }
+    epd_pkg_err_t err = epd_pkg_repo_url_set(url);
+    if (err == EPD_PKG_INVALID) { failure(c, 400); return; }
+    if (err == EPD_PKG_DENIED) { failure(c, 403); return; }
+    if (err != EPD_PKG_OK) { failure(c, 503); return; }
+    pkg_repo_read(c);
+}
+
 static void handle(connection_t *c)
 {
     if (!read_header(c)) return;
@@ -1023,6 +1050,8 @@ static void handle(connection_t *c)
     if (post && ROUTE("/api/fonts/delete")) { font_action(c,true); return; }
     if (get && ROUTE("/api/layout/backup")) { layout_backup(c); return; }
     if (post && ROUTE("/api/layout/restore")) { layout_restore(c); return; }
+    if (get && ROUTE("/api/pkg/repo")) { pkg_repo_read(c); return; }
+    if (post && ROUTE("/api/pkg/repo")) { pkg_repo_write(c); return; }
     /* Do not queue filesystem work ahead of job polling on the single worker. */
     if (app_installer_busy() && (ROUTE("/api/info") || ROUTE("/api/apps") || ROUTE("/api/files") || ROUTE("/api/file") || ROUTE("/api/folders")))
     { failure(c,409); return; }

@@ -7,7 +7,7 @@
 #undef far
 
 typedef struct { unsigned unused; } lv_font_t;
-typedef struct { uint32_t adv_w; } epd_app_font_glyph_t;
+typedef struct { uint32_t adv_w, box_w; int32_t ofs_x; } epd_app_font_glyph_t;
 typedef struct { unsigned line_height; } flow_metrics_t;
 typedef struct reader_compute_job {
     epd_reader_batch_t batch;

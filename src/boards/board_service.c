@@ -9,6 +9,8 @@
 #include "storage_internal.h"
 #include "board_service.h"
 #include "board_pm.h"
+#include "boards/battery/battery.h"
+#include "epd_panel_pm.h"
 #include "epd_compute_transport.h"
 #include "bsp_touch_pm.h"
 #include "frontlight.h"
@@ -108,6 +110,8 @@ typedef enum { POWER_IDLE, POWER_REQUESTED, POWER_SAVE, POWER_STOP, POWER_FINALI
 static power_phase_t power_phase;
 static board_power_error_t power_error;
 static bool power_restart;
+static bool power_low_battery;
+static bool power_skip_display;
 static bool power_light_suspended;
 static bool power_wallpaper_started;
 static bool power_touch_suspended;
@@ -133,6 +137,22 @@ bool board_power_shutdown_pending(void)
     bool pending = power_phase != POWER_IDLE && !power_restart;
     rt_hw_interrupt_enable(level);
     return pending;
+}
+
+bool board_power_shutdown_low_battery(void)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    bool low = power_phase != POWER_IDLE && !power_restart && power_low_battery;
+    rt_hw_interrupt_enable(level);
+    return low;
+}
+
+bool board_power_shutdown_skip_display(void)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    bool skip = power_phase != POWER_IDLE && !power_restart && power_skip_display;
+    rt_hw_interrupt_enable(level);
+    return skip;
 }
 
 board_power_error_t board_power_error(void)
@@ -193,7 +213,7 @@ static void power_wait(board_power_error_t reason)
 
 bool board_power_request(bool restart)
 {
-    if (restart && (app_installer_busy() || storage_changing() || usb_card_reader_active()))
+    if (restart && (app_installer_busy() || usb_card_reader_active()))
     {
         if (board_power_pending()) return false;
         power_fail(BOARD_POWER_ERROR_BUSY);
@@ -214,6 +234,36 @@ bool board_power_request(bool restart)
         return !restart;
     }
     power_restart = restart;
+    power_low_battery = false;
+    power_skip_display = false;
+    power_error = BOARD_POWER_ERROR_NONE;
+    power_phase = POWER_REQUESTED;
+    rt_hw_interrupt_enable(level);
+    epd_power_notify();
+    return true;
+}
+
+bool board_power_request_low_battery(bool skip_display)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    if (system_reset_factory_busy())
+    {
+        power_error = BOARD_POWER_ERROR_BUSY;
+        rt_hw_interrupt_enable(level);
+        return false;
+    }
+    if (power_phase != POWER_IDLE)
+    {
+        power_restart = false;
+        power_low_battery = true;
+        if (skip_display) power_skip_display = true;
+        rt_hw_interrupt_enable(level);
+        epd_power_notify();
+        return true;
+    }
+    power_restart = false;
+    power_low_battery = true;
+    power_skip_display = skip_display;
     power_error = BOARD_POWER_ERROR_NONE;
     power_phase = POWER_REQUESTED;
     rt_hw_interrupt_enable(level);
@@ -381,6 +431,50 @@ static board_power_error_t power_enter_hibernate(void)
     return error;
 }
 
+void board_boot_low_battery_guard(void)
+{
+    uint32_t mv = 0;
+    bool usb = false;
+    if (!battery_probe_critical_low(&mv, &usb)) return;
+
+    LOG_W("boot: critical low battery (%lu mV, unplugged); skipping EPD boost and entering Hibernate",
+          (unsigned long)mv);
+#ifdef BSP_KEY1_PIN
+    /* Configure KEY1 pad as digital GPIO input before buttons_init() runs so
+     * board_pm_key_pressed() reliably waits for key release before Hibernate. */
+    HAL_PIN_Set(PAD_PA00 + BSP_KEY1_PIN, GPIO_A0 + BSP_KEY1_PIN, PIN_NOPULL, 1);
+    HAL_PIN_SetMode(PAD_PA00 + BSP_KEY1_PIN, 1, PIN_DIGITAL_IO_NORMAL);
+    rt_pin_mode(BSP_KEY1_PIN, PIN_MODE_INPUT);
+#endif
+    BSP_TP_PowerDown();
+    epd_panel_sleep();
+    for (;;)
+    {
+        while (board_pm_key_pressed())
+        {
+            rt_thread_mdelay(20);
+            if (!battery_probe_critical_low(&mv, &usb))
+            {
+                LOG_I("boot: power recovered (usb=%u mv=%lu); continuing boot",
+                      (unsigned)usb, (unsigned long)mv);
+                return;
+            }
+        }
+        if (!battery_probe_critical_low(&mv, &usb))
+        {
+            LOG_I("boot: power recovered (usb=%u mv=%lu); continuing boot",
+                  (unsigned)usb, (unsigned long)mv);
+            return;
+        }
+        rt_base_t level = rt_hw_interrupt_disable();
+        board_power_error_t err = board_pm_key_pressed() ? BOARD_POWER_WAIT_KEY :
+                                  power_enter_hibernate();
+        rt_hw_interrupt_enable(level);
+        LOG_W("boot: low-battery Hibernate retry (%d)", (int)err);
+        rt_thread_mdelay(50);
+    }
+}
+
 static board_power_error_t power_finish_attempt(bool restart, bool *card_off)
 {
     board_power_error_t error = BOARD_POWER_ERROR_NONE;
@@ -426,6 +520,7 @@ static board_power_error_t power_finish_attempt(bool restart, bool *card_off)
     {
         if (!restart)
         {
+            epd_panel_sleep();
             BSP_TP_PowerDown();
             LOG_I("poweroff: storage and touch off, entering Hibernate (PERI_LDO=0x%lx)",
                   (unsigned long)hwp_pmuc->PERI_LDO);
@@ -538,6 +633,8 @@ void board_power_process(void)
         power_wallpaper_started = false;
         if (power_light_suspended) frontlight_set_suspended(false);
         power_light_suspended = false;
+        power_low_battery = false;
+        power_skip_display = false;
         power_phase = POWER_IDLE;
         portal_power_cancel();
         power_portal_paused = false;
@@ -555,8 +652,11 @@ void board_power_process(void)
         else if (storage_changing()) pending = BOARD_POWER_ERROR_STORAGE;
         if (pending != BOARD_POWER_ERROR_NONE)
         {
-            if (power_restart) power_fail(BOARD_POWER_ERROR_BUSY);
-            else if (expired) power_wait(pending);
+            if (expired)
+            {
+                if (power_restart) power_fail(BOARD_POWER_ERROR_BUSY);
+                else power_wait(pending);
+            }
             return;
         }
         if (app_service_flush())

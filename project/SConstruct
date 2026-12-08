@@ -40,6 +40,20 @@ if release_slim:
             _epd_subproc.call = _orig_call
     _epd_building.ResolveBoardConfig = _slim_resolve_board_config
 
+# Optional build-time extra CA certificate directories (e.g. dev self-signed root CA
+# kept outside the repository). Does not modify SiFli-SDK or proj.conf.
+extra_cert_dirs = ARGUMENTS.get('EXTRA_CERT_DIRS', '').strip()
+if extra_cert_dirs:
+    import building as _epd_cert_building
+    _orig_build_option_update = _epd_cert_building.BuildOptionUpdate
+    def _extra_cert_build_option_update(options, bsp_root):
+        _orig_build_option_update(options, bsp_root)
+        target = _epd_cert_building.BuildOptions
+        existing = str(target.get('PKG_USING_MBEDTLS_EXTRA_CERT_DIRS', '')).strip('"')
+        combined = ';'.join([p for p in (existing, extra_cert_dirs) if p])
+        target['PKG_USING_MBEDTLS_EXTRA_CERT_DIRS'] = '"' + combined + '"'
+    _epd_cert_building.BuildOptionUpdate = _extra_cert_build_option_update
+
 # Prepare environment.
 PrepareEnv()
 if GetBoardName() != 'sf32lb57-epd-gyd7n6_hcpu':
@@ -250,8 +264,12 @@ import building
 from ua import PrepareUA
 PrepareUA(building.Projects, os.path.join(SIFLI_SDK, 'rtos/rtthread'), Dir('#').abspath)
 from app_profile import stabilize_module_defines
-stabilize_module_defines('rtua.py',
-                         ['EPD_INPUT_TEST_ENABLED=1'] if ARGUMENTS.get('INPUT_TEST') == '1' else [])
+module_defines = []
+if ARGUMENTS.get('INPUT_TEST') == '1':
+    module_defines.append('EPD_INPUT_TEST_ENABLED=1')
+if debug_console:
+    module_defines.append('EPD_DEBUG_CONSOLE=1')
+stabilize_module_defines('rtua.py', module_defines)
 # Keep module include paths with the firmware they describe.
 import shutil
 shutil.copyfile('rtua.py', os.path.join(env['build_dir'], 'rtua.py'))
@@ -301,8 +319,7 @@ preinstall = select_apps(ARGUMENTS.get('PREINSTALL', ''))
 env['APP_NM'] = os.path.join(rtconfig.EXEC_PATH, 'arm-none-eabi-nm.exe')
 env['APP_JOBS'] = GetOption('num_jobs')
 env['APP_PACKAGE_DIR'] = ARGUMENTS.get('APP_PACKAGE_DIR', 'app-resources')
-packages = add_selected_packages(env, SIFLI_SDK, '..', list(dict.fromkeys(apps + preinstall)),
-                                dictionary=ARGUMENTS.get('WORDS_DICTIONARY'))
+packages = add_selected_packages(env, SIFLI_SDK, '..', list(dict.fromkeys(apps + preinstall)))
 from lfs_image import add_image
 fs_bin = add_image(env, SIFLI_SDK, ARGUMENTS.get('STORAGE_IMPORT'),
                    [packages[name] for name in preinstall])

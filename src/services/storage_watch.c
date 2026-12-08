@@ -13,6 +13,13 @@
 #define DIR FAT_DIR
 #include <ff.h>
 #undef DIR
+/* FatFS internal FIL.flag bits (ff.c) for discarding dirty sync on removed SD. */
+#ifndef FA_MODIFIED
+#define FA_MODIFIED 0x40
+#endif
+#ifndef FA_DIRTY
+#define FA_DIRTY    0x80
+#endif
 #endif
 
 #if defined(FF_DEFINED) && FF_USE_LFN && FF_LFN_UNICODE == 2 && !FF_FS_EXFAT
@@ -548,6 +555,19 @@ static int alias_close(struct dfs_fd *fd)
     storage_lock();
     alias_change_t *change = alias_find(watch, fd);
     int result = watch->original->fops->close(fd);
+#ifdef RT_USING_DFS_ELMFAT
+    /* If the TF card was physically removed while a modified FatFS file was
+     * open, f_close()->f_sync() cannot flush to the dead medium. Abandon the
+     * dirty bits and close the FIL so DFS does not leak a permanent zombie fd
+     * that blocks unmount and device power-off. */
+    if (result < 0 && fd->type == FT_REGULAR && fd->data &&
+        watch == &watches[STORAGE_SD] && !storage_available(STORAGE_SD))
+    {
+        FIL *fp = (FIL *)fd->data;
+        fp->flag &= (BYTE)~(FA_MODIFIED | FA_DIRTY);
+        result = watch->original->fops->close(fd);
+    }
+#endif
     if (result >= 0)
     {
         if (change) { alias_changed(watch, &change->route, change->subtree); alias_link(watch, change, false); }
@@ -721,7 +741,17 @@ static int watched_close(struct dfs_fd *fd)
         return result;
     }
 #endif
-    int result = watch_for_fs(fd->fs)->original->fops->close(fd);
+    volume_watch_t *watch = watch_for_fs(fd->fs);
+    int result = watch->original->fops->close(fd);
+#if defined(RT_USING_DFS_ELMFAT) && defined(FF_DEFINED)
+    if (result < 0 && fd->type == FT_REGULAR && fd->data &&
+        watch == &watches[STORAGE_SD] && !storage_available(STORAGE_SD))
+    {
+        FIL *fp = (FIL *)fd->data;
+        fp->flag &= (BYTE)~(FA_MODIFIED | FA_DIRTY);
+        result = watch->original->fops->close(fd);
+    }
+#endif
     /* DFS retains the descriptor/path on close failure; FatFS also retains
      * its FIL. Keep the pin/writer until a successful retry retires the fd. */
     if (result >= 0)

@@ -16,6 +16,7 @@
  */
 #include "network_internal.h"
 #include "bt_pan.h"
+#include "bt_hid_internal.h"
 #include "epd_memory.h"
 #include "bt_audio.h"
 #include "network.h"
@@ -39,7 +40,7 @@
 /*---------------------------------------------------------------------------*/
 #define PAN_TIMER_MS           3000
 #define PAN_THREAD_STACK_SIZE  4096
-#define PAN_THREAD_PRIORITY    20
+#define PAN_THREAD_PRIORITY    16
 #define PAN_THREAD_TICK        20
 #define PAN_LOCAL_NAME_MAX     (BTPAN_LOCAL_NAME_MAX_BYTES + 1)
 
@@ -1137,6 +1138,7 @@ rt_err_t btpan_enable(bool enable)
         network_changed();
     }
     rt_mutex_release(&g_pan_lock);
+    if (result == RT_EOK && !enable) bt_hid_platform_force_stop();
     if (result == RT_EOK) ui_app_status_changed();
     return result;
 }
@@ -1179,6 +1181,14 @@ btpan_state_t btpan_get_state(void)
 bool btpan_is_ready(void)
 {
     return g_pan.stack_ready && !g_suspend.held;
+}
+
+bool btpan_is_bluetooth_allowed(void)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    bool allowed = g_pan.initialized && btpan_bluetooth_allowed();
+    rt_hw_interrupt_enable(level);
+    return allowed;
 }
 
 bool btpan_is_connected(void)
@@ -1576,8 +1586,10 @@ static void btpan_devices_query(uint16_t type, uint16_t event, uint8_t *data)
     if (type == BTS2M_GAP && event == BTS2MU_GAP_DISCOV_CFM && data)
     {
         uint8_t result = ((BTS2S_GAP_DISCOV_CFM *)data)->res;
-        /* Rejected/duplicate requests do not end an existing inquiry. */
-        if (result != BTS2_SUCC && result != BTS2_FAILED && result != BTS2_TIMEOUT) return;
+        /* Only a duplicate-request rejection leaves an earlier inquiry running. */
+        if (result == BTS2_INQURI_REPEAT_ERR) return;
+        if (result != BTS2_SUCC)
+            LOG_W("BT inquiry cfm res=%u", (unsigned)result);
         if (!g_devices.scan_stopping) btpan_scan_finished();
         else if (!g_devices.scan_barrier_pending)
         {
@@ -1841,6 +1853,14 @@ static bool btpan_ble_links_active(void)
     }
 #endif
     return false;
+}
+
+bool btpan_ble_is_quiet(void)
+{
+    rt_base_t level = network_reset_lock();
+    bool quiet = !btpan_ble_activity_active() && !btpan_ble_links_active();
+    network_reset_unlock(level);
+    return quiet;
 }
 
 /* Connecting records count too: close_bt's no-connected-ACL fast path clears
@@ -2485,6 +2505,7 @@ rt_err_t network_reset_hold(void)
     }
     rt_err_t result = network_reset_hold_locked();
     network_reset_unlock(level);
+    bt_hid_platform_force_stop();
     return result;
 }
 
@@ -2523,6 +2544,7 @@ rt_err_t network_reset_start(void)
     network_reset_fail(NETWORK_RESET_ERROR_WLAN_UNSUPPORTED);
 #endif
     network_reset_unlock(level);
+    bt_hid_platform_force_stop();
     return result;
 }
 

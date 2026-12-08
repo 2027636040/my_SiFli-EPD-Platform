@@ -23,7 +23,7 @@ Unfamiliar with platform-specific terms or acronyms? Refer to [Glossary & Abbrev
 
 | Layer | Primary Responsibilities | Core Source Directories |
 | --- | --- | --- |
-| Dynamic App Layer | Business applications independently installed, upgraded, and uninstalled as `.sap` packages (Bookshelf, Notes, Calendar, Content Board, Weather, AI Chat, Music, Gallery, Vocabulary, etc.) | `modules/<app_id>/` |
+| Dynamic App Layer | Business applications independently installed, upgraded, and uninstalled as `.sap` packages (Bookshelf, Notes, Calendar, Weather, AI Chat, Music, Gallery, App Store, etc.) | `modules/<app_id>/` |
 | Shared App Components | Source-level HTTP client, Markdown parser, shared image widgets, and reader view components reused on the app side | `modules/common/` |
 | System UI & Runtime | Home launcher, status bar, Control/Notification Center, global IME, Dynamic App loader and Stage B Streaming Preflight installer, refresh and power coordination | `src/ui/` |
 | Platform Services & Governance | Storage volume service, unified network arbitration, Device Web Portal control plane, audio mixing, AI/speech services, Accounted Memory, and Cold-State Checkpoints | `src/services/`, `src/platform/` |

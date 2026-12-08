@@ -19,11 +19,8 @@ CASES = ('cancel_queued', 'cancel_running', 'queue_full', 'deadline', 'scope_gen
          'settings_save', 'settings_failure', 'settings_reset', 'settings_during_write',
          'settings_backpressure', 'runtime_deadlines', 'runtime_clients', 'runtime_cold_burst', 'runtime_ui_wake',
          'task_shared_owner', 'task_yield_and_return', 'task_start_failure', 'public_example', 'runtime_global_objects',
-         'checkpoint_cycle', 'checkpoint_explicit_stop', 'checkpoint_save_failure', 'checkpoint_reopen',
-         'checkpoint_edit_before_restore',
          'checkpoint_reentrant_capture', 'checkpoint_restore_retry', 'checkpoint_format_and_duplicate',
-         'checkpoint_init_abort', 'checkpoint_notify_saving', 'checkpoint_notify_retry',
-         'checkpoint_notify_progress', 'checkpoint_notify_revision',
+         'checkpoint_init_abort',
          'budget_metadata', 'budget_slots', 'budget_order', 'budget_required', 'budget_leases',
          'budget_reboot', 'budget_index_failure', 'budget_cold_cross_class', 'budget_deferred', 'budget_media',
          'budget_reboot_pending', 'budget_corrupt_index')
@@ -62,11 +59,10 @@ def main():
                ('epd_operation.c', 'epd_cold_state.c', 'epd_cold_budget.c', 'epd_operation_runtime.c', 'epd_cold_runtime.c')),
                ROOT / 'src/services/app_background.c',
                ROOT / 'src/services/app_background_events.c',
-               ROOT / 'modules/hello/hello_state.c',
                ROOT / 'src/ui/ui_settings_store.c',
                ROOT / 'docs/examples/managed_operation/operation_example.c']
     includes = [HERE / 'stubs', ROOT / 'src', ROOT / 'src/platform', ROOT / 'src/ui',
-                ROOT / 'docs/examples/managed_operation', ROOT / 'modules/hello', ROOT / 'src/services']
+                ROOT / 'docs/examples/managed_operation', ROOT / 'src/services']
     with tempfile.TemporaryDirectory(prefix='unified-op-') as directory:
         build = Path(directory)
         exe = build / ('unified_operation.exe' if os.name == 'nt' else 'unified_operation')

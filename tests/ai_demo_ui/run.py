@@ -62,7 +62,7 @@ def prepare(output):
     change_type = re.search(r"typedef enum\s*\{[^}]*\}\s*change_t;", refresh).group()
     write("refresh_classification.inc", change_type + "\nstatic change_t ai_pending_change;\n" + "\n".join(
         function(refresh, name) for name in ("merge_change", "draw_mode", "invalidated")))
-    write("epd_waveform.h", (ROOT / "SiFli-SDK/customer/peripherals/display/epd_e0470a03/epd_waveform.h").read_text(encoding="utf-8"))
+    write("epd_waveform.h", (ROOT / "src/boards/epd_e0470a03_57x/epd_waveform.h").read_text(encoding="utf-8"))
     # Relocate this unchanged translation unit so its platform i18n include can
     # resolve to the generated host language table without firmware dependencies.
     write("epd_keyboard.c", (ROOT / "src/ui/platform/epd_keyboard.c").read_text(encoding="utf-8"))

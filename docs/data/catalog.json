@@ -123,9 +123,9 @@
         [
           "user/application-guide.md",
           "内置与官方应用手册",
-          "书架、笔记、日历、内容看板、天气、AI 对话、音乐、图库与单词应用的使用说明。",
+          "书架、笔记、日历、天气、AI 对话、音乐、图库与应用商店应用的使用说明。",
           "Built-in & Official Apps Guide",
-          "User manual for Bookshelf, Notes, Calendar, Content Board, Weather, AI Chat, Music, Gallery, and Vocabulary apps."
+          "User manual for Bookshelf, Notes, Calendar, Weather, AI Chat, Music, Gallery, and App Store apps."
         ]
       ]
     },
@@ -206,13 +206,6 @@
           "声明 file_extensions 与 file_volume，接入文件管理器与跨应用内容打开流程。",
           "File Associations & Content Handoff",
           "Declare file_extensions and file_volume to integrate with File Manager and cross-app content opening."
-        ],
-        [
-          "development/board-templates.md",
-          "内容看板模板与配置",
-          "编写符合复杂度边界的内容看板 JSON 布局，并接入设备端导入/导出与摘要卡片。",
-          "Content Board Templates & Config",
-          "Author bounded JSON card layouts for Content Board and integrate on-device import/export and summary cards."
         ],
         [
           "development/managed-operations.md",

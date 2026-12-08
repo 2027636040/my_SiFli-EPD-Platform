@@ -20,6 +20,14 @@ extern "C" {
 void board_power_up(void);
 
 /**
+ * @brief Early boot low-battery lockout before EPD/TPS65185 initialization.
+ *
+ * If unplugged and VBAT < BATTERY_CRITICAL_BOOT_MV (3.40 V), enters PMU
+ * Hibernate directly without powering or refreshing the e-ink panel.
+ */
+void board_boot_low_battery_guard(void);
+
+/**
  * @brief Mount internal Flash at /flash and start asynchronous SD card management.
  */
 void board_start_filesystem(void);
@@ -51,6 +59,13 @@ typedef enum
  * While pending, block new application/installer actions and background discovery.
  * Keep the UI event loop alive; do not wait for a worker or a thread to exit. */
 bool board_power_request(bool restart);
+/* UI thread: enqueue an automatic low-battery shutdown.
+ * skip_display=false shows the "Low battery, please charge" prompt page before
+ * Hibernate; skip_display=true enters Hibernate without boosting/refreshing
+ * the panel (used when waking from sleep at critical voltage < 3.40 V). */
+bool board_power_request_low_battery(bool skip_display);
+bool board_power_shutdown_low_battery(void);
+bool board_power_shutdown_skip_display(void);
 
 /* UI thread, after LVGL drawing has completed. Flush first, then reuse the
  * catalog's cooperative page/service release. The final storage barrier and

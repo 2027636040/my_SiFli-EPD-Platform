@@ -2,6 +2,7 @@
 #define BF_RAW_STDIO
 #include "../formats/book_internal.h"
 #include "../../../src/ui/platform/epd_gray_quantize.h"
+#include "../../../src/ui/platform/epd_gray_enhance.h"
 #include "book_compute.h"
 #include "book_compute_internal.h"
 #include "document_wire.h"
@@ -536,6 +537,14 @@ static int decode_image(image_context *c, const char *id, bool svg)
         if (!c->layout.width || !c->layout.height) {
             c->layout.width = bitmap.width;
             c->layout.height = bitmap.height;
+        }
+        if (bitmap.pixels && bitmap.width >= 2u && bitmap.height >= 2u) {
+            size_t scratch_bytes = (bitmap.width >= 16u && bitmap.height >= 16u)
+                                       ? (size_t)bitmap.width * 2u : 0u;
+            uint8_t *scratch = scratch_bytes ? document_alloc(scratch_bytes) : NULL;
+            epd_gray_enhance_l8(bitmap.pixels, bitmap.width, bitmap.height, bitmap.width,
+                                scratch, scratch ? scratch_bytes : 0u);
+            document_free(scratch);
         }
         rc = emit_bitmap(c->document, id, &bitmap, &c->layout);
     }

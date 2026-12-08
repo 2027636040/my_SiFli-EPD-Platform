@@ -436,34 +436,39 @@ static void layout(demo_page_t *page)
         lv_obj_set_size(page->keyboard_root, lv_obj_get_width(page->screen), height);
         bottom -= height + epd_ui_px(4);
     }
-    int composer_height = epd_ui_px(176), inset = epd_ui_px(16);
-    int frame_height = composer_height - inset + epd_ui_px(30) +
-        lv_obj_get_style_border_width(page->composer, 0);
+    int border = lv_obj_get_style_border_width(page->composer, 0);
+    int inner_w = width - border * 2;
+    int inset = epd_ui_px(16);
+    int input_pad = epd_ui_px(6);
+    int input_y = epd_ui_px(12);
+    int input_h = epd_ui_px(60);
+    int control_h = epd_ui_touch(56);
+    int controls_y = input_y + input_h + epd_ui_px(10);
+    int frame_height = controls_y + control_h + inset + border * 2;
     int composer_top = bottom - frame_height;
     lv_obj_set_pos(page->composer, left, composer_top);
     lv_obj_set_size(page->composer, width, frame_height);
     lv_obj_set_style_radius(page->composer, epd_ui_px(32), 0);
     show(page->composer, chat);
-    lv_obj_set_pos(page->input, inset, epd_ui_px(12));
-    lv_obj_set_size(page->input, width - inset * 2, epd_ui_px(76));
+    lv_obj_set_pos(page->input, inset, input_y);
+    lv_obj_set_size(page->input, inner_w - inset * 2, input_h);
     lv_obj_set_style_text_font(page->input, epd_app_font_role(EPD_FONT_BODY), 0);
-    lv_obj_set_style_pad_all(page->input, epd_ui_px(8), 0);
-    int controls_y = composer_height - row - inset;
-    int send_x = width - inset - row;
-    int voice_x = send_x - row - epd_ui_px(8);
+    lv_obj_set_style_pad_all(page->input, input_pad, 0);
+    int send_x = inner_w - inset - control_h;
+    int voice_x = send_x - control_h - epd_ui_px(8);
     const lv_font_t *pill_font = epd_app_font_role(EPD_FONT_SMALL);
     lv_point_t search_size;
-    lv_text_get_size(&search_size, epd_get_str(ai_demo_web_search), pill_font, 0, 0, width, LV_TEXT_FLAG_NONE);
+    lv_text_get_size(&search_size, epd_get_str(ai_demo_web_search), pill_font, 0, 0, inner_w, LV_TEXT_FLAG_NONE);
     int search_width = search_size.x + epd_ui_px(64);
     lv_point_t model_size;
     lv_text_get_size(&model_size, page->view.model[0] ? page->view.model : epd_get_str(ai_demo_models),
-                     pill_font, 0, 0, width, LV_TEXT_FLAG_NONE);
+                     pill_font, 0, 0, inner_w, LV_TEXT_FLAG_NONE);
     int model_width = LV_MIN(LV_MAX(epd_ui_px(176), model_size.x + epd_ui_px(48)),
                             voice_x - inset - search_width - gap * 2);
-    place_button(page->model, inset, controls_y, model_width, row, NULL);
+    place_button(page->model, inset, controls_y, model_width, control_h, NULL);
     lv_obj_set_style_radius(page->model, LV_RADIUS_CIRCLE, 0);
     model_caption(page);
-    place_button(page->search, inset + model_width + gap, controls_y, search_width, row, epd_get_str(ai_demo_web_search));
+    place_button(page->search, inset + model_width + gap, controls_y, search_width, control_h, epd_get_str(ai_demo_web_search));
     lv_obj_set_style_radius(page->search, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_border_color(page->search, lv_color_hex(page->view.web_search ? 0x111111 : 0x444444), 0);
     lv_obj_t *search_label = lv_obj_get_child(page->search, 0);
@@ -475,8 +480,8 @@ static void layout(demo_page_t *page)
     lv_image_set_src(globe, chat_icon(CHAT_ICON_GLOBE, epd_ui_scale_percent(), page->view.search_available && !page->view.busy));
     lv_obj_align(globe, LV_ALIGN_LEFT_MID, epd_ui_px(14), 0);
     enabled(page->search, !page->view.busy && page->view.search_available);
-    place_icon(page->voice, voice_x, controls_y, row, row, CHAT_ICON_MICROPHONE, true);
-    place_icon(page->send, send_x, controls_y, row, row, CHAT_ICON_SEND, true);
+    place_icon(page->voice, voice_x, controls_y, control_h, control_h, CHAT_ICON_MICROPHONE, true);
+    place_icon(page->send, send_x, controls_y, control_h, control_h, CHAT_ICON_SEND, true);
     lv_obj_set_style_radius(page->send, LV_RADIUS_CIRCLE, 0);
     composer_state(page);
     int body_bottom = chat ? composer_top - gap : bottom;

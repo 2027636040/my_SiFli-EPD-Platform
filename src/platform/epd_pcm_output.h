@@ -1,6 +1,7 @@
 #ifndef EPD_PCM_OUTPUT_H
 #define EPD_PCM_OUTPUT_H
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <audio_server.h>
 
@@ -40,6 +41,10 @@ int epd_pcm_output_write(epd_pcm_output_t *output, const void *pcm,
 /* Estimated duration of PCM accepted into the SDK cache; excludes pending input. */
 uint32_t epd_pcm_output_cached_ms(epd_pcm_output_t *output);
 
+/* Marks the speaker TX stream as intentionally draining toward EOF so the
+ * trailing pipeline settle period is not counted as an audio underrun. */
+void epd_pcm_output_set_draining(epd_pcm_output_t *output);
+
 /* Closes immediately; the caller owns any wait for queued audio. */
 int epd_pcm_output_close(epd_pcm_output_t *output);
 
@@ -55,6 +60,9 @@ bool epd_pcm_output_route_changed(epd_pcm_output_t *output);
  * This estimate includes 100 ms padding plus 20 ms speaker / 120 ms A2DP margin;
  * it does not measure the remote headset's actual playback position. */
 int epd_pcm_output_drain_step(epd_pcm_output_t *output, uint32_t now_ms);
+
+/* True while any audio playback stream (FLAC, MP3/WAV, A2DP, or PCM TX) is active. */
+bool epd_audio_is_active(void);
 
 #ifdef __cplusplus
 }

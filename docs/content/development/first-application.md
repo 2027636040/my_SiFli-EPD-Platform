@@ -1,11 +1,11 @@
 ---
 title: "第一个动态应用"
-description: "通过 epd_dev.py init 从 hello 模板创建动态应用，逐文件拆解 app.json、页面生命周期、界面缩放与状态恢复，并推送到设备验收。"
+description: "通过 epd_dev.py init 从 managed 模板创建动态应用，逐文件拆解 app.json、页面生命周期、界面缩放与状态恢复，并推送到设备验收。"
 ---
 
 # 第一个动态应用
 
-本教程基于官方最小模板 `hello`，带你完整构建、剖析并运行第一个 SiFli-EPD-Platform 动态应用。所有命令同时适用于独立便携式 `epd-app-sdk` 与平台完整源码仓库。
+本教程基于官方受管模板 `managed`，带你完整构建、剖析并运行第一个 SiFli-EPD-Platform 动态应用。所有命令同时适用于独立便携式 `epd-app-sdk` 与平台完整源码仓库。
 
 ## 前置条件
 
@@ -17,7 +17,7 @@ description: "通过 epd_dev.py init 从 hello 模板创建动态应用，逐文
 在 `epd-app-sdk` 目录（或平台源码仓库根目录）运行：
 
 ```powershell
-python tools/epd_dev.py init demo --template hello --name "演示应用" --dir "C:/work/epd-demo"
+python tools/epd_dev.py init demo --template managed --name "演示应用" --dir "C:/work/epd-demo"
 ```
 
 生成的工程目录结构如下：
@@ -30,9 +30,11 @@ C:/work/epd-demo/
 ├── SConscript         # 源文件与 i18n 资源收集脚本
 ├── rtconfig.py        # 继承固件编译配置
 ├── i18n/strings.json  # 中英文界面文案
-├── assets/            # 应用图标与来源许可（icon.png、icon.svg、icon.source.json、icon.LICENSE.txt）
-├── hello.c            # 主页面、子页面、缩放重排与触摸交互
-└── hello_state.c/.h   # 可选计数状态保存（基于检查点）
+├── assets/            # 应用图标与来源许可（icon.png、icon.source.json、icon.LICENSE.txt）
+├── app_id.h           # 应用 ID 宏定义
+├── app_main.c         # 主页面、缩放重排与受管任务交互
+├── demo_state.c/.h    # 轻量状态保存（基于检查点）
+└── managed_job.c/.h   # 受管异步操作与资源额度管理
 ```
 
 ## 第二步：理解核心文件
@@ -76,7 +78,7 @@ C:/work/epd-demo/
 
 ### 3. 页面入口与生命周期（简化骨架）
 
-以下骨架浓缩了标准动态应用页面消息循环与入口结构（模板实际 `hello.c` 采用默认页眉搭配 `epd_app_back_button()`，并在 `app_main()` 注册页面前先调用 `hello_state_open(&model)` 恢复检查点）：
+以下骨架浓缩了标准动态应用页面消息循环与入口结构（模板实际 `app_main.c` 搭配 `demo_state.c` 与 `managed_job.c`，并在启动时通过检查点恢复业务状态）：
 
 ```c
 #include <stdint.h>
@@ -119,7 +121,7 @@ static void main_page_msg(gui_app_msg_type_t type, void *param)
 int app_main(intent_t intent)
 {
     (void)intent;
-    /* 若使用持久化检查点，可在此先调用 hello_state_open(&model) */
+    /* 若使用持久化检查点，可在此先注册并恢复状态模型 */
     return gui_app_regist_msg_handler_ext("demo", main_page_msg, NULL, sizeof(demo_page_t));
 }
 ```
@@ -150,9 +152,9 @@ python tools/epd_dev.py push "C:/work/epd-demo/output/demo.sap" `
 
 验收要点：
 - 桌面出现 **演示应用** 图标，点击进入主页面；
-- 点击 **点击计数** 观察文字即时刷新，点击 **进入子页面** 与左上角返回按钮确认多页导航；
+- 触发受管异步任务观察状态与刷新反馈，并点击左上角返回按钮确认导航正常；
 - 在“设置 → 显示与前光 → 界面缩放”调整缩放或在“设置 → 通用与时间 → 语言”切换中英文后重进应用，确认布局不重叠且文字自动切换；
-- 退出并重开应用，确认计数通过检查点成功恢复（进阶检查点协议见 [受管异步操作与冷状态](managed-operations.md)）。
+- 退出并重开应用，确认状态通过检查点成功恢复（进阶检查点协议见 [受管异步操作与冷状态](managed-operations.md)）。
 
 ## 下一步
 

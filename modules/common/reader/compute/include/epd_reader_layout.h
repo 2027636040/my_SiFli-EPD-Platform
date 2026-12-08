@@ -6,7 +6,7 @@
 #include "epd_reader_paragraph.h"
 
 #define EPD_READER_CAPABILITY "epd/reader-layout"
-#define EPD_READER_VERSION 6u
+#define EPD_READER_VERSION 7u
 #define EPD_READER_TEXT 16384u
 #define EPD_READER_RUNS 768u
 #define EPD_READER_RECORD_TEXT 1024u
@@ -18,6 +18,25 @@ enum { EPD_READER_BOLD = 1, EPD_READER_PREFORMAT = 4, EPD_READER_CENTER = 8,
        EPD_READER_NOTEREF = 128, EPD_READER_PAGE_START = 256, EPD_READER_PARAGRAPH_START = 512,
        EPD_READER_IMAGE_PAGE = 4096 };
 #define EPD_READER_IMAGE_FULL (1u << 31)
+/* Layout metadata bits carried inside text run->style (unused by BOOK_STYLE_*). */
+#define EPD_READER_RUN_SOFT_HYPHEN (1u << 23)
+#define EPD_READER_RUN_SHIFT_SHIFT 24u
+#define EPD_READER_RUN_SHIFT_MASK  (0x3Fu << EPD_READER_RUN_SHIFT_SHIFT)
+#define EPD_READER_RUN_GAP_LOW     (1u << 30)
+#define EPD_READER_RUN_GAP_HIGH    (2u << 30)
+#define EPD_READER_RUN_GAP_MASK    (3u << 30)
+#define EPD_READER_RUN_STYLE_MASK  0x007FFFFFu
+
+static inline uint32_t epd_reader_run_shift_left(uint32_t style)
+{
+    return (style & EPD_READER_RUN_SHIFT_MASK) >> EPD_READER_RUN_SHIFT_SHIFT;
+}
+
+static inline uint32_t epd_reader_run_set_shift_left(uint32_t style, uint32_t shift)
+{
+    if (shift > 63u) shift = 63u;
+    return (style & ~EPD_READER_RUN_SHIFT_MASK) | (shift << EPD_READER_RUN_SHIFT_SHIFT);
+}
 
 static inline uint32_t epd_reader_heading_bar_width(uint32_t font_height)
 {
@@ -56,7 +75,7 @@ typedef struct
 #define EPD_READER_PAGE_FIELDS(cursor_type) \
     cursor_type start, cursor; \
     uint32_t x, y, line_height, line_start, line_style; \
-    uint32_t line_left, line_right, line_advance, line_align, last_letter; \
+    uint32_t line_left, line_right, line_advance, line_align, last_letter, last_meta; \
     int32_t margin_positive, margin_negative; \
     uint32_t count, bytes; \
     epd_reader_run_t runs[EPD_READER_RUNS]; \
@@ -64,7 +83,13 @@ typedef struct
     uint32_t done, eof, collect
 
 typedef struct { EPD_READER_PAGE_FIELDS(epd_reader_cursor_t); } epd_reader_page_t;
-typedef struct { uint32_t letter, width, bytes; } epd_reader_glyph_t;
+typedef struct {
+    uint32_t letter;
+    uint16_t width;
+    uint16_t bytes;
+    int16_t ofs_x;
+    uint16_t box_w;
+} epd_reader_glyph_t;
 
 /* All fields are values or offsets. The batch owns both its input and output. */
 typedef struct

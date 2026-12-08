@@ -1,6 +1,9 @@
 #include "book_image.h"
 #include "../../common/image/raster.h"
+#include "../../../src/ui/platform/epd_gray_quantize.h"
+#include "../../../src/ui/platform/epd_gray_enhance.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 typedef struct
@@ -56,13 +59,19 @@ int book_image_decode(book_stream_t *stream, unsigned max_width, unsigned max_he
     bool ok = raster_io_open(&decoder) && raster_decode(&decoder);
     if (ok)
     {
+        size_t scratch_bytes = (decoder.width >= 16u && decoder.height >= 16u)
+                                   ? (size_t)decoder.width * 2u : 0u;
+        uint8_t *scratch = scratch_bytes ? (uint8_t *)malloc(scratch_bytes) : NULL;
+        epd_gray_enhance_l8(decoder.gray, decoder.width, decoder.height, decoder.width,
+                            scratch, scratch ? scratch_bytes : 0u);
+        free(scratch);
         for (unsigned y = 0; y < decoder.height; ++y)
         {
             if (cancelled(&input)) { ok = false; break; }
             for (unsigned x = 0; x < decoder.width; ++x)
             {
                 uint8_t *pixel = decoder.gray + y * decoder.width + x;
-                *pixel = ((*pixel + 8u) / 17u) * 17u;
+                *pixel = (uint8_t)(epd_gray4_dither(*pixel, x, y) * 17u);
             }
         }
     }

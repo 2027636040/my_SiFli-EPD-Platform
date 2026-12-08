@@ -21,10 +21,12 @@
 #include "reading_font.h"
 #include "wallpaper.h"
 #include "storage.h"
+#include "platform/app_module.h"
 #include "system_reset_guard.h"
 #include "portal/portal.h"
 #include "net/network_time.h"
 #include "net/bt_pan.h"
+#include "net/bt_hid_internal.h"
 #include "boards/battery/battery.h"
 #ifdef RT_USING_PM
 #include "bf0_pm.h"
@@ -52,7 +54,7 @@ static volatile bool sleep_requested;
 static bool manual_sleep;
 static bool input_changed;
 static bool time_suspending, time_parked;
-static bool battery_suspending, bt_suspending;
+static bool battery_suspending, bt_hid_suspending, bt_suspending;
 #if defined(RT_USING_WIFI) && defined(RT_WLAN_DEVICE_STA_NAME)
 static bool wlan_suspending;
 #endif
@@ -75,7 +77,7 @@ typedef enum {
 } power_peripheral_t;
 static const char *const peripheral_names[] = {"network time", "battery", "Bluetooth", "Wi-Fi"};
 static power_peripheral_t shutdown_retry_peripheral;
-#define SHUTDOWN_WALLPAPER_TIMEOUT_MS 2000u
+#define SHUTDOWN_WALLPAPER_TIMEOUT_MS 4000u
 
 /* The UI thread owns the SDK scene bit. Ordinary event waits keep it held;
  * only the completed display-to-sleep handoff releases the run requirement. */
@@ -160,6 +162,8 @@ static bool peripheral_resume(power_peripheral_t peripheral)
     case PERIPHERAL_BLUETOOTH:
         if (bt_suspending && btpan_resume() != RT_EOK) return false;
         bt_suspending = false;
+        if (bt_hid_suspending) bt_hid_platform_resume();
+        bt_hid_suspending = false;
         return true;
     case PERIPHERAL_WLAN:
 #if defined(RT_USING_WIFI) && defined(RT_WLAN_DEVICE_STA_NAME)
@@ -204,6 +208,16 @@ static rt_err_t peripherals_prepare(power_peripheral_t *waiting, bool shutdown)
     *waiting = PERIPHERAL_BATTERY;
     result = battery_suspend_result();
     if (result != RT_EOK) return result;
+    if (!bt_hid_suspending)
+    {
+        *waiting = PERIPHERAL_BLUETOOTH;
+        result = bt_hid_platform_suspend();
+        if (result != RT_EOK) return result;
+        bt_hid_suspending = true;
+    }
+    *waiting = PERIPHERAL_BLUETOOTH;
+    result = bt_hid_platform_suspend_result();
+    if (result != RT_EOK) return result;
     if (!bt_suspending)
     {
         *waiting = PERIPHERAL_BLUETOOTH;
@@ -241,6 +255,35 @@ static void resume_locked(bool user_wakeup)
     {
         rt_kprintf("sys_sleep: cancelled\n");
         manual_sleep = false;
+    }
+    /* Critical low-battery wake (< 3.40 V, unplugged): exit DEEP sleep policy
+     * and wake storage just enough for board_service to flush/unmount cleanly,
+     * keeping the panel, touch controller, frontlight, and radios dark. */
+    if (board_power_shutdown_skip_display())
+    {
+        ui_run_active(true);
+        if (!board_resumed && !board_pm_exit_sleep_for_shutdown())
+        {
+            state = POWER_RESUMING;
+            return;
+        }
+        board_resumed = true;
+        if (!storage_set_sleep(false))
+        {
+            state = POWER_RESUMING;
+            return;
+        }
+        sleep_guard_cancel();
+        rt_base_t level = rt_hw_interrupt_disable();
+        resume_user_wakeup = false;
+        key_wakeup = false;
+        state = POWER_ACTIVE;
+        last_activity = lv_tick_get();
+        board_resumed = false;
+        rt_hw_interrupt_enable(level);
+        frontlight_set_suspended(true);
+        epd_refresh_set_maintenance(true);
+        return;
     }
     /* SDK scene activation may wait for SDIO before raising the clocks.
      * Keep IRQs enabled and restore it before touching display resources. */
@@ -324,6 +367,148 @@ static void shutdown_observe_submission(void)
     }
 }
 
+static lv_obj_t *low_battery_view_create(lv_obj_t *parent)
+{
+    if (!parent) return NULL;
+    lv_display_t *disp = lv_display_get_default();
+    int32_t w = disp ? lv_display_get_horizontal_resolution(disp) : WIDTH;
+    int32_t h = disp ? lv_display_get_vertical_resolution(disp) : HEIGHT;
+
+    lv_obj_t *view = lv_obj_create(parent);
+    if (!view) return NULL;
+    lv_obj_remove_style_all(view);
+    lv_obj_remove_flag(view, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(view, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_pos(view, 0, 0);
+    lv_obj_set_size(view, w, h);
+    lv_obj_set_style_bg_color(view, lv_color_white(), 0);
+    lv_obj_set_style_bg_opa(view, LV_OPA_COVER, 0);
+    lv_obj_set_layout(view, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(view, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(view, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(view, epd_ui_px(20), 0);
+    lv_obj_set_style_pad_hor(view, epd_ui_px(48), 0);
+
+    lv_obj_t *icon_row = lv_obj_create(view);
+    if (icon_row)
+    {
+        lv_obj_remove_style_all(icon_row);
+        lv_obj_remove_flag(icon_row, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_size(icon_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+        lv_obj_set_layout(icon_row, LV_LAYOUT_FLEX);
+        lv_obj_set_flex_flow(icon_row, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(icon_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(icon_row, epd_ui_px(4), 0);
+        lv_obj_set_style_pad_bottom(icon_row, epd_ui_px(18), 0);
+
+        lv_obj_t *body = lv_obj_create(icon_row);
+        if (body)
+        {
+            lv_obj_remove_style_all(body);
+            lv_obj_remove_flag(body, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_size(body, epd_ui_px(164), epd_ui_px(90));
+            lv_obj_set_style_bg_color(body, lv_color_white(), 0);
+            lv_obj_set_style_bg_opa(body, LV_OPA_COVER, 0);
+            lv_obj_set_style_border_color(body, lv_color_black(), 0);
+            lv_obj_set_style_border_width(body, epd_ui_px(6), 0);
+            lv_obj_set_style_radius(body, epd_ui_px(16), 0);
+
+            lv_obj_t *bar = lv_obj_create(body);
+            if (bar)
+            {
+                lv_obj_remove_style_all(bar);
+                lv_obj_remove_flag(bar, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+                lv_obj_set_size(bar, epd_ui_px(18), epd_ui_px(54));
+                lv_obj_set_style_bg_color(bar, lv_color_black(), 0);
+                lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
+                lv_obj_set_style_radius(bar, epd_ui_px(4), 0);
+                lv_obj_align(bar, LV_ALIGN_LEFT_MID, epd_ui_px(12), 0);
+            }
+
+            lv_obj_t *bang = lv_label_create(body);
+            if (bang)
+            {
+                lv_obj_remove_style_all(bang);
+                lv_label_set_text(bang, "!");
+                lv_obj_set_style_text_font(bang, ui_font_title(), 0);
+                lv_obj_set_style_text_color(bang, lv_color_black(), 0);
+                lv_obj_align(bang, LV_ALIGN_CENTER, epd_ui_px(10), 0);
+            }
+        }
+
+        lv_obj_t *cap = lv_obj_create(icon_row);
+        if (cap)
+        {
+            lv_obj_remove_style_all(cap);
+            lv_obj_remove_flag(cap, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_size(cap, epd_ui_px(11), epd_ui_px(36));
+            lv_obj_set_style_bg_color(cap, lv_color_black(), 0);
+            lv_obj_set_style_bg_opa(cap, LV_OPA_COVER, 0);
+            lv_obj_set_style_radius(cap, epd_ui_px(4), 0);
+        }
+    }
+
+    int32_t text_w = w > epd_ui_px(96) ? w - epd_ui_px(96) : w;
+    lv_obj_t *title = lv_label_create(view);
+    if (title)
+    {
+        lv_obj_remove_style_all(title);
+        lv_obj_set_width(title, text_w);
+        lv_label_set_long_mode(title, LV_LABEL_LONG_WRAP);
+        lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_font(title, ui_font_title(), 0);
+        lv_obj_set_style_text_color(title, lv_color_black(), 0);
+        lv_label_set_text(title, epd_get_str(shell_low_battery_title));
+    }
+
+    lv_obj_t *hint = lv_label_create(view);
+    if (hint)
+    {
+        lv_obj_remove_style_all(hint);
+        lv_obj_set_width(hint, text_w);
+        lv_label_set_long_mode(hint, LV_LABEL_LONG_WRAP);
+        lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_font(hint, ui_font_body(), 0);
+        lv_obj_set_style_text_color(hint, lv_color_hex(0x333333), 0);
+        lv_label_set_text(hint, epd_get_str(shell_low_battery_hint));
+    }
+    return view;
+}
+
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
+static volatile int lowbat_preview_req;
+static lv_obj_t *lowbat_preview_obj;
+
+static void lowbat_preview_process(void)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    int req = lowbat_preview_req;
+    lowbat_preview_req = 0;
+    rt_hw_interrupt_enable(level);
+    if (!req) return;
+    if (lowbat_preview_obj)
+    {
+        lv_obj_delete(lowbat_preview_obj);
+        lowbat_preview_obj = NULL;
+    }
+    if (req > 0)
+    {
+        lowbat_preview_obj = low_battery_view_create(lv_layer_sys());
+        epd_refresh_request_clean_full();
+        epd_refresh_request_interaction();
+        if (lowbat_preview_obj) lv_obj_invalidate(lowbat_preview_obj);
+        epd_refresh_process();
+    }
+    else
+    {
+        epd_refresh_request_full();
+        epd_refresh_request_interaction();
+        lv_obj_invalidate(lv_screen_active());
+        epd_refresh_process();
+    }
+}
+#endif
+
 rt_err_t epd_power_shutdown_prepare(void)
 {
     if (!initialized) return -RT_ERROR;
@@ -378,7 +563,7 @@ rt_err_t epd_power_shutdown_prepare(void)
     if (shutdown_state == SHUTDOWN_DRAIN)
     {
         if (!epd_refresh_idle() || !board_pm_display_idle()) return -RT_EBUSY;
-        if (wallpaper && !board_pm_display_succeeded())
+        if (!board_power_shutdown_skip_display() && wallpaper && !board_pm_display_succeeded())
             rt_kprintf("poweroff: shutdown wallpaper refresh failed\n");
         epd_input_clear();
         ui_run_active(false);
@@ -388,6 +573,34 @@ rt_err_t epd_power_shutdown_prepare(void)
     }
     if (shutdown_state == SHUTDOWN_WAIT)
     {
+        if (board_power_shutdown_skip_display())
+        {
+            shutdown_state = SHUTDOWN_DRAIN;
+            return -RT_EBUSY;
+        }
+        if (board_power_shutdown_low_battery())
+        {
+            if (!epd_refresh_idle() || !board_pm_display_idle()) return -RT_EBUSY;
+            if (wallpaper)
+            {
+                lv_obj_delete(wallpaper);
+                wallpaper = NULL;
+            }
+            wallpaper = low_battery_view_create(lv_layer_sys());
+            if (!wallpaper)
+            {
+                shutdown_state = SHUTDOWN_DRAIN;
+                return -RT_EBUSY;
+            }
+            wallpaper_submission = epd_refresh_submission();
+            shutdown_state = SHUTDOWN_DRAW;
+            epd_refresh_set_maintenance(false);
+            epd_refresh_request_clean_full();
+            epd_refresh_request_interaction();
+            lv_obj_invalidate(wallpaper);
+            epd_refresh_process();
+            return -RT_EBUSY;
+        }
         if (!wallpaper_init())
         {
             shutdown_state = SHUTDOWN_DRAIN;
@@ -465,11 +678,37 @@ void epd_power_process(void)
         shutdown_observe_submission();
         return;
     }
+    if (key && state == POWER_ASLEEP)
+    {
+        uint32_t mv = 0;
+        bool usb = false;
+        if (battery_probe_critical_low(&mv, &usb))
+        {
+            rt_kprintf("wake: critical low battery (%lu mV, unplugged); entering Hibernate without panel boost\n",
+                       (unsigned long)mv);
+            if (board_power_request_low_battery(true))
+            {
+                resume_locked(false);
+                return;
+            }
+        }
+    }
     if (key && state != POWER_ACTIVE)
     {
         resume_locked(true);
         return;
     }
+    if (state != POWER_ASLEEP && !board_power_pending() && battery_low_shutdown_requested())
+    {
+        if (board_power_request_low_battery(false))
+        {
+            if (state != POWER_ACTIVE) resume_locked(false);
+            return;
+        }
+    }
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
+    if (state == POWER_ACTIVE && !board_power_pending()) lowbat_preview_process();
+#endif
     if (requested && state != POWER_ACTIVE)
     {
         rt_kprintf("sys_sleep: %s\n", state == POWER_ASLEEP ? "already asleep" : "in progress");
@@ -661,6 +900,15 @@ static void sys_wake(void)
     rt_kprintf("sys_wake: %s\n", epd_power_key_wakeup() ? "requested" : "already active");
 }
 MSH_CMD_EXPORT(sys_wake, Request the normal power key wakeup);
+
+static void lowbat_preview(int argc, char **argv)
+{
+    int req = (argc >= 2 && !strcmp(argv[1], "off")) ? -1 : 1;
+    lowbat_preview_req = req;
+    epd_power_notify();
+    rt_kprintf("lowbat_preview %s\n", req > 0 ? "on" : "off");
+}
+MSH_CMD_EXPORT(lowbat_preview, Preview the low-battery shutdown prompt screen);
 #endif
 
 uint32_t epd_power_next_delay(uint32_t delay)
@@ -672,7 +920,8 @@ uint32_t epd_power_next_delay(uint32_t delay)
         uint32_t remaining = epd_power_policy_delay(&policy, lv_tick_get());
         if (remaining < delay) delay = remaining;
     }
-    if ((board_power_pending() || (state != POWER_ACTIVE && state != POWER_ASLEEP)) &&
+    if ((board_power_pending() || storage_release_requested() || storage_changing() ||
+         app_modules_retiring() || (state != POWER_ACTIVE && state != POWER_ASLEEP)) &&
         delay > 20u) delay = 20u;
 #ifdef EPD_FOREGROUND_STANDBY
     if (state == POWER_ACTIVE && bsp_touch_disabled() && !ui_shell_locked())
@@ -691,6 +940,7 @@ static bool foreground_standby_allowed(uint32_t delay)
 #ifdef EPD_FOREGROUND_STANDBY
     if (delay < FOREGROUND_STANDBY_MIN_WAIT_MS || !bsp_touch_disabled() ||
         state != POWER_ACTIVE || shutdown_state != SHUTDOWN_IDLE ||
+        storage_changing() || storage_release_requested() || app_modules_retiring() ||
         ui_shell_locked() || ui_control_center_visible() || ui_navigation_busy() ||
         lv_tick_elaps(last_activity) < FOREGROUND_STANDBY_IDLE_MS ||
         btpan_get_state() != BTPAN_STATE_OFF) return false;

@@ -93,11 +93,23 @@ static bool view_memory_room(size_t bytes)
         epd_app_allocation_peak(bytes));
     return view_reserve_result == EPD_RESOURCE_OK;
 }
+static epd_memory_recovery_result_t view_memory_recovery_poll(epd_memory_recovery_t *request)
+{
+    if (request->used && request->state != EPD_MEMORY_RECOVERY_DENIED) {
+        epd_memory_recovery_t next = {0};
+        epd_memory_recovery_result_t continued = epd_memory_recovery_continue(&next, request);
+        if (next.used) {
+            *request = next;
+            return continued;
+        }
+    }
+    return epd_memory_recovery_poll(request, false);
+}
 static epd_memory_recovery_result_t view_memory_recover(epd_memory_recovery_t *request,
                                                         size_t physical, bool failed)
 {
     epd_memory_backend_t backend;
-    if (request->used) return epd_memory_recovery_poll(request, false);
+    if (request->used) return view_memory_recovery_poll(request);
     if (!epd_memory_app_backend(EPD_MEMORY_REGION_HCPU_PSRAM, &backend)) return EPD_MEMORY_RECOVERY_DENIED;
     return epd_memory_recovery_begin(request, backend, physical, failed);
 }
@@ -134,6 +146,7 @@ typedef struct view_image {
     size_t bytes;
     int state;
     bool retried;
+    bool oom_rescued;
     rt_tick_t started;
 } view_image_t;
 typedef struct view_widget {
@@ -301,6 +314,8 @@ typedef struct view_state {
     uint32_t pixels_blocked_intent;
     unsigned pixels_blocked_priority;
     size_t pixels_blocked_bytes, pixels_blocked_available;
+    bool optional_images_blocked;
+    uint32_t optional_images_blocked_intent, optional_images_blocked_layout;
     bool image_memory_reclaimed, image_pressure_requested;
     uint32_t image_memory_intent, image_memory_layout, image_pressure_generation;
     rt_tick_t image_memory_started;
@@ -555,6 +570,8 @@ static bool cursor_at_segment_start(document_cursor_t cursor);
 static void font_priority(bool foreground);
 static bool frame_reclaim_layout(size_t bytes, unsigned request_priority);
 static bool frame_reclaim_pages(size_t bytes);
+static void frame_spare_clear(const char *reason, bool discard_extra);
+static bool frame_reclaim_emergency(const char *reason);
 static bool near_frames_pending(void);
 static bool near_direction_pending(void);
 static bool layout_ahead_ready(void);
@@ -817,23 +834,33 @@ static int decode_at(view_page_t *p, unsigned at, bool trace)
     unsigned bytes = utf8_letter(p->data + at, p->record.length - at, &letter);
     epd_app_font_glyph_t glyph;
     memset(&glyph, 0, sizeof(glyph));
-    if (letter != '\r' && letter != '\n')
+    if (letter != '\r' && letter != '\n' && letter != 0xFEFFu)
     {
-        int ready = epd_app_font_glyph_ready(font_for(p->record.style), letter == '\t' ? ' ' : letter, 0, false);
+        uint32_t query = letter;
+        if (query == '\t' || query == 0x00A0u || query == 0x202Fu) query = ' ';
+        else if (query == 0x00ADu) query = '-';
+        int ready = epd_app_font_glyph_ready(font_for(p->record.style), query, 0, false);
         if (ready == EPD_APP_FONT_NO_MEMORY) return page_memory_block(p, "glyph_ready", READER_ERROR_FONT_MEMORY);
         if (ready < 0) return page_error(p, "glyph_ready", (int)letter);
         if (!ready) return 0;
-        ready = epd_app_font_glyph_acquire(font_for(p->record.style), letter == '\t' ? ' ' : letter, 0, false, &glyph);
+        ready = epd_app_font_glyph_acquire(font_for(p->record.style), query, 0, false, &glyph);
         if (ready == EPD_APP_FONT_NO_MEMORY) return page_memory_block(p, "glyph_acquire", READER_ERROR_FONT_MEMORY);
         if (ready < 0) return page_error(p, "glyph_acquire", (int)letter);
         if (!ready) return 0;
         uint32_t advance = glyph.adv_w;
-        epd_app_font_glyph_release(&glyph); glyph.adv_w = advance;
+        int32_t ofs_x = glyph.ofs_x;
+        uint32_t box_w = glyph.box_w;
+        epd_app_font_glyph_release(&glyph);
+        glyph.adv_w = advance;
+        glyph.ofs_x = ofs_x;
+        glyph.box_w = box_w;
         if (trace) ++view.trace_metric_calls;
     }
     p->decoded[at].letter = letter;
-    p->decoded[at].bytes = bytes;
-    p->decoded[at].width = glyph.adv_w;
+    p->decoded[at].bytes = (uint16_t)bytes;
+    p->decoded[at].width = (uint16_t)(glyph.adv_w > UINT16_MAX ? UINT16_MAX : glyph.adv_w);
+    p->decoded[at].ofs_x = (int16_t)(glyph.ofs_x < INT16_MIN ? INT16_MIN : (glyph.ofs_x > INT16_MAX ? INT16_MAX : glyph.ofs_x));
+    p->decoded[at].box_w = (uint16_t)(glyph.box_w > UINT16_MAX ? UINT16_MAX : glyph.box_w);
     return 1;
 }
 static bool page_target(const view_page_t *p)
@@ -902,8 +929,10 @@ static int page_step(view_page_t *p, bool indexing, document_reader_t *reader,
             p->read_request = document_record_request(view.document, p->cursor.record, true);
             p->read_foreground = true;
             if (!p->read_request) return page_memory_block(p, "record_request", READER_ERROR_LAYOUT_MEMORY);
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
             if (trace) rt_kprintf("reader input_wait session=%u intent=%u record=%u\n",
                 (unsigned)view.session, (unsigned)view.intent, (unsigned)p->cursor.record);
+#endif
         }
         return 0;
     }
@@ -978,21 +1007,77 @@ static int page_step(view_page_t *p, bool indexing, document_reader_t *reader,
             ++events;
         }
         text_limit = events ? (events > VIEW_BLOCK ? VIEW_BLOCK : events) : 1;
-        /* Word wrapping can inspect a space and the following non-CJK word beyond this slice. */
+        /* Look ahead past this slice so W3C cluster wrapping (opening marks,
+         * inseparable ——/……, Western words, and trailing kinsoku punctuation)
+         * always sees complete glyph metrics across batch boundaries. */
         if (end < p->record.length) {
             unsigned probe = end;
             uint32_t cp = 0;
             unsigned n = utf8_letter(p->data + probe, p->record.length - probe, &cp);
-            if (cp == ' ' && probe + n < p->record.length) probe += n;
-            while (probe < p->record.length) {
+            if ((cp == ' ' || cp == 0x00ADu) && probe + n < p->record.length) probe += n;
+            for (unsigned oc = 0; oc < 4u && probe < p->record.length && probe - end < 96u; ++oc) {
                 n = utf8_letter(p->data + probe, p->record.length - probe, &cp);
-                if (!n || cp == ' ' || cp == '\t' || cp == '\r' || cp == '\n' ||
-                    cp == '\f' || cp == '\v' ||
-                    (cp >= 0x2E80u && cp <= 0x9FFFu) || (cp >= 0xAC00u && cp <= 0xD7AFu) ||
-                    (cp >= 0xF900u && cp <= 0xFAFFu) || (cp >= 0xFF00u && cp <= 0xFFEFu) ||
-                    (cp >= 0x20000u && cp <= 0x2FA1Fu)) break;
+                if (!n || !(cp == '(' || cp == '[' || cp == '{' || cp == '$' ||
+                    cp == 0x00A3u || cp == 0x00A5u || cp == 0x00A7u || cp == 0x00ABu ||
+                    cp == 0x2018u || cp == 0x201Cu || cp == 0x2039u || cp == 0x20ACu ||
+                    cp == 0x2116u || cp == 0x3008u || cp == 0x300Au || cp == 0x300Cu ||
+                    cp == 0x300Eu || cp == 0x3010u || cp == 0x3014u || cp == 0x3016u ||
+                    cp == 0x3018u || cp == 0x301Au || cp == 0x301Du || cp == 0xFE59u ||
+                    cp == 0xFE5Bu || cp == 0xFE5Du || cp == 0xFF08u || cp == 0xFF3Bu ||
+                    cp == 0xFF5Bu || cp == 0xFF5Fu || cp == 0xFF62u || cp == 0xFFE5u))
+                    break;
                 probe += n;
-                if (probe - end >= 64u) break;
+            }
+            if (probe < p->record.length && probe - end < 96u) {
+                n = utf8_letter(p->data + probe, p->record.length - probe, &cp);
+                if (cp == 0x2014u || cp == 0x2015u || cp == 0x2026u || cp == 0x2025u) {
+                    for (unsigned ic = 0; ic < 4u && probe < p->record.length && probe - end < 96u; ++ic) {
+                        n = utf8_letter(p->data + probe, p->record.length - probe, &cp);
+                        if (!n || !(cp == 0x2014u || cp == 0x2015u || cp == 0x2026u || cp == 0x2025u)) break;
+                        probe += n;
+                    }
+                } else if ((cp >= 0x2E80u && cp <= 0x9FFFu) || (cp >= 0xAC00u && cp <= 0xD7AFu) ||
+                           (cp >= 0xF900u && cp <= 0xFAFFu) || (cp >= 0xFF00u && cp <= 0xFFEFu) ||
+                           (cp >= 0x20000u && cp <= 0x2FA1Fu)) {
+                    if (!(cp == 0x3001u || cp == 0x3002u || cp == 0x3009u || cp == 0x300Bu ||
+                          cp == 0x300Du || cp == 0x300Fu || cp == 0x3011u || cp == 0x3015u ||
+                          cp == 0x3017u || cp == 0x3019u || cp == 0x301Bu || cp == 0x301Eu ||
+                          cp == 0x301Fu || cp == 0xFF01u || cp == 0xFF09u || cp == 0xFF0Cu ||
+                          cp == 0xFF0Eu || cp == 0xFF1Au || cp == 0xFF1Bu || cp == 0xFF1Fu ||
+                          cp == 0xFF3Du || cp == 0xFF5Du))
+                        probe += n;
+                } else {
+                    while (probe < p->record.length && probe - end < 80u) {
+                        n = utf8_letter(p->data + probe, p->record.length - probe, &cp);
+                        if (!n || cp == ' ' || cp == '\t' || cp == '\r' || cp == '\n' ||
+                            cp == '\f' || cp == '\v' || cp == 0x00ADu ||
+                            (cp >= 0x2E80u && cp <= 0x9FFFu) || (cp >= 0xAC00u && cp <= 0xD7AFu) ||
+                            (cp >= 0xF900u && cp <= 0xFAFFu) || (cp >= 0xFF00u && cp <= 0xFFEFu) ||
+                            (cp >= 0x20000u && cp <= 0x2FA1Fu)) break;
+                        probe += n;
+                    }
+                }
+            }
+            for (unsigned cc = 0; cc < 4u && probe < p->record.length && probe - end < 96u; ++cc) {
+                n = utf8_letter(p->data + probe, p->record.length - probe, &cp);
+                if (!n || !(cp == ')' || cp == ']' || cp == '}' || cp == ',' || cp == '.' ||
+                    cp == ';' || cp == ':' || cp == '!' || cp == '?' || cp == '%' ||
+                    cp == 0x00B0u || cp == 0x00B7u || cp == 0x00BBu || cp == 0x2019u ||
+                    cp == 0x201Du || cp == 0x2027u || cp == 0x2030u || cp == 0x2032u ||
+                    cp == 0x2033u || cp == 0x203Au || cp == 0x203Cu ||
+                    (cp >= 0x2047u && cp <= 0x2049u) || cp == 0x2103u || cp == 0x2109u ||
+                    cp == 0x3001u || cp == 0x3002u || cp == 0x3003u || cp == 0x3005u ||
+                    cp == 0x3009u || cp == 0x300Bu || cp == 0x300Du || cp == 0x300Fu ||
+                    cp == 0x3011u || cp == 0x3015u || cp == 0x3017u || cp == 0x3019u ||
+                    cp == 0x301Bu || cp == 0x301Cu || cp == 0x301Eu || cp == 0x301Fu ||
+                    cp == 0x303Bu || cp == 0x30FBu || cp == 0x30FCu ||
+                    (cp >= 0xFE50u && cp <= 0xFE57u) || cp == 0xFE5Au || cp == 0xFE5Cu ||
+                    cp == 0xFE5Eu || cp == 0xFF01u || cp == 0xFF09u || cp == 0xFF0Cu ||
+                    cp == 0xFF0Eu || cp == 0xFF1Au || cp == 0xFF1Bu || cp == 0xFF1Fu ||
+                    cp == 0xFF3Du || cp == 0xFF5Du || cp == 0xFF5Eu || cp == 0xFF60u ||
+                    cp == 0xFF61u || cp == 0xFF63u || cp == 0xFF64u || cp == 0xFF65u))
+                    break;
+                probe += n;
             }
             end = probe;
         }
@@ -1023,7 +1108,10 @@ static int page_step(view_page_t *p, bool indexing, document_reader_t *reader,
                 decoded = decode_at(p, p->measured, trace);
             }
             if (decoded <= 0) {
-                if (!decoded && trace) { p->wait_started = rt_tick_get(); p->wait_kind = 2; }
+                if (!decoded) {
+                    view.glyph_waited = true;
+                    if (trace) { p->wait_started = rt_tick_get(); p->wait_kind = 2; }
+                }
                 return decoded;
             }
             p->measured += p->decoded[p->measured].bytes;
@@ -1129,6 +1217,7 @@ static void near_trace_finish(const char *reason)
         view.trace_layout_ticks += rt_tick_get() - view.compute_started;
         view.compute_traced = false;
     }
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
     rt_kprintf("reader near_detail session=%u intent=%u page=%u chapter=%u end=%s start=%u:%u cursor=%u:%u total_ms=%u read_ms=%u metric_ms=%u layout_ms=%u record_wait_ms=%u glyph_wait_ms=%u service_ms=%u calls=%u done=%u next_queued=%u next_ready=%u\n",
         (unsigned)view.session, (unsigned)view.near_intent, view.near_number, (unsigned)view.progress.chapter,
         reason, p->start.record, p->start.byte, p->cursor.record, p->cursor.byte, elapsed_ms(view.near_started),
@@ -1139,6 +1228,9 @@ static void near_trace_finish(const char *reason)
         (unsigned)((uint64_t)view.trace_glyph_wait * 1000 / RT_TICK_PER_SECOND),
         (unsigned)((uint64_t)view.near_service_ticks * 1000 / RT_TICK_PER_SECOND),
         view.near_steps, (unsigned)p->done, view.near_record_queued, view.near_record_ready);
+#else
+    (void)reason;
+#endif
     view.near_tracing = false;
 }
 static int near_page_step(void)
@@ -1426,8 +1518,12 @@ static void index_load(void)
     page_reset(view.index, view.pages[view.count]);
 done:
     epd_app_free(blob);
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
     rt_kprintf("reader index_load hit=%u pages=%u complete=%u bytes=%u ms=%u\n",
         view.from_cache, view.count, view.complete, (unsigned)size, elapsed_ms(started));
+#else
+    (void)started;
+#endif
 }
 static void index_save(bool force)
 {
@@ -1464,8 +1560,10 @@ static void index_save(bool force)
         view.index_saved_at = rt_tick_get();
     }
     else view.index_save_failed = true;
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
     rt_kprintf("reader index_save pages=%u complete=%u queued=%u bytes=%u\n",
         view.count, view.complete, accepted, (unsigned)size);
+#endif
     epd_app_free(blob);
 }
 /* Fixed-size derived metadata, protected independently of the large cursor
@@ -1675,12 +1773,16 @@ static bool image_matches(const view_image_t *image, const view_run_t *run)
 {
     return image->document == view.document && image->record == run->image - 1;
 }
+static bool runs_use_image(const view_run_t *runs, unsigned count, const view_image_t *image)
+{
+    for (unsigned i = 0; i < count; ++i)
+        if (runs[i].image && image_matches(image, &runs[i])) return true;
+    return false;
+}
 static bool page_uses_image(const view_page_t *page, const view_image_t *image)
 {
     if (!page || !page->done || !page->collect) return false;
-    for (unsigned i = 0; i < page->count; ++i)
-        if (page->runs[i].image && image_matches(image, &page->runs[i])) return true;
-    return false;
+    return runs_use_image(page->runs, page->count, image);
 }
 static bool target_needed(void)
 {
@@ -1690,10 +1792,11 @@ static bool target_needed(void)
 }
 static bool image_page_nearby(const reader_cached_page_t *page)
 {
-    unsigned wanted = view.preview_cache_active && view.preview ? view.preview_page : view.wanted;
+    unsigned wanted = view.preview_cache_active ? view.preview_page : view.wanted;
     unsigned distance = page->number > wanted ? page->number - wanted : wanted - page->number;
     return page->layout == view.layout && distance <= 3;
 }
+static bool rendering_uses_image(const view_image_t *image, bool optional);
 static void images_prune_keep(bool optional, const view_image_t *pending)
 {
     view_image_t **at = &view.images;
@@ -1701,7 +1804,8 @@ static void images_prune_keep(bool optional, const view_image_t *pending)
     {
         view_image_t *image = *at;
         bool keep = image == pending || image->references > 1 ||
-            (view.display_pending && page_uses_image(view.building, image));
+            (view.display_pending && page_uses_image(view.building, image)) ||
+            rendering_uses_image(image, optional);
         if (!optional)
         {
             for (reader_cached_page_t *p = view.cache.first; p; p = p->next)
@@ -1739,6 +1843,27 @@ static void images_cancel_pending(void)
         else at = &image->next;
     }
 }
+static void image_reclaim_memory(size_t extra, const view_image_t *keep, const char *reason)
+{
+    images_prune_keep(true, keep);
+    view_state_t *others[7]; unsigned contexts = window_contexts(primary_state ? primary_state : state, others);
+    for (unsigned n = 0; n < contexts; ++n) if (others[n] != state) {
+        view_image_t **at = &others[n]->images;
+        while (*at) {
+            view_image_t *image = *at;
+            if (image == keep || image->references > 1) { at = &image->next; continue; }
+            *at = image->next; image->next = NULL; images_free(image);
+        }
+    }
+    frame_spare_clear(reason, true);
+    if (!view_memory_room(extra)) {
+        (void)frame_reclaim_layout(extra, 0u);
+        frame_spare_clear(reason, true);
+    }
+    if (!view_memory_room(extra)) (void)frame_reclaim_pages(extra);
+    while (!view_memory_room(extra) && frame_reclaim_emergency(reason)) {}
+    view_resource_publish();
+}
 /* A target gets one reclamation pass and one pressure request, even if it has
  * several images. A wait with no submitted decoder must have its own deadline. */
 static int image_memory_room(size_t bytes, bool required)
@@ -1773,19 +1898,8 @@ static int image_memory_room(size_t bytes, bool required)
         memset(&view.image_recovery, 0, sizeof(view.image_recovery));
         view.image_memory_intent = view.intent; view.image_memory_layout = view.layout;
         view.image_memory_started = rt_tick_get();
-        images_prune(true);
-        view_state_t *others[7]; unsigned contexts = window_contexts(primary_state, others);
-        for (unsigned n = 0; n < contexts; ++n) if (others[n] != state) {
-            view_image_t **at = &others[n]->images;
-            while (*at) {
-                view_image_t *image = *at;
-                if (image->references > 1) { at = &image->next; continue; }
-                *at = image->next; image->next = NULL; images_free(image);
-            }
-        }
-        if (image_bytes <= DOCUMENT_IMAGE_CACHE_BYTES - bytes) {
-            if (!frame_reclaim_layout(extra, 0u)) frame_reclaim_pages(extra);
-        }
+        image_reclaim_memory(extra, NULL, "image_room");
+        if (image_bytes <= DOCUMENT_IMAGE_CACHE_BYTES - bytes && view_memory_room(extra)) return 1;
     }
     if (image_bytes > DOCUMENT_IMAGE_CACHE_BYTES - bytes) goto exhausted;
     epd_memory_recovery_result_t admission = view_memory_recover(&view.image_recovery,
@@ -1830,20 +1944,48 @@ static int images_prepare_runs(const view_run_t *runs, unsigned count, bool requ
             image->started = rt_tick_get();
             image->request = document_image_request(view.document, image->record, bytes);
             if (!image->request) image->state = BOOK_NO_MEMORY;
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
             rt_kprintf("reader image record=%u size=%ux%u bytes=%u target=%u queued=%u\n",
                 image->record, run->width, run->height, (unsigned)bytes, required, image->request != NULL);
+#endif
         }
         if (!image->state && image->request)
         {
             image->state = document_image_take(image->request, &image->picture);
             if (image->state)
             {
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
                 rt_kprintf("reader image record=%u result=%d ms=%u\n", image->record,
                     image->state, elapsed_ms(image->started));
+#endif
                 document_image_cancel(image->request); image->request = NULL;
             }
         }
-        if (image->state < 0 && required && !image->retried)
+        if (image->state == BOOK_NO_MEMORY && required && !image->retried)
+        {
+            size_t extra = ((image->bytes + 31u) & ~(size_t)31u) + 31u + 64u;
+            if (!image->oom_rescued)
+            {
+                image->oom_rescued = true;
+                memset(&view.image_recovery, 0, sizeof(view.image_recovery));
+                image_reclaim_memory(extra, image, "image_oom");
+                rt_kprintf("reader image_oom_rescue session=%u intent=%u record=%u bytes=%u free=%u frames=%u\n",
+                    (unsigned)view.session, (unsigned)view.intent, image->record, (unsigned)image->bytes,
+                    (unsigned)epd_app_psram_available(), (unsigned)frame_bytes);
+            }
+            if (!view_memory_room(extra))
+            {
+                epd_memory_recovery_result_t admission = view_memory_recover(&view.image_recovery,
+                    epd_app_allocation_peak(extra), true);
+                if (admission == EPD_MEMORY_RECOVERY_PENDING) return 0;
+            }
+            memset(&view.image_recovery, 0, sizeof(view.image_recovery));
+            image->retried = true;
+            image->started = rt_tick_get();
+            image->request = document_image_request(view.document, image->record, image->bytes);
+            image->state = image->request ? 0 : BOOK_NO_MEMORY;
+        }
+        else if (image->state < 0 && required && !image->retried)
         {
             images_prune_keep(true, image);
             image->retried = true;
@@ -1894,9 +2036,11 @@ static bool page_fonts_ready(view_page_t *page)
         if (!ready && pending == page->count) pending = i;
         if (!ready && view.trace_images_ready && !view.trace_font_wait && elapsed_ms(view.images_ready_at) >= 1000) {
             view.trace_font_wait = true;
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
             rt_kprintf("reader font_wait session=%u intent=%u run=%u/%u bytes=%u elapsed_ms=%u\n",
                 (unsigned)view.session, (unsigned)view.intent, i, page->count,
                 (unsigned)run->bytes, elapsed_ms(view.images_ready_at));
+#endif
         }
     }
     page->warm_run = pending;
@@ -1927,6 +2071,7 @@ static void trace_ready(void)
     if (!view.trace_layout_ready) {
         view.trace_layout_ready = true; view.layout_ready_at = rt_tick_get();
         if (view.trace_hit) ++view.cache_hits; else ++view.cache_misses;
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
         rt_kprintf("reader layout page=%u hit=%u ms=%u hits=%u misses=%u\n",
             view.wanted + 1, view.trace_hit, elapsed_ms(view.turn_started), view.cache_hits, view.cache_misses);
         unsigned warmed = 0;
@@ -1941,11 +2086,14 @@ static void trace_ready(void)
             (unsigned)((uint64_t)view.trace_layout_ticks * 1000 / RT_TICK_PER_SECOND),
             (unsigned)((uint64_t)view.trace_metric_ticks * 1000 / RT_TICK_PER_SECOND),
             view.trace_metric_calls, warmed, duration_ms(view.trace_record_wait), duration_ms(view.trace_glyph_wait));
+#endif
     }
     if (!view.trace_images_ready && images_ready(view.building)) {
         view.trace_images_ready = true; view.images_ready_at = rt_tick_get();
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
         rt_kprintf("reader resources page=%u images_wait_ms=%u\n",
             view.wanted + 1, elapsed_ms(view.layout_ready_at));
+#endif
     }
 }
 static bool cache_contains(unsigned number)
@@ -2024,9 +2172,11 @@ static reader_cached_page_t *cache_store(unsigned number, view_page_t *page)
     reader_cached_page_t *p = reader_page_cache_put(&view.cache, number, view.layout,
                                                   (const epd_reader_page_t *)page);
     if (!p) {
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
         if (view.cache_blocked == UINT_MAX)
             rt_kprintf("reader cache full page=%u pages=%u bytes=%u free=%u\n",
                 number + 1, view.cache.count, (unsigned)view.cache.bytes, (unsigned)epd_app_psram_available());
+#endif
         cache_block_set(number);
     }
     return p;
@@ -2281,6 +2431,7 @@ static void preview_back_finish(void)
     }
     if (view.preview_back_exact) page->eof = view.preview_back_eof;
     if (!cursor_before(page->start, next)) { preview_back_stop(true); return; }
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
     if (cursor_equal(next, view.preview_back_end) && (target || VIEW_BACKGROUND_TRACE))
         rt_kprintf("reader back_ready headers=%u seek_ms=%u total_ms=%u target=%u\n",
             view.preview_back_headers,
@@ -2293,6 +2444,7 @@ static void preview_back_finish(void)
             (unsigned)next.record, (unsigned)next.byte,
             (unsigned)view.preview_back_end.record, (unsigned)view.preview_back_end.byte,
             (unsigned)page->count, (unsigned)page->eof);
+#endif
     if (page->count && !view.preview_back_blocked) {
         reader_cached_page_t **at = &view.cache.first;
         while (*at && (*at)->number < view.preview_back_base) {
@@ -2486,6 +2638,7 @@ static void preview_prefetch_finish(void)
     if (!cache_store(view.prefetch_number, view.prefetch)) {
         cache_block_set(view.prefetch_number);
     }
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
     if (view.selected && view.prefetch_number >= view.preview_page &&
         view.prefetch_number - view.preview_page <= 3)
         rt_kprintf("reader near_layout session=%u page=%u current=%u cached=%u tick=%u start=%u:%u end=%u:%u\n",
@@ -2493,6 +2646,7 @@ static void preview_prefetch_finish(void)
             view.cache_blocked != view.prefetch_number, (unsigned)rt_tick_get(),
             view.prefetch->start.record, view.prefetch->start.byte,
             view.prefetch->cursor.record, view.prefetch->cursor.byte);
+#endif
 }
 static void preview_back(document_cursor_t end)
 {
@@ -2826,10 +2980,12 @@ static bool compute_one(bool foreground)
             if (view.prefetch_number != number || !cursor_equal(view.prefetch->start, start)) {
                 near_trace_finish("replace");
                 view.prefetch_number = number; page_reset(view.prefetch, start);
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
                 if (view.selected && number >= view.preview_page && number - view.preview_page <= 3)
                     rt_kprintf("reader near_start session=%u page=%u current=%u tick=%u start=%u:%u\n",
                         (unsigned)view.session, number, view.preview_page, (unsigned)rt_tick_get(),
                         start.record, start.byte);
+#endif
             }
             if (view.prefetch->done) { preview_prefetch_finish(); return true; }
             if (page_runnable(view.prefetch)) {
@@ -2972,9 +3128,11 @@ static void publish_state(bool foreground)
         view.notified = true; ++view.status.revision;
         if (view.trace_pending) {
             view.published_at = rt_tick_get(); view.trace_published = true;
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
             rt_kprintf("reader publish page=%u ready_wait_ms=%u\n", view.wanted + 1,
                 view.trace_images_ready ? (unsigned)((uint64_t)(view.published_at - view.images_ready_at) *
                     1000 / RT_TICK_PER_SECOND) : 0);
+#endif
         }
     }
     (void)finished;
@@ -3049,7 +3207,12 @@ static reader_work_t core_step(uint32_t budget_ms, bool foreground, bool commit)
         /* Publish the target before starting optional I/O. */
         if (!view.background_paused && view.status.ready && !core_waiting())
         {
-            if (view.allow_pixels)
+            bool optional_images_suppressed =
+                (view.pixels_blocked && view.pixels_blocked_intent == view.intent) ||
+                (view.optional_images_blocked &&
+                 view.optional_images_blocked_intent == view.intent &&
+                 view.optional_images_blocked_layout == view.layout);
+            if (view.allow_pixels && !optional_images_suppressed)
                 for (reader_cached_page_t *p = view.cache.first; p && !view.failure; p = p->next) {
                     if (image_page_nearby(p)) images_prepare_runs(p->runs, p->count, false);
                 }
@@ -3058,12 +3221,14 @@ static reader_work_t core_step(uint32_t budget_ms, bool foreground, bool commit)
         trace_ready();
         if (!present) trace_work();
         if (VIEW_BACKGROUND_TRACE && view.cache_logged_count != view.cache.count && !view.background_paused && elapsed_ms(view.cache_logged_at) >= 1000) {
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
             unsigned ahead = 0, back = 0;
             reader_page_cache_span(&view.cache, view.preview_cache_active && view.preview ? view.preview_page : view.wanted,
                                    view.layout, &ahead, &back);
             rt_kprintf("reader cache page=%u pages=%u ahead=%u back=%u bytes=%u window=%u..%u\n",
                 view.wanted + 1, view.cache.count, ahead, back, (unsigned)view.cache.bytes,
                 view.cache_begin, view.cache_end);
+#endif
             view.cache_logged_count = view.cache.count; view.cache_logged_at = rt_tick_get();
         }
     }
@@ -3154,10 +3319,12 @@ static void prefetch_take_target(void)
     if (view.compute_page == view.building) {
         view.compute_traced = true; view.compute_started = rt_tick_get();
     }
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
     rt_kprintf("reader layout_handoff session=%u intent=%u start=%u:%u cursor=%u:%u generation=%u compute=%u read=%u\n",
         (unsigned)view.session, (unsigned)view.intent, view.building->start.record, view.building->start.byte,
         view.building->cursor.record, view.building->cursor.byte, (unsigned)view.building->generation,
         view.compute_page == view.building, view.building->read_request != NULL);
+#endif
 }
 static void core_turn(int direction)
 {
@@ -3258,6 +3425,12 @@ struct view_frame {
     size_t admission_need;
     bool allocation_attempted;
 };
+static bool rendering_uses_image(const view_image_t *image, bool optional)
+{
+    return view.rendering && !view.rendering->cancelled &&
+        (!optional || view.rendering->required) &&
+        runs_use_image(view.rendering->page.runs, view.rendering->page.count, image);
+}
 typedef enum { INTENT_NONE, INTENT_SEEK, INTENT_TURN, INTENT_CURSOR,
     INTENT_CANCEL, INTENT_TOC, INTENT_CHAPTER, INTENT_LINK, INTENT_REFLOW,
     INTENT_PROGRESS, INTENT_SOURCE, INTENT_REPAINT, INTENT_RESIZE } view_intent_t;
@@ -3287,7 +3460,8 @@ static struct {
     document_t *document;
     document_cursor_t cursor;
     uint32_t layout;
-    bool indexing, rejected, burst, count_requested;
+    bool indexing, rejected, burst, count_requested, toc_active;
+    uint32_t toc_release_seq;
 } mailbox;
 static unsigned leading_pixel_pages(void)
 {
@@ -3428,6 +3602,7 @@ static struct {
     bool pending;
 } first_font;
 
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
 static unsigned long long font_profile_delta(uint64_t end, uint64_t begin)
 { return end >= begin ? (unsigned long long)(end - begin) : 0; }
 
@@ -3436,6 +3611,7 @@ static uint64_t font_profile_exec(const epd_app_font_remote_profile_t *profile, 
     uint64_t ticks = kind == 1 ? profile->measure.exec_ticks : profile->render.exec_ticks;
     return ticks + (profile->active.kind == kind ? profile->active.exec_ticks : 0);
 }
+#endif
 
 static void first_font_begin(uint32_t session)
 {
@@ -3459,6 +3635,7 @@ static void first_font_cancel(void)
 
 static void first_font_ready(uint32_t session, uint32_t intent, uint32_t font_id)
 {
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
     epd_app_font_remote_profile_t begin, end;
     epd_app_font_step_profile_t step_begin, step_end;
     epd_app_font_drive_profile_t drive_begin, drive_end;
@@ -3516,6 +3693,12 @@ static void first_font_ready(uint32_t session, uint32_t intent, uint32_t font_id
         font_profile_delta(drive_end.consume_calls, drive_begin.consume_calls),
         font_profile_delta(drive_end.consume_ticks, drive_begin.consume_ticks),
         (unsigned)drive_end.ticks_per_second);
+#else
+    rt_enter_critical();
+    if (first_font.pending && first_font.session == session) first_font.pending = false;
+    rt_exit_critical();
+    (void)intent; (void)font_id;
+#endif
 }
 
 /* Immediate-target adoption requires exact adjacency. The command pins
@@ -3577,11 +3760,15 @@ static void turn_cancel(void)
 }
 static void frame_trace_note(const view_frame_t *frame, const char *event, uint32_t intent)
 {
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
     rt_kprintf("reader frame_%s session=%u intent=%u from=%u page=%u chapter=%u start=%u:%u age_ms=%u pins=%u:%u resources=%u renderer=%u cancelled=%u\n",
         event, (unsigned)frame->owner->session, (unsigned)intent, (unsigned)frame->intent,
         frame->number, (unsigned)frame->owner->progress.chapter, frame->page.start.record, frame->page.start.byte,
         elapsed_ms(frame->preparation_started), frame->pin_run, frame->pin_byte,
         (unsigned)frame->resources_ready, frame->renderer != NULL, (unsigned)frame->cancelled);
+#else
+    (void)frame; (void)event; (void)intent;
+#endif
 }
 static void frame_drop_note(view_frame_t *frame)
 {
@@ -3593,8 +3780,10 @@ static void frame_handoff_note(view_frame_t *frame, uint32_t intent)
 {
     if (frame->handoff_intent == intent) return;
     frame->handoff_intent = intent;
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
     rt_kprintf("reader frame_adopt session=%u intent=%u pending=1\n",
         (unsigned)frame->owner->session, (unsigned)intent);
+#endif
     frame_trace_note(frame, "handoff", intent);
 }
 static bool view_interrupted(void)
@@ -3613,7 +3802,7 @@ static bool render_sessions_pending(void)
 static void wake_view(void)
 {
     rt_enter_critical();
-    if (mailbox.wake) rt_sem_release(mailbox.wake);
+    if (mailbox.wake && mailbox.wake->value == 0) rt_sem_release(mailbox.wake);
     rt_exit_critical();
 }
 static void view_activity_wake(void *unused)
@@ -3810,10 +3999,12 @@ static bool frame_spare_keep(view_frame_t *frame)
         (unsigned)frame->owner->session, (unsigned)frame->intent, frame->number,
         (unsigned)frame->image.data_size, (unsigned)frame->complete,
         retained.allocation, retained.data, (unsigned)retained.capacity);
-#else
+#elif !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE)
     if (keep) rt_kprintf("reader pixel_buffer event=retain session=%u page=%u bytes=%u complete=%u\n",
         (unsigned)frame->owner->session, frame->number, (unsigned)frame->image.data_size,
         (unsigned)frame->complete);
+#else
+    (void)keep;
 #endif
     return keep;
 }
@@ -3829,7 +4020,7 @@ static bool frame_spare_take(view_frame_t *frame)
         (unsigned)frame->owner->session, (unsigned)frame->intent, frame->number,
         (unsigned)frame->image.data_size, frame->pixels.allocation, frame->pixels.data,
         (unsigned)frame->pixels.capacity);
-#else
+#elif !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE)
     if (take) rt_kprintf("reader pixel_buffer event=reuse session=%u page=%u bytes=%u\n",
         (unsigned)frame->owner->session, frame->number, (unsigned)frame->image.data_size);
 #endif
@@ -4135,7 +4326,11 @@ static bool frame_bitmap_less_useful(unsigned candidate, unsigned retained)
         (candidate_distance == retained_distance && candidate > retained);
 }
 #ifndef VIEW_RECLAIM_TRACE
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
 #define VIEW_RECLAIM_TRACE 1
+#else
+#define VIEW_RECLAIM_TRACE 0
+#endif
 #endif
 static void frame_reclaim_note(const view_frame_t *victim, const view_state_t *actor,
                                unsigned number, unsigned priority, const char *reason)
@@ -4345,8 +4540,10 @@ static int frame_cold_reuse(view_frame_t *incoming)
         if (donor->cold.raw == donor->image.data_size) {
             incoming->pixels = donor->pixels;
             memset(&donor->pixels, 0, sizeof(donor->pixels)); donor->image.data = NULL;
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
             rt_kprintf("reader frame_cold page=%u raw=%u stored=%u event=store\n", donor->number,
                 (unsigned)donor->image.data_size, (unsigned)donor->cold.charge);
+#endif
             return 1;
         }
         if (elapsed_ms(started) >= VIEW_RENDER_SLICE_MS) break;
@@ -4439,6 +4636,16 @@ static view_frame_t **frame_emergency_pixel_victim(const view_frame_t *incoming)
             }
         }
     return victim;
+}
+static bool frame_reclaim_emergency(const char *reason)
+{
+    view_frame_t **victim = frame_emergency_pixel_victim(view.rendering);
+    if (!victim) return false;
+    view_frame_t *old = *victim; *victim = old->next;
+    old->discard_pixels = true;
+    frame_reclaim_note(old, state, window_number(state), 0, reason);
+    frame_release(old);
+    return true;
 }
 static bool frame_reuse_pixels(view_frame_t *frame)
 {
@@ -4542,7 +4749,7 @@ static int frame_storage(view_frame_t *frame, bool required)
         frame->image.data = frame->pixels.data; return 1;
     }
     if (frame->admission_recovery.used) {
-        epd_memory_recovery_result_t result = epd_memory_recovery_poll(&frame->admission_recovery, false);
+        epd_memory_recovery_result_t result = view_memory_recovery_poll(&frame->admission_recovery);
         if (result == EPD_MEMORY_RECOVERY_PENDING) goto recovery_pending;
         if (result != EPD_MEMORY_RECOVERY_READY) {
             if (!frame->admission_stage)
@@ -4650,8 +4857,12 @@ static int frame_materialize(view_frame_t *frame, bool required)
     size_t stored = frame->cold.charge;
     frame_cold_clear(frame);
     frame->image.data = frame->pixels.data; frame->completed_at = rt_tick_get();
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
     rt_kprintf("reader frame_cold page=%u raw=%u stored=%u event=restore\n", frame->number,
         (unsigned)frame->image.data_size, (unsigned)stored);
+#else
+    (void)stored;
+#endif
     return 1;
 }
 static int frame_glyph_progress(view_frame_t *frame, bool required)
@@ -4745,17 +4956,23 @@ static int frame_render(view_frame_t *frame, bool required)
         while (frame->pin_run < frame->page.count) {
             const view_run_t *run = &frame->page.runs[frame->pin_run];
             if ((unsigned)run->text + run->bytes > frame->page.bytes) return -1;
-            if (run->image || frame->pin_byte >= run->bytes) {
+            unsigned pin_end = run->bytes + ((run->style & EPD_READER_RUN_SOFT_HYPHEN) ? 1u : 0u);
+            if (run->image || frame->pin_byte >= pin_end) {
                 ++frame->pin_run; frame->pin_byte = 0; continue;
             }
             if (render_cancelled(frame)) return -2;
             const lv_font_t *font = font_for(run->style);
             uint32_t letter;
             unsigned pin_byte = frame->pin_byte;
-            frame->pin_byte += utf8_letter(frame->page.text + run->text + frame->pin_byte,
-                                          run->bytes - frame->pin_byte, &letter);
-            if (letter != '\r' && letter != '\n') {
-                if (letter == '\t') letter = ' ';
+            if (frame->pin_byte < run->bytes) {
+                frame->pin_byte += utf8_letter(frame->page.text + run->text + frame->pin_byte,
+                                              run->bytes - frame->pin_byte, &letter);
+            } else {
+                letter = '-';
+                frame->pin_byte = pin_end;
+            }
+            if (letter != '\r' && letter != '\n' && letter != 0x00ADu && letter != 0xFEFFu) {
+                if (letter == '\t' || letter == 0x00A0u || letter == 0x202Fu) letter = ' ';
                 int pinned = epd_app_font_page_pin(frame->pins, font, letter, 0, true);
                 if (pinned == EPD_APP_FONT_NO_MEMORY) {
                     if (required && font_memory_self_rescue()) {
@@ -4870,24 +5087,53 @@ static int frame_render(view_frame_t *frame, bool required)
                 const lv_font_t *font = font_for(run->style);
                 const epd_app_font_metrics_t *metrics = run->style & BOOK_STYLE_ITALIC ?
                     &view.italic_metrics[font_slot(run->style)] : &view.metrics[font_slot(run->style)];
-                if (!frame->render_byte) frame->render_x = run->x;
+                int32_t line_ascent = (int32_t)metrics->line_height - metrics->base_line;
+                unsigned line_height = run->height;
+                for (unsigned ri = frame->render_run; ri > 0u; --ri) {
+                    const view_run_t *r = &frame->page.runs[ri - 1u];
+                    if (r->image || r->y != run->y) break;
+                    const epd_app_font_metrics_t *rm = r->style & BOOK_STYLE_ITALIC ?
+                        &view.italic_metrics[font_slot(r->style)] : &view.metrics[font_slot(r->style)];
+                    int32_t a = (int32_t)rm->line_height - rm->base_line;
+                    if (a > line_ascent) line_ascent = a;
+                    if (r->height > line_height) line_height = r->height;
+                }
+                for (unsigned ri = frame->render_run + 1u; ri < frame->page.count; ++ri) {
+                    const view_run_t *r = &frame->page.runs[ri];
+                    if (r->image || r->y != run->y) break;
+                    const epd_app_font_metrics_t *rm = r->style & BOOK_STYLE_ITALIC ?
+                        &view.italic_metrics[font_slot(r->style)] : &view.metrics[font_slot(r->style)];
+                    int32_t a = (int32_t)rm->line_height - rm->base_line;
+                    if (a > line_ascent) line_ascent = a;
+                    if (r->height > line_height) line_height = r->height;
+                }
+                unsigned render_end = run->bytes + ((run->style & EPD_READER_RUN_SOFT_HYPHEN) ? 1u : 0u);
+                if (!frame->render_byte)
+                    frame->render_x = (int32_t)run->x - (int32_t)epd_reader_run_shift_left(run->style);
                 if (!frame->render_decorated && (run->style & BOOK_STYLE_HEADING) &&
                     (!frame->render_run || frame->page.runs[frame->render_run - 1].image ||
                      frame->page.runs[frame->render_run - 1].y != run->y ||
                      !(frame->page.runs[frame->render_run - 1].style & BOOK_STYLE_HEADING))) {
                     command = render_command(RR_FILLRECT, frame);
                     command.x = 0; command.y = run->y;
-                    command.width = epd_reader_heading_bar_width(run->height);
+                    command.width = epd_reader_heading_bar_width(line_height);
                     if (command.width > run->x) command.width = run->x;
-                    command.height = run->height;
+                    command.height = line_height;
                     frame->render_decorated = true;
                     if (!command.width) continue;
-                } else if (frame->render_byte < run->bytes) {
+                } else if (frame->render_byte < render_end) {
                     uint32_t letter;
-                    frame->render_byte += utf8_letter(frame->page.text + run->text + frame->render_byte,
-                                                     run->bytes - frame->render_byte, &letter);
-                    if (letter == '\n' || letter == '\r') { ++operations; continue; }
-                    if (letter == '\t') letter = ' ';
+                    if (frame->render_byte < run->bytes) {
+                        frame->render_byte += utf8_letter(frame->page.text + run->text + frame->render_byte,
+                                                         run->bytes - frame->render_byte, &letter);
+                        if (letter == '\n' || letter == '\r' || letter == 0x00ADu || letter == 0xFEFFu) {
+                            ++operations; continue;
+                        }
+                        if (letter == '\t' || letter == 0x00A0u || letter == 0x202Fu) letter = ' ';
+                    } else {
+                        letter = '-';
+                        frame->render_byte = render_end;
+                    }
                     int ready = epd_app_font_glyph_acquire(font, letter, 0, true, &glyph);
                     if (ready == EPD_APP_FONT_NO_MEMORY) {
                         frame_admission_error(frame, "glyph_acquire", ready, 0); return -3;
@@ -4900,7 +5146,7 @@ static int frame_render(view_frame_t *frame, bool required)
                         command.flags |= RR_A8_MONO;
 #endif
                     command.x = frame->render_x + glyph.ofs_x;
-                    command.y = (int32_t)run->y + metrics->line_height - metrics->base_line - glyph.box_h - glyph.ofs_y;
+                    command.y = (int32_t)run->y + line_ascent - glyph.box_h - glyph.ofs_y;
                     command.width = command.src_width = glyph.box_w;
                     command.height = command.src_height = glyph.box_h; command.src_stride = glyph.stride;
                     pixels = glyph.pixels; bytes = glyph.stride * glyph.box_h;
@@ -4911,27 +5157,29 @@ static int frame_render(view_frame_t *frame, bool required)
                 } else if (!frame->render_struck && (run->style & BOOK_STYLE_STRIKE)) {
                     frame->render_struck = true;
                     command = render_command(RR_FILLRECT, frame);
-                    command.x = run->x; command.y = run->y + run->height / 2u;
+                    int32_t run_ascent = (int32_t)metrics->line_height - metrics->base_line;
+                    int32_t strike_y = (int32_t)run->y + line_ascent - run_ascent / 2;
+                    command.x = run->x; command.y = strike_y > 0 ? strike_y : (int32_t)run->y;
                     command.width = run->width; command.height = 1;
                 } else {
                     const view_run_t *next = frame->render_run + 1 < frame->page.count ?
                         run + 1 : NULL;
                     unsigned guide = frame->appearance & UI_READER_GUIDE_MASK;
                     bool line_end = !next || next->image || next->y != run->y;
-                    unsigned baseline = run->y + metrics->line_height - metrics->base_line;
+                    int32_t baseline = (int32_t)run->y + line_ascent;
                     if (guide && line_end && !frame->render_guided) {
                         frame->render_guided = true;
                         command = render_command(RR_FILLRECT, frame);
                         if (guide == UI_READER_GUIDE_DOTTED) command.flags = RR_FILL_DOTTED;
                         if (!(frame->appearance & UI_READER_NEGATIVE)) command.fill_l8 = 170u;
-                        command.y = run->y + run->height;
+                        command.y = run->y + line_height;
                         command.width = frame->image.header.w; command.height = 1;
                     } else {
                         ++frame->render_run; frame->render_byte = 0; frame->render_decorated = false;
                         frame->render_struck = frame->render_guided = false;
                         if (!run->link && !(run->style & BOOK_STYLE_UNDERLINE)) continue;
                         command = render_command(RR_FILLRECT, frame);
-                        command.x = run->x; command.y = baseline + 1u;
+                        command.x = run->x; command.y = baseline + 1;
                         command.width = run->width; command.height = 1;
                     }
                 }
@@ -4968,12 +5216,14 @@ static int frame_render(view_frame_t *frame, bool required)
     pagination_snapshot(state, &frame->info);
     frame->position.page = frame->info.page; frame->position.pages = frame->info.pages;
     frame->position.percent = frame->info.percent;
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
     rt_kprintf("reader frame session=%u intent=%u required=%u source=%u:%u:%u resources_ms=%u raster_ms=%u bytes=%u\n",
         (unsigned)view.session, (unsigned)view.intent, required,
         (unsigned)frame->position.source.unit, (unsigned)frame->position.source.chapter,
         (unsigned)frame->position.source.offset,
         duration_ms(frame->resources_at - frame->preparation_started), elapsed_ms(frame->resources_at),
         (unsigned)frame->image.data_size);
+#endif
     return 1;
 }
 static view_frame_t *frame_struct_allocate(const view_frame_t *keep, const char *reason)
@@ -5044,6 +5294,7 @@ static bool frame_publish(view_frame_t *cached)
     else old = frame;
     rt_exit_critical();
     if (accepted) {
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
         unsigned images = 0, text_bytes = 0;
         for (unsigned i = 0; i < frame->page.count; ++i) {
             if (frame->page.runs[i].image) ++images;
@@ -5054,6 +5305,9 @@ static bool frame_publish(view_frame_t *cached)
             (unsigned)frame->page.count, text_bytes, images, (unsigned)frame->position.source.unit,
             (unsigned)frame->position.source.chapter, (unsigned)frame->position.source.offset,
             (unsigned)(frame->complete && (int32_t)(requested_at - frame->completed_at) > 0));
+#else
+        (void)ready_at; (void)requested_at;
+#endif
     }
     frame_release(old);
     view.frame_published = true; view.published_intent = view.intent; view.published_generation = cached->generation;
@@ -5108,9 +5362,13 @@ static void optional_pixels_block(int result, unsigned number)
     view.pixels_blocked_intent = view.intent;
     view.pixels_blocked_priority = frame_priority(state, number);
     view.pixels_blocked_bytes = frame_bytes;
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
     rt_kprintf("reader near_block session=%u intent=%u page=%u rank=%u result=%d free=%u frames=%u\n",
         (unsigned)view.session, (unsigned)view.intent, number, view.pixels_blocked_priority, result,
         (unsigned)epd_app_psram_available(), (unsigned)view.pixels_blocked_bytes);
+#else
+    (void)result;
+#endif
 }
 static int frame_prewarm(view_frame_t *frame)
 {
@@ -5701,10 +5959,13 @@ static void view_resource_step(void)
         /* 2. Drop off-window/neighbor-chapter frames, then far layouts and idle images. */
         while (view_resource_released(before) + physical_extra < requested && frame_reclaim_layout(0, 3u)) {}
         while (view_resource_released(before) + physical_extra < requested && frame_reclaim_pages(0)) {}
+        bool pruned_images = false;
         if (view_resource_released(before) + physical_extra < requested) {
             view_state_t *contexts[7]; unsigned count = window_contexts(primary_state, contexts);
             for (unsigned i = 0; i < count && view_resource_released(before) + physical_extra < requested; ++i) {
+                size_t images_before = image_bytes;
                 state = contexts[i]; images_prune(true);
+                if (image_bytes < images_before) pruned_images = true;
             }
         }
         /* 3. Under sustained pressure, shrink farther idle pre-rendered neighbor frames
@@ -5713,6 +5974,11 @@ static void view_resource_step(void)
         bool dropped_in_window = false;
         while (view_resource_released(before) + physical_extra < requested && frame_reclaim_layout(0, 1u))
             dropped_in_window = true;
+        if ((dropped_in_window || pruned_images) && !suspended) {
+            primary_state->optional_images_blocked = true;
+            primary_state->optional_images_blocked_intent = primary_state->intent;
+            primary_state->optional_images_blocked_layout = primary_state->layout;
+        }
         if (dropped_in_window && !suspended) {
             primary_state->pixels_blocked = true;
             primary_state->pixels_memory_blocked = false;
@@ -5984,9 +6250,11 @@ static void target_resolve(void)
     if (view.backward_target && !view.boundary_target && !view.link_target[0] &&
         !view.progress.result && view.progress.chapters && !view.progress.source_begin) {
         if (!view.progress.complete) return;
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
         rt_kprintf("reader back_entry session=%u intent=%u target=%u:%u end=%u\n",
             (unsigned)view.session, (unsigned)view.intent, (unsigned)record, (unsigned)byte,
             (unsigned)view.progress.end);
+#endif
         record = view.progress.end; byte = 0;
         ready = 1;
     }
@@ -6015,8 +6283,10 @@ static void target_resolve(void)
     link_clear();
     view.target_pending = false;
     view.initial_target_ready = true; view.initial_anchor = (document_cursor_t){record, byte};
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
     rt_kprintf("reader anchor session=%u intent=%u record=%u byte=%u tick=%u\n",
         (unsigned)view.session, (unsigned)view.intent, (unsigned)record, (unsigned)byte, (unsigned)rt_tick_get());
+#endif
     if (view.saved_position.page > 1) {
         unsigned page = view.saved_position.page;
         view.saved_position.page = 0;
@@ -6373,8 +6643,10 @@ static void command_apply(view_command_t command, view_state_t **current)
     if (!state || command.session != view.session || command.kind == INTENT_NONE) return;
     bool restore_origin = command_restores_origin(&command, state);
     if (!view.initialized && !restore_origin) return;
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
     rt_kprintf("reader target session=%u intent=%u kind=%u tick=%u\n",
         (unsigned)command.session, (unsigned)command.serial, (unsigned)command.kind, (unsigned)rt_tick_get());
+#endif
     link_clear();
     /* UI commands are relative to the page still bound on screen. A prepared
      * chapter must not become the origin of a newer cumulative turn. */
@@ -6689,6 +6961,16 @@ static bool near_frames_pending(void)
      * chapters. A cold hit is cached content, but still needs NEARBY work. */
     return window_pixels_pending(state);
 }
+static rt_tick_t rendering_idle_delay(const view_frame_t *frame)
+{
+    if (frame->pin_waiting) return rt_tick_from_millisecond(4);
+    if (!frame->resources_ready) {
+        if (!frame->pins) return rt_tick_from_millisecond(4);
+        if (frame->pin_run < frame->page.count) return rt_tick_from_millisecond(2);
+        return rt_tick_from_millisecond(frame->pins_pending ? 4 : 12);
+    }
+    return rt_tick_from_millisecond(frame->renderer ? 1 : 4);
+}
 static rt_tick_t worker_idle_delay(view_state_t *current)
 {
     if (request_memory_failed(current)) {
@@ -6698,18 +6980,31 @@ static rt_tick_t worker_idle_delay(view_state_t *current)
     }
     if (current->progress.result == BOOK_CANCELLED && document_preempted(current->document))
         return rt_tick_from_millisecond(20);
-    /* A consumed slice has more work to drain. Still block for a tick so the
-     * document worker can run; pending providers retain the polling fallback. */
+    /* A consumed slice has more work to drain. Block for at least one full tick
+     * so lower-priority providers (books/rd_font) can still run. */
     if (current->work_exhausted && !current->failure && !current->background_paused)
-        return rt_tick_from_millisecond(1);
-    if (worker_target_needed() || render_frame) return rt_tick_from_millisecond(1);
-    /* A complete chapter index does not imply that nearby page layouts exist. */
-    if (!current->failure && !current->background_paused && near_frames_pending())
         return rt_tick_from_millisecond(2);
-    if (preview_ahead_pending()) return rt_tick_from_millisecond(4);
+    if (render_frame) return rendering_idle_delay(render_frame);
+    if (worker_target_needed()) {
+        if (current->display_pending && current->rendering)
+            return rendering_idle_delay(current->rendering);
+        /* Foreground layout did not exhaust its CPU budget, so it is waiting on
+         * an async provider. rd_font (prio 25) is polled; books/document/compute
+         * (prio 22) wakes rdview immediately via epd_reader_view_advance(). */
+        if (current->glyph_waited || !current->font_metrics_ready)
+            return rt_tick_from_millisecond(4);
+        return rt_tick_from_millisecond(16);
+    }
+    /* A complete chapter index does not imply that nearby page layouts exist. */
+    if (!current->failure && !current->background_paused && near_frames_pending()) {
+        if (current->rendering) return rendering_idle_delay(current->rendering);
+        return rt_tick_from_millisecond(current->glyph_waited ? 4 : 12);
+    }
+    if (preview_ahead_pending())
+        return rt_tick_from_millisecond(current->glyph_waited ? 4 : 12);
     if (!current->background_paused && !current->failure && pagination.ends &&
         !pagination.complete && !pagination.failed && pagination_requested())
-        return rt_tick_from_millisecond(4);
+        return rt_tick_from_millisecond(12);
     view_state_t *contexts[7]; unsigned count = window_contexts(current, contexts);
     for (unsigned i = 0; i < count; ++i) {
         for (unsigned side = 0; side < 2; ++side) {
@@ -6720,9 +7015,10 @@ static rt_tick_t worker_idle_delay(view_state_t *current)
         }
         view_state_t *owner = contexts[i];
         /* A saved index can be complete before the neighboring pixels are. */
-        if (owner != current && window_runnable(owner, current)) return rt_tick_from_millisecond(4);
+        if (owner != current && window_runnable(owner, current))
+            return rt_tick_from_millisecond(owner->glyph_waited || owner->rendering ? 4 : 12);
         if (!window_extra(owner) && ((!owner->init_blocked && index_work_needed(owner)) || owner->rendering))
-            return rt_tick_from_millisecond(4);
+            return rt_tick_from_millisecond(owner->rendering || owner->glyph_waited ? 4 : 12);
     }
     return RT_WAITING_FOREVER;
 }
@@ -7060,7 +7356,7 @@ static void view_worker(void *unused)
     epd_resource_kind_t background_kind = EPD_RESOURCE_OPTIONAL;
     bool settled = false, near_denied = false, admission_retried = false, request_denied = false;
     view_near_retry_t near_retry = {0};
-    uint32_t font_session = 0, font_intent = 0;
+    uint32_t font_session = 0, font_intent = 0, toc_release_seen = 0;
     bool spare_attempted = false;
     for (;;) {
         view_resource_publish(); view_resource_step();
@@ -7071,6 +7367,7 @@ static void view_worker(void *unused)
         if (accepted) {
             epd_activity_work_close(nearby); nearby = NULL;
             epd_activity_work_close(activity); activity = accepted;
+            entered_activity = 0; entered_credit = EPD_MEMORY_OWNER_INVALID;
             settled = near_denied = false;
             memset(&near_retry, 0, sizeof(near_retry));
             admission_retried = request_denied = false;
@@ -7096,10 +7393,12 @@ static void view_worker(void *unused)
                 nearby = epd_activity_work_queue(kind, kind == EPD_RESOURCE_NEARBY ? epd_activity_work_activity(activity) : 0,
                     retrying ? near_retry.demand.psram : 65536u,
                     retrying ? near_retry.demand.sram : 4096u, view_activity_wake, NULL);
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
                 if (!nearby)
                     rt_kprintf("reader prepare_admission session=%u intent=%u kind=%u parent=%u fallback=1\n",
                         current->session, current->intent, (unsigned)kind,
                         (unsigned)epd_activity_work_activity(activity));
+#endif
                 if (!nearby && !retrying) nearby = epd_activity_work_queue(EPD_RESOURCE_OPTIONAL, 0, 65536u, 4096u, view_activity_wake, NULL);
                 if (!nearby) {
                     near_denied = true;
@@ -7120,10 +7419,9 @@ static void view_worker(void *unused)
                     epd_activity_demand_t demand;
                     epd_resource_activity_t id = epd_activity_work_activity(running);
                     if (epd_activity_work_demand(running, &demand)) {
-                        /* Track the last executed credit, including updates
-                         * that wait through several prepare calls. A new work
-                         * identity follows the separate input/retry lifecycle. */
-                        if (id == entered_activity && demand.credit != entered_credit)
+                        /* Migrate pending recovery tickets across both credit
+                         * updates and same-intent activity replacement retries. */
+                        if (entered_credit != EPD_MEMORY_OWNER_INVALID && demand.credit != entered_credit)
                             worker_credit_changed(current, entered_credit);
                         entered_activity = id; entered_credit = demand.credit;
                     }
@@ -7155,6 +7453,8 @@ static void view_worker(void *unused)
         view_frame_t *ack = mailbox.ack;
         mailbox.incoming = NULL; mailbox.replace = false; mailbox.ack = NULL;
         uint32_t intent = mailbox.intent;
+        bool toc_active = mailbox.toc_active;
+        uint32_t toc_release_seq = mailbox.toc_release_seq;
         rt_exit_critical();
         if (stop || replace || suspended)
             frame_spare_clear(stop ? "session_stop" : replace ? "session_replace" : "session_suspend",
@@ -7285,8 +7585,12 @@ static void view_worker(void *unused)
                 worker_trace_wait(false, paused, suspended);
                 allocation_activity = NULL; epd_activity_work_leave(&guard);
                 worker_input_commit(current);
-                bool wait_glyph = render_frame && render_frame->pin_waiting;
-                worker_wait(current, rt_tick_from_millisecond(wait_glyph ? 3 : (render_frame || advanced ? 1 : 4)));
+                view_frame_t *active_frame = render_frame ? render_frame : current->rendering;
+                rt_tick_t wait_ticks = active_frame ? rendering_idle_delay(active_frame) :
+                    rt_tick_from_millisecond(advanced ? 2 : 4);
+                if (advanced && wait_ticks > rt_tick_from_millisecond(2))
+                    wait_ticks = rt_tick_from_millisecond(2);
+                worker_wait(current, wait_ticks);
                 continue;
             }
         }
@@ -7316,8 +7620,10 @@ static void view_worker(void *unused)
                     view.deferred_turns = deferred;
                     view.direction = dir;
                     view.chapter_percent = cp;
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
                     rt_kprintf("reader preempt_reopen session=%u intent=%u chapter=%u\n",
                         (unsigned)view.session, (unsigned)view.intent, (unsigned)view.progress.chapter);
+#endif
                 }
             }
             navigation_resolve(&current);
@@ -7435,6 +7741,14 @@ static void view_worker(void *unused)
             epd_activity_work_close(nearby); nearby = NULL;
         }
         if (!request_denied) worker_trace_wait(false, paused, suspended);
+        if (toc_release_seq != toc_release_seen) {
+            toc_release_seen = toc_release_seq;
+            if (!toc_active && current && current->initialized && current->status.ready &&
+                !current->failure && !paused && !suspended && !request_denied) {
+                state = current;
+                document_flow();
+            }
+        }
         worker_input_commit(current);
         bool idle = !current || suspended || request_denied || !view.initialized ||
             (paused && !worker_target_needed());
@@ -7572,6 +7886,7 @@ void epd_reader_close(void)
     mailbox.incoming = mailbox.configuration = NULL; mailbox.ready = mailbox.ack = NULL;
     mailbox.replace = true; mailbox.session = ++ui.id; ++mailbox.intent;
     mailbox.burst = false;
+    mailbox.toc_active = false;
     ui.last_turn_valid = false;
     view_frame_t *origin = mailbox.command.origin; mailbox.command.origin = NULL;
     mailbox.command.kind = INTENT_NONE;
@@ -7637,8 +7952,10 @@ bool epd_reader_attach(document_t *document, const char *title,
 #if defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED
     font_trace_arm(activity, activity_requested);
 #endif
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
     rt_kprintf("reader request session=%u intent=%u kind=open tick=%u enqueue_ms=%u\n",
         (unsigned)ui.id, (unsigned)ui.intent, (unsigned)ui.requested_at, elapsed_ms(ui.requested_at));
+#endif
     wake_view();
     return true;
 }
@@ -7815,9 +8132,11 @@ static bool font_request_process(void)
 #endif
     if (old) state_dispose(old);
     frame_release(old_origin); frame_release(origin); frame_release(ready);
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
     if (!opening)
         rt_kprintf("reader request session=%u intent=%u kind=reflow tick=%u enqueue_ms=%u\n",
             (unsigned)ui.id, (unsigned)ui.intent, (unsigned)ui.requested_at, elapsed_ms(ui.requested_at));
+#endif
     wake_view();
     return true;
 }
@@ -7858,8 +8177,10 @@ static bool ui_command_at(view_intent_t kind, int value, document_cursor_t curso
     rt_exit_critical();
     epd_activity_work_close(old_activity);
     frame_release(origin); frame_release(ready); frame_release(ui.ready); ui.ready = NULL;
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
     rt_kprintf("reader request session=%u intent=%u kind=%u value=%d tick=%u enqueue_ms=%u\n",
         (unsigned)ui.id, (unsigned)ui.intent, (unsigned)kind, value, (unsigned)ui.requested_at, elapsed_ms(ui.requested_at));
+#endif
     ui.pending = true;
     if (kind == INTENT_TURN) turn_cancel(); else view_cancel();
     wake_view();
@@ -8171,9 +8492,13 @@ bool epd_reader_bind(lv_obj_t *body)
         frame_release(previous); frame_release(old); wake_view();
         if (ui.queued_turns) epd_reader_ui_wake();
         epd_reader_save();
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
         rt_kprintf("reader commit session=%u intent=%u request_to_ready_ms=%u ready_to_ui_ms=%u bind_ms=%u draw_wait_ms=%u total_ms=%u\n",
             (unsigned)ui.id, (unsigned)ui.intent, duration_ms(frame->ready_at - frame->requested_at),
             duration_ms(bind_started - frame->ready_at), elapsed_ms(bind_started), draw_wait_ms, elapsed_ms(frame->requested_at));
+#else
+        (void)bind_started; (void)draw_wait_ms;
+#endif
     }
     return true;
 bind_failed:
@@ -8240,10 +8565,21 @@ int epd_reader_toc_prepare(bool active)
 {
     document_t *d = ui_document();
     if (active) {
+        rt_enter_critical();
+        mailbox.toc_active = true;
+        rt_exit_critical();
         document_prefetch_enable(d, false);
         return document_navigation_request(d);
     }
-    document_navigation_release(d); return 0;
+    bool was_active;
+    rt_enter_critical();
+    was_active = mailbox.toc_active;
+    mailbox.toc_active = false;
+    if (was_active) ++mailbox.toc_release_seq;
+    rt_exit_critical();
+    document_navigation_release(d);
+    if (was_active) wake_view();
+    return 0;
 }
 unsigned epd_reader_toc_count(void) { return document_toc_count(ui_document()); }
 unsigned epd_reader_toc_level(unsigned index)

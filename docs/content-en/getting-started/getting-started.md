@@ -46,15 +46,15 @@ Get-Command python,scons,arm-none-eabi-gcc,sftool
 $env:SIFLI_SDK
 ```
 
-## 2. Build the Initial Firmware with Touch Demo
+## 2. Build the Initial Firmware with a Preinstalled App
 
 Run from the repository root:
 
 ```powershell
-scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=../boards PREINSTALL=hello STORAGE_IMAGE=1 -j8
+scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=../boards PREINSTALL=store STORAGE_IMAGE=1 -j8
 ```
 
-- `PREINSTALL=hello` compiles the Touch Demo (`app-packages/hello.sap`) alongside the firmware and preinstalls it into the internal filesystem image `fs_root.bin`.
+- `PREINSTALL=store` compiles App Store (`app-packages/store.sap`) alongside the firmware and preinstalls it into the internal filesystem image `fs_root.bin` (for the full eight-app factory preinstall, pass `PREINSTALL=books,weather,ai_demo,calendr,gallery,music,notes,store`).
 - `STORAGE_IMAGE=1` adds `fs_root.bin` to the flash download manifest, which **overwrites the device's internal filesystem upon flashing** (TF card contents are unaffected). Omit `STORAGE_IMAGE=1` on subsequent firmware updates when you want to preserve on-device user data.
 - If you want an interactive UART console during development (keeping UART RX online via `IDLE` sleep during normal runtime idle and enabling `EPD_DEBUG_CONSOLE`-gated platform MSH debug commands), append `TEST_DEBUG=1` to the command; see [Build Configuration & Partition Table](../build/build-configuration.md#2-build-variant-matrix) for variant differences.
 
@@ -101,7 +101,7 @@ Verification checklist:
    epd_boot: target=sf32lb57-epd-gyd7n6_hcpu variant=release abi=2 build_id=<hash> boot_session=<hex8>
    ```
    (With the default `release` variant, the device enters `LIGHT` sleep during ordinary runtime idle and masks UART RX interrupts; to enter MSH commands interactively over UART at any time, build with `TEST_DEBUG=1`.)
-2. **Verify the home screen and demo app**: Confirm the E-Ink screen renders the main home screen, locate **Touch Demo** (**触摸示例** in Chinese UI) and tap to open it; tap **Count a tap** (**点击计数**) and **Open detail page** (**进入子页面**) to verify counter refreshes and the top-left back button.
+2. **Verify the home screen and preinstalled app**: Confirm the E-Ink screen renders the main home screen, locate **App Store** (**应用商店** in Chinese UI) and tap to open it, and verify page rendering and the top-left back button.
 3. **Verify TF card app loading**: Insert a TF card and confirm that the unlocked home screen prompts for confirmation before loading apps on the card, and that TF card app icons appear on the home screen only after confirmation.
 
 ## Next Steps

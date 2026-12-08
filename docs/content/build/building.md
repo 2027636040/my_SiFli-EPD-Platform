@@ -54,7 +54,7 @@ scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=../boards 
 
 ```powershell
 # 创建工程
-python tools/epd_dev.py init myapp --template hello --dir "C:/work/my app"
+python tools/epd_dev.py init myapp --template managed --dir "C:/work/my app"
 
 # 编译、校验符号、打包并生成 clangd 编译数据库
 python tools/epd_dev.py build --dir "C:/work/my app" --compile-commands
@@ -79,7 +79,7 @@ python tools/build_app_sdk.py --firmware project/build_sf32lb57-epd-gyd7n6_hcpu
 完成一次主固件构建后，可批量构建 `modules/` 下的动态应用，产物输出至 `project/build_<board>/app-packages/<id>.sap`：
 
 ```powershell
-scons -C modules APPS=hello -j8
+scons -C modules APPS=store -j8
 scons -C modules APPS=weather,books,notes -j8
 scons -C modules APPS=all FIRMWARE=build_sf32lb57-epd-gyd7n6_hcpu -j8
 ```
@@ -92,9 +92,8 @@ scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=../boards 
 
 | 参数 | 说明 |
 | --- | --- |
-| `APPS` | 逗号分隔的应用 ID；`all` 选择 `tools/native_apps.py` 中 `select_apps()` 定义的 9 个应用，省略或 `none` 不编应用。 |
+| `APPS` | 逗号分隔的应用 ID；`all` 选择 `tools/native_apps.py` 中 `select_apps()` 定义的 7 个应用，省略或 `none` 不编应用。 |
 | `FIRMWARE` | 配套固件目录名（相对 `project/`）或绝对路径；默认 `build_sf32lb57-epd-gyd7n6_hcpu`。 |
-| `WORDS_DICTIONARY` | 可选的 WDB 词库路径（相对或绝对路径，需在同目录提供配套 `<file>.wdb.json` 报告；省略时自动解压仓内预置 `modules/words/assets/dictionary/library.wdb.gz`）。 |
 
 ### 应用集合对照
 
@@ -103,14 +102,11 @@ scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=../boards 
 | 书架 | `books` | 包含 | 包含 |
 | 天气 | `weather` | 包含 | 包含 |
 | AI 对话 | `ai_demo` | 包含 | 包含 |
-| 内容看板 | `board` | 包含 | 包含 |
 | 日历 | `calendr` | 包含 | 包含 |
 | 图库 | `gallery` | 包含 | 包含 |
 | 音乐 | `music` | 包含 | 包含 |
 | 笔记 | `notes` | 需显式指定 | 包含 |
-| 单词 | `words` | 包含 | 不包含 |
-| 触摸示例 | `hello` | 包含 | 不包含 |
-| 网络示例 / 配置示例 | `netdemo`、`cfgdemo` | 需显式指定 | 不包含 |
+| 应用商店 | `store` | 包含 | 包含 |
 
 ## 三、构建预装文件系统镜像与备份导入
 
@@ -119,7 +115,7 @@ scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=../boards 
 ```powershell
 # 构建并将指定应用写入 fs_root.bin，同时加入本次下载清单
 scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=../boards `
-  PREINSTALL=books,weather,ai_demo,board,calendr,gallery,music,notes STORAGE_IMAGE=1 -j8
+  PREINSTALL=books,weather,ai_demo,calendr,gallery,music,notes,store STORAGE_IMAGE=1 -j8
 ```
 
 - `PREINSTALL` 会自动构建对应应用并装入 4.375 MiB LittleFS 镜像；如同时指定 `APPS`，构建二者并集但仅预装 `PREINSTALL`。

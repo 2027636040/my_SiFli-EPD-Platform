@@ -30,6 +30,57 @@ struct epd_activity_work {
 static epd_activity_work_t *retiring, *live;
 static const uint8_t client_key = 0;
 
+#ifndef EPD_MEMORY_HOST
+/* Temporarily donate the caller's priority to the shared epd_ops worker while
+ * synchronously waiting on resource/memory admission, preventing priority
+ * inversion (e.g. audiosvr prio 11 waiting on epd_ops prio 20 while main prio
+ * 19 renders a heavy frame). */
+static uint8_t worker_boost_counts[RT_THREAD_PRIORITY_MAX];
+static rt_uint8_t worker_boost_base;
+static bool worker_boost_base_known;
+
+static rt_uint8_t worker_boost_begin(rt_thread_t worker)
+{
+    rt_thread_t self = rt_thread_self();
+    if (!worker || !self || self == worker) return RT_THREAD_PRIORITY_MAX;
+    rt_uint8_t want = self->current_priority;
+    if (want >= RT_THREAD_PRIORITY_MAX) return RT_THREAD_PRIORITY_MAX;
+    rt_enter_critical();
+    if (!worker_boost_base_known) {
+        worker_boost_base = worker->init_priority;
+        worker_boost_base_known = true;
+    }
+    if (want >= worker_boost_base || worker_boost_counts[want] == UINT8_MAX) {
+        rt_exit_critical();
+        return RT_THREAD_PRIORITY_MAX;
+    }
+    ++worker_boost_counts[want];
+    rt_uint8_t target = worker_boost_base;
+    for (unsigned p = 0; p < worker_boost_base; ++p)
+        if (worker_boost_counts[p]) { target = (rt_uint8_t)p; break; }
+    if (target != worker->current_priority)
+        (void)rt_thread_control(worker, RT_THREAD_CTRL_CHANGE_PRIORITY, &target);
+    rt_exit_critical();
+    return want;
+}
+
+static void worker_boost_end(rt_thread_t worker, rt_uint8_t token)
+{
+    if (!worker || token >= RT_THREAD_PRIORITY_MAX) return;
+    rt_enter_critical();
+    if (worker_boost_counts[token]) --worker_boost_counts[token];
+    rt_uint8_t target = worker_boost_base;
+    for (unsigned p = 0; p < worker_boost_base; ++p)
+        if (worker_boost_counts[p]) { target = (rt_uint8_t)p; break; }
+    if (target != worker->current_priority)
+        (void)rt_thread_control(worker, RT_THREAD_CTRL_CHANGE_PRIORITY, &target);
+    rt_exit_critical();
+}
+#else
+static uint8_t worker_boost_begin(void *worker) { (void)worker; return 0; }
+static void worker_boost_end(void *worker, uint8_t token) { (void)worker; (void)token; }
+#endif
+
 /* Admission must remain possible while payload allocations wait for reclaim. */
 #define WORK_COUNT 32
 L2_RET_BSS_SECT_BEGIN(epd_activity_work)
@@ -375,10 +426,17 @@ epd_activity_work_t *epd_activity_work_open(size_t psram, size_t sram)
     if (epd_resource_context_begin(&request, &observer, &work->activity) != EPD_RESOURCE_ACCEPTED) goto restore;
     register_work(work);
     rt_tick_t start = rt_tick_get(), timeout = rt_tick_from_millisecond(500);
+    epd_resource_activity_snapshot_t last_state = {0};
+    int last_get = EPD_RESOURCE_INVALID;
+    rt_err_t last_sem = RT_EOK;
+    rt_uint8_t boost = worker_boost_begin(execute.thread);
     for (;;) {
         epd_resource_activity_snapshot_t state;
-        if (epd_resource_activity_get(work->activity, &state) != EPD_RESOURCE_OK) break;
+        last_get = epd_resource_activity_get(work->activity, &state);
+        if (last_get != EPD_RESOURCE_OK) break;
+        last_state = state;
         if (state.state == EPD_RESOURCE_ADMITTED && state.credit && state.credit <= UINT32_MAX) {
+            worker_boost_end(execute.thread, boost);
             work->credit = (epd_memory_credit_t)state.credit;
             epd_memory_owner_set_class(work->credit, EPD_MEMORY_INFLIGHT);
             epd_memory_owner_leave_trusted(previous);
@@ -386,8 +444,24 @@ epd_activity_work_t *epd_activity_work_open(size_t psram, size_t sram)
         }
         if (state.state != EPD_RESOURCE_WAITING) break;
         rt_tick_t elapsed = rt_tick_get() - start;
-        if (elapsed >= timeout || rt_sem_take(&work->changed, (rt_int32_t)(timeout - elapsed)) != RT_EOK) break;
+        if (elapsed >= timeout) { last_sem = -RT_ETIMEOUT; break; }
+        last_sem = rt_sem_take(&work->changed, (rt_int32_t)(timeout - elapsed));
+        if (last_sem != RT_EOK) break;
     }
+    worker_boost_end(execute.thread, boost);
+#if defined(EPD_DEBUG_CONSOLE)
+    {
+        epd_memory_backend_snapshot_t pb = {0}, sb = {0};
+        epd_memory_backend_get(psram_backend, &pb);
+        if (sram_backend != EPD_MEMORY_BACKEND_NONE) epd_memory_backend_get(sram_backend, &sb);
+        rt_kprintf("[act_work_open FAIL] thr=%s owner=%lu act=%llu get=%d st=%u reason=%d sem=%d psram=%lu/%lu sram=%lu/%lu\n",
+            rt_thread_self() ? rt_thread_self()->name : "-",
+            (unsigned long)owner, (unsigned long long)work->activity,
+            last_get, (unsigned)last_state.state, last_state.reason, (int)last_sem,
+            (unsigned long)psram, (unsigned long)pb.available,
+            (unsigned long)sram, (unsigned long)sb.available);
+    }
+#endif
 restore:
     epd_memory_owner_leave_trusted(previous);
 failed:
@@ -487,17 +561,25 @@ static bool can_wait(void)
 static bool wait_state(epd_activity_work_t *work, epd_resource_activity_state_t wanted,
                        uint64_t revision)
 {
+    epd_operation_executor_t execute = {0}, deliver, cleanup;
+    (void)epd_operation_runtime_executors(&execute, &deliver, &cleanup);
+    rt_uint8_t boost = worker_boost_begin(execute.thread);
     rt_tick_t start = rt_tick_get(), timeout = rt_tick_from_millisecond(500);
+    bool ok = false;
     for (;;) {
         epd_resource_activity_snapshot_t state;
-        if (epd_resource_activity_get(work->activity, &state) != EPD_RESOURCE_OK) return false;
-        if (state.state == wanted && (!revision || state.effective_revision == revision))
-            return state.credit == work->credit;
-        if (state.state != EPD_RESOURCE_PAUSING && state.state != EPD_RESOURCE_RESUMING) return false;
+        if (epd_resource_activity_get(work->activity, &state) != EPD_RESOURCE_OK) break;
+        if (state.state == wanted && (!revision || state.effective_revision == revision)) {
+            ok = state.credit == work->credit;
+            break;
+        }
+        if (state.state != EPD_RESOURCE_PAUSING && state.state != EPD_RESOURCE_RESUMING) break;
         rt_tick_t elapsed = rt_tick_get() - start;
         if (elapsed >= timeout || rt_sem_take(&work->changed, (rt_int32_t)(timeout - elapsed)) != RT_EOK)
-            return false;
+            break;
     }
+    worker_boost_end(execute.thread, boost);
+    return ok;
 }
 bool epd_activity_work_pause(epd_activity_work_t *work)
 {

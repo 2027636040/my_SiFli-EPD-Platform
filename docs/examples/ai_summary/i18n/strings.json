@@ -9,7 +9,7 @@
     "aisum_stop_speak": {"zh_cn": "停止朗读", "en_us": "Stop TTS"},
     "aisum_idle": {"zh_cn": "点击“生成摘要”调用平台托管 AI，完成后可一键语音朗读。", "en_us": "Tap Summarize to call managed AI, then tap Read Aloud for TTS."},
     "aisum_running": {"zh_cn": "正在流式生成摘要…", "en_us": "Streaming AI summary…"},
-    "aisum_done": {"zh_cn": "摘要生成完成（已同步至看板摘要）", "en_us": "Summary complete (published to Board)"},
+    "aisum_done": {"zh_cn": "摘要生成完成（已发布服务摘要）", "en_us": "Summary complete (service summary published)"},
     "aisum_cancelled": {"zh_cn": "已取消请求", "en_us": "Request cancelled"},
     "aisum_no_ai": {"zh_cn": "请先在设置中配置并授权 AI 服务", "en_us": "Configure and authorize an AI service first"},
     "aisum_no_tts": {"zh_cn": "语音朗读服务未配置或正忙", "en_us": "TTS service is not configured or busy"},

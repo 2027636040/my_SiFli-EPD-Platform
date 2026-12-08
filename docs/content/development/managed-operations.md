@@ -30,7 +30,7 @@ description: "在动态应用中使用 epd_operation 受管任务、容量动态
 
 ## 二、受管异步操作基本模式
 
-`epd_operation_*` 极简状态机参考见 [operation_example.c](../../examples/managed_operation/operation_example.c) 第 10～82 行（注：该文件第 91～108 行演示的是固件常驻侧 `epd_cold_state_*`，动态 `.sap` 模块不可直接编译链接）；面向动态应用的完整动态扩容、检查点与取消结算模板请使用 `python tools/epd_dev.py init memdemo --template managed --dir <app-dir>`（源码见 [docs/examples/managed_app](../../examples/managed_app/README.md) 与 `modules/hello/hello_state.c`）。
+`epd_operation_*` 极简状态机参考见 [operation_example.c](../../examples/managed_operation/operation_example.c) 第 10～82 行（注：该文件第 91～108 行演示的是固件常驻侧 `epd_cold_state_*`，动态 `.sap` 模块不可直接编译链接）；面向动态应用的完整动态扩容、检查点与取消结算模板请使用 `python tools/epd_dev.py init memdemo --template managed --dir <app-dir>`（源码见 [docs/examples/managed_app](../../examples/managed_app/README.md)）。
 
 ```c
 /* 将字段保存在覆盖整个任务寿命的应用状态对象中 */
@@ -61,7 +61,7 @@ if (!operation_example_start(job, task, instance_gen, input, input_size, timeout
 
 ## 三、高层冷状态检查点（`epd_checkpoint_*`）
 
-跨实例卸载恢复小型业务模型（有效业务负载上限 **4,084 字节**）时，使用 `epd_checkpoint_register()` 注册 `capture`（UI 线程序列化）、`restore`（验证并恢复）与 `detach`（安全解绑释放模型引用）三个回调（完整生产用法见 `modules/hello/hello_state.c`）：
+跨实例卸载恢复小型业务模型（有效业务负载上限 **4,084 字节**）时，使用 `epd_checkpoint_register()` 注册 `capture`（UI 线程序列化）、`restore`（验证并恢复）与 `detach`（安全解绑释放模型引用）三个回调（完整参考实现见 `docs/examples/managed_app/demo_state.c`）：
 
 ```c
 epd_checkpoint_spec_t spec = {

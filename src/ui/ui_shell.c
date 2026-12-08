@@ -1316,6 +1316,11 @@ bool ui_shell_process_power(void)
         break;
     default: break;
     }
+    if (shell.power && shell.power_error != board_power_error())
+    {
+        shell.power_error = board_power_error();
+        power_text();
+    }
     return shell.power != NULL;
 }
 

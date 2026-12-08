@@ -12,9 +12,8 @@ from native_apps import select_apps, add_selected_packages
 
 usage = ('Build apps: scons -C modules APPS=<id>[,<id>] | APPS=all | APPS=none\n'
          'Explicit ids select modules/<id> with app.json, SConstruct and SConscript.\n'
-         'APPS=all selects the nine bundled applications.\n'
-         'FIRMWARE=<build directory under project, or absolute path>\n'
-         'WORDS_DICTIONARY=<file.wdb> selects the words package dictionary.\n')
+         'APPS=all selects the bundled applications.\n'
+         'FIRMWARE=<build directory under project, or absolute path>\n')
 Help(usage)
 names = select_apps(ARGUMENTS.get('APPS', ''), repo)
 if not names:
@@ -38,5 +37,5 @@ if not sdk or not nm:
 env = Environment(tools=[], ENV=dict(os.environ), build_dir=str(firmware), APP_NM=nm,
                   APP_JOBS=GetOption('num_jobs'))
 SConsignFile(str(firmware / '.sconsign-apps.dblite'))
-packages = add_selected_packages(env, sdk, repo, names, dictionary=ARGUMENTS.get('WORDS_DICTIONARY'))
+packages = add_selected_packages(env, sdk, repo, names)
 Default([node for root, nodes in packages.values() for node in nodes])

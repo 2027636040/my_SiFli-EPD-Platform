@@ -257,7 +257,6 @@ static void hero_settings_create(settings_page_t *view)
         bloom_style_card(card, BLOOM_RADIUS_CARD);
         lv_obj_set_style_border_width(card, 2, 0);
         lv_obj_set_style_border_color(card, BLOOM_COLOR_INK_PRESS, 0);
-        lv_obj_set_style_clip_corner(card, true, 0);
         lv_obj_remove_flag(card, LV_OBJ_FLAG_CLICKABLE);
         view->group_cards[g] = card;
 
@@ -268,7 +267,7 @@ static void hero_settings_create(settings_page_t *view)
             hr->row = panel_create(card, 0, 0, 1, 1);
             lv_obj_set_style_bg_opa(hr->row, LV_OPA_TRANSP, 0);
             lv_obj_set_style_border_width(hr->row, 0, 0);
-            lv_obj_set_style_radius(hr->row, 0, 0);
+            lv_obj_set_style_radius(hr->row, epd_ui_px(BLOOM_RADIUS_CARD) - 2, LV_STATE_PRESSED);
             lv_obj_set_style_bg_color(hr->row, BLOOM_COLOR_SURFACE_MID, LV_STATE_PRESSED);
             lv_obj_set_style_bg_opa(hr->row, LV_OPA_COVER, LV_STATE_PRESSED);
             lv_obj_set_style_outline_color(hr->row, BLOOM_COLOR_INK, LV_STATE_FOCUS_KEY);
@@ -378,8 +377,11 @@ static void hero_settings_layout(settings_page_t *view)
         for (unsigned r = 0; r < group_counts[g]; ++r, ++idx)
         {
             hero_row_t *hr = &view->hero_rows[idx];
-            lv_obj_set_pos(hr->row, 0, (int32_t)r * row_h);
-            lv_obj_set_size(hr->row, card_w, row_h);
+            int32_t row_inset = 2;
+            int32_t row_top = (int32_t)r * row_h + (r == 0 ? row_inset : 0);
+            int32_t row_height = row_h - (r == 0 ? row_inset : 0) - (r + 1 == group_counts[g] ? row_inset : 0);
+            lv_obj_set_pos(hr->row, row_inset, row_top);
+            lv_obj_set_size(hr->row, LV_MAX(1, card_w - 2 * row_inset), LV_MAX(1, row_height));
 
             lv_obj_set_pos(hr->badge, epd_ui_px(20), (row_h - badge_s) / 2);
             lv_obj_set_size(hr->badge, badge_s, badge_s);

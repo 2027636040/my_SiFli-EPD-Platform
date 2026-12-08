@@ -81,6 +81,11 @@ bool epd_widget_publish(const char *app_id, const char *widget_id,
         clean.items[i][EPD_WIDGET_ITEM_MAX - 1u] = '\0';
         clean.item_tags[i][EPD_WIDGET_TAG_MAX - 1u] = '\0';
     }
+    epd_widget_snapshot_t existing;
+    memset(&existing, 0, sizeof(existing));
+    if (storage_record_load(path, WIDGET_SNAP_MAGIC, WIDGET_SNAP_VERSION, &existing, sizeof(existing)) &&
+        memcmp(&existing, &clean, sizeof(clean)) == 0)
+        return true;
     if (!storage_record_save(path, WIDGET_SNAP_MAGIC, WIDGET_SNAP_VERSION, &clean, sizeof(clean)))
         return false;
     widget_bump_revision();
@@ -101,8 +106,40 @@ bool epd_widget_publish_canvas(const char *app_id, const char *widget_id,
     snprintf(tmp, sizeof(tmp), "%s.tmp", path);
     storage_lock();
     bool ok = false;
+    bool identical = false;
     if (!storage_changing() && storage_available(STORAGE_FLASH))
     {
+        int rfd = open(path, O_RDONLY, 0);
+        if (rfd >= 0)
+        {
+            widget_canvas_header_t rhdr = {0};
+            if (read(rfd, &rhdr, sizeof(rhdr)) == (int)sizeof(rhdr) &&
+                rhdr.magic == WIDGET_CANVAS_MAGIC &&
+                rhdr.width == width && rhdr.height == height && rhdr.size == (uint32_t)bytes)
+            {
+                uint8_t cmp[512];
+                size_t off = 0;
+                identical = true;
+                while (off < bytes)
+                {
+                    size_t chunk = bytes - off;
+                    if (chunk > sizeof(cmp)) chunk = sizeof(cmp);
+                    if (read(rfd, cmp, chunk) != (int)chunk ||
+                        memcmp(cmp, pixels + off, chunk) != 0)
+                    {
+                        identical = false;
+                        break;
+                    }
+                    off += chunk;
+                }
+            }
+            close(rfd);
+        }
+        if (identical)
+        {
+            storage_unlock();
+            return true;
+        }
         mkdir(STORAGE_FLASH_ROOT "/system", 0777);
         mkdir(WIDGET_DIR, 0777);
         int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0);

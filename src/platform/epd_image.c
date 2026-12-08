@@ -290,22 +290,44 @@ bool epd_image_epic_gray_transform(const uint8_t *src, unsigned src_stride,
 
     EPIC_CpltCallback prev_cb = epic->XferCpltCallback;
     void *prev_user = epic->user_data;
-    epic->XferCpltCallback = epic_gray_complete;
-    epic->user_data = &done;
-    epic->ErrorCode = 0;
 
     rt_tick_t start = rt_tick_get();
-    bool ok = false;
-    if (HAL_EPIC_BlendStartEx_IT(epic, &input_layer, 1, &output_layer) == HAL_OK)
+    /* SF32LB57x EPIC VL vertical scaler (and FSD) uses an internal 512-pixel
+     * line buffer that wraps output columns >= 512 modulo 512. Stripe wide
+     * outputs into <= 448 px columns (even, 32B-aligned for both GRAY4/GRAY8,
+     * well below 512 even after HAL_EPIC_BlendStartEx_IT's ext_x=1 clip pad). */
+    const unsigned strip_max = 448u;
+    bool ok = true;
+    for (unsigned strip_x = 0; strip_x < dst_w; strip_x += strip_max)
     {
-        while (!(cancel && cancel(context)) && epic->State != HAL_EPIC_STATE_ERROR &&
-               rt_tick_get() - start < rt_tick_from_millisecond(500))
+        unsigned strip_w = dst_w - strip_x;
+        if (strip_w > strip_max) strip_w = strip_max;
+
+        output_layer.data = dst + (out_gray4 ? (strip_x >> 1) : strip_x);
+        output_layer.width = (uint16_t)strip_w;
+        output_layer.x_offset = (int16_t)strip_x;
+
+        bool strip_ok = false;
+        /* EPIC_CommonCbk clears XferCpltCallback after every transfer; re-arm per strip. */
+        epic->XferCpltCallback = epic_gray_complete;
+        epic->user_data = &done;
+        epic->ErrorCode = 0;
+        if (HAL_EPIC_BlendStartEx_IT(epic, &input_layer, 1, &output_layer) == HAL_OK)
         {
-            if (rt_sem_take(&done, rt_tick_from_millisecond(20)) == RT_EOK)
+            while (!(cancel && cancel(context)) && epic->State != HAL_EPIC_STATE_ERROR &&
+                   rt_tick_get() - start < rt_tick_from_millisecond(500))
             {
-                ok = (epic->State == HAL_EPIC_STATE_READY && epic->ErrorCode == 0);
-                break;
+                if (rt_sem_take(&done, rt_tick_from_millisecond(20)) == RT_EOK)
+                {
+                    strip_ok = (epic->State == HAL_EPIC_STATE_READY && epic->ErrorCode == 0);
+                    break;
+                }
             }
+        }
+        if (!strip_ok)
+        {
+            ok = false;
+            break;
         }
     }
 

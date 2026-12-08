@@ -9,6 +9,7 @@
 #include "platform/epd_refresh.h"
 #include "platform/epd_keyboard_internal.h"
 #include "app_service.h"
+#include "epd_memory_manager.h"
 #include "speech_input.h"
 #include <platform/epd_app.h>
 #include <stdio.h>
@@ -398,9 +399,14 @@ static void open_input(lv_obj_t *target, bool explicit_target)
         static const epd_background_t definition = {.ui_process = process_events, .flush = flush};
         voice.owner = app_service_start("voicein", &definition, NULL);
     }
+    epd_memory_owner_t previous = epd_memory_owner_enter_trusted(EPD_MEMORY_OWNER_SYSTEM);
     if (!voice.draft) voice.draft = lv_malloc_zeroed(EPD_SPEECH_TEXT_BYTES);
     if (!voice.committed) voice.committed = lv_malloc_zeroed(EPD_SPEECH_TEXT_BYTES);
-    if (!voice.draft || !voice.committed || !voice.owner) return;
+    if (!voice.draft || !voice.committed || !voice.owner)
+    {
+        if (previous != EPD_MEMORY_OWNER_INVALID) epd_memory_owner_leave_trusted(previous);
+        return;
+    }
     if (!voice.input.active) {
         speech_input_init(&voice.input, voice.draft, EPD_SPEECH_TEXT_BYTES, commit, NULL);
         voice.committed[0] = 0;
@@ -428,11 +434,17 @@ static void open_input(lv_obj_t *target, bool explicit_target)
     lv_obj_set_style_border_color(voice.record, lv_color_hex(0x666666), LV_STATE_DISABLED);
     lv_obj_add_event_cb(voice.record, record_draw, LV_EVENT_DRAW_MAIN, NULL);
     voice.keyboard = button(voice.panel, &ui_icon_keyboard, KEYBOARD);
-    if (!epd_app_input_group(voice.panel)) { ui_voice_input_close(); return; }
+    if (!epd_app_input_group(voice.panel))
+    {
+        if (previous != EPD_MEMORY_OWNER_INVALID) epd_memory_owner_leave_trusted(previous);
+        ui_voice_input_close();
+        return;
+    }
     epd_app_input_back(voice.panel, voice.close);
     layout();
     epd_refresh_request_interaction();
     render(true);
+    if (previous != EPD_MEMORY_OWNER_INVALID) epd_memory_owner_leave_trusted(previous);
     /* The navigation microphone is the explicit recording gesture. */
     if (ready && !voice.input.active) {
         lv_obj_send_event(voice.record, LV_EVENT_CLICKED, NULL);
@@ -447,8 +459,10 @@ void ui_voice_input_close(void)
     if (voice.input.accepting) speech_input_cancel(&voice.input);
     voice.return_keyboard = false;
     if (voice.panel) {
+        epd_memory_owner_t previous = epd_memory_owner_enter_trusted(EPD_MEMORY_OWNER_SYSTEM);
         lv_obj_delete(voice.panel);
         voice.panel = NULL;
+        if (previous != EPD_MEMORY_OWNER_INVALID) epd_memory_owner_leave_trusted(previous);
         epd_refresh_request_interaction();
     }
 }

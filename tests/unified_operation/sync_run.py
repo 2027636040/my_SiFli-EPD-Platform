@@ -62,10 +62,10 @@ def host(build, selected, run):
                                   'void rt_kprintf(const char *, ...);\n', encoding='utf-8')
     sources = [HERE / 'sync_host.c', *(ROOT / 'src/platform' / name for name in
         ('epd_cold_state.c', 'epd_cold_budget.c', 'epd_cold_runtime.c')),
-        ROOT / 'src/services/app_background.c', ROOT / PRODUCTION[0], ROOT / 'modules/hello/hello_state.c',
+        ROOT / 'src/services/app_background.c', ROOT / PRODUCTION[0],
         ROOT / 'src/ui/ui_settings_store.c', ROOT / 'docs/examples/managed_operation/operation_example.c']
     includes = [build, HERE / 'stubs', HERE, ROOT / 'src', ROOT / 'src/platform', ROOT / 'src/ui',
-                ROOT / 'docs/examples/managed_operation', ROOT / 'modules/hello', ROOT / 'src/services']
+                ROOT / 'docs/examples/managed_operation', ROOT / 'src/services']
     passed = []
     for rate in (1000, 100):
         exe = build / f'sync-{rate}.exe'

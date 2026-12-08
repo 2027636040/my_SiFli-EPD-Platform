@@ -175,7 +175,7 @@ def main() -> int:
                     return False
                 return True
 
-        fa_i18n = json.loads((REPO_ROOT / "modules/hello/i18n/strings.json").read_text(encoding="utf-8"))
+        fa_i18n = json.loads((DOCS_ROOT / "examples/managed_app/i18n/strings.json").read_text(encoding="utf-8"))
         units = []
         for locale, content_dir in (("zh", "content"), ("en", "content-en")):
             root = DOCS_ROOT / content_dir

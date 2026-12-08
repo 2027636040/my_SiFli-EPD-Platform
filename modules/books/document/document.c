@@ -17,6 +17,8 @@
 #include "epd_image.h"
 #include "epd_tjpgd.h"
 #include "miniz.h"
+#include "../../../src/ui/platform/epd_gray_quantize.h"
+#include "../../../src/ui/platform/epd_gray_enhance.h"
 #endif
 #include <rthw.h>
 #include <fcntl.h>
@@ -158,7 +160,7 @@ struct document {
     bool entry_use_logged, entry_receive_logged;
     uint32_t pending_end, input_visible, input_position;
     rt_tick_t last_publish, opened_at;
-    bool readable_logged;
+    bool readable_logged, output_batch;
     int output, input, cache_result;
     uint8_t *write_buffer;
     unsigned write_used;
@@ -800,8 +802,12 @@ static void log_cleanup_pending(document_t *d, unsigned kind, int result)
 {
     if (d->cleanup_reported & kind) return;
     d->cleanup_reported |= kind;
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
     rt_kprintf("[document] cleanup_pending id=%lu kind=%u result=%d elapsed_ms=%u\n",
                (unsigned long)d->serial, kind, result, elapsed_ms(d->opened_at));
+#else
+    (void)result;
+#endif
 }
 static void log_terminal(document_t *d)
 {
@@ -811,26 +817,36 @@ static void log_terminal(document_t *d)
     int result = d->status.result;
     uint32_t end = d->status.end;
     rt_hw_interrupt_enable(key);
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
     if (emit) rt_kprintf("[document] terminal id=%lu result=%d error=%u end=%lu elapsed_ms=%u cancelled=%u\n",
         (unsigned long)d->serial, result, (unsigned)d->status.error_code,
         (unsigned long)end, elapsed_ms(d->opened_at), (unsigned)cancelled(d));
+#else
+    (void)emit; (void)result; (void)end;
+#endif
 }
 
 static void log_readable(document_t *d)
 {
     if (d->readable_logged || !d->status.end) return;
     d->readable_logged = true;
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
     rt_kprintf("[document] first_readable id=%lu elapsed_ms=%u end=%lu cache=%u\n",
                (unsigned long)d->serial, elapsed_ms(d->opened_at),
                (unsigned long)d->status.end, (unsigned)d->persistent);
+#endif
 }
 
 static bool cache_lookup(document_t *d)
 {
     rt_tick_t started = rt_tick_get();
     bool hit = d->cached && document_cache_lookup(d->cached, d->status.title, sizeof(d->status.title), &d->end);
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
     rt_kprintf("[document] cache_lookup id=%lu elapsed_ms=%u available=%u hit=%u\n",
                (unsigned long)d->serial, elapsed_ms(started), (unsigned)(d->cached != NULL), (unsigned)hit);
+#else
+    (void)started;
+#endif
     return hit;
 }
 
@@ -875,9 +891,13 @@ static bool cache_select(document_t *d, document_cache_t *cached, const char *id
 
 static void log_open(document_t *d)
 {
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
     rt_kprintf("[document] open id=%lu elapsed_ms=%u format=%u cache=%u error=%u path=%s\n",
                (unsigned long)d->serial, elapsed_ms(d->opened_at), (unsigned)d->format,
                (unsigned)d->persistent, (unsigned)open_error, d->file.path);
+#else
+    (void)d;
+#endif
 }
 
 static int cache_path_failure(document_t *d, const char *operation, const char *path, int error)
@@ -968,7 +988,7 @@ static int cache_publish(document_t *d, bool force)
     rt_tick_t now = rt_tick_get();
     uint32_t batch = d->status.end ? 8192 : 2048;
     if (d->nav_state == DOCUMENT_NAV_ACTIVE) batch = 64u * 1024u;
-    if (!force && bytes < batch && (d->nav_state == DOCUMENT_NAV_ACTIVE ||
+    if (!force && bytes < batch && (d->nav_state == DOCUMENT_NAV_ACTIVE || d->output_batch ||
         now - d->last_publish < rt_tick_from_millisecond(50))) return BOOK_OK;
     int flushed = write_flush(d);
     if (flushed != BOOK_OK) return flushed;
@@ -999,7 +1019,11 @@ static int cache_publish(document_t *d, bool force)
         if (record_work()) record_idle_inputs_release();
         bool computed = reader_compute_worker_step(worker_service);
         image_work(d);
-        if (!computed) content_work(d);
+        if (!computed && !d->converting) content_work(d);
+        /* Cooperative record reads on busy storage can exceed the 50 ms publish
+         * interval; measure the next batching window after they return so small
+         * records do not spiral into per-record fsync + reopen stalls. */
+        d->last_publish = rt_tick_get();
     }
     return BOOK_OK;
 }
@@ -1389,8 +1413,12 @@ static bool cache_open(document_t *d)
     if (d->output >= 0) d->write_buffer = allocate(DOCUMENT_IO_WINDOW);
     d->last_publish = rt_tick_get();
     storage_unlock();
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
     rt_kprintf("[document] cache_open id=%lu result=%d elapsed_ms=%u lock_ms=%u mkdir_ms=%u scan_ms=0 entries=0 removed=0 output_ms=%u attempts=%u\n",
         (unsigned long)d->serial, d->output >= 0, elapsed_ms(started), lock_ms, mkdir_ms, output_ms, attempts);
+#else
+    (void)lock_ms; (void)mkdir_ms; (void)output_ms;
+#endif
     return d->output >= 0;
 }
 
@@ -1424,8 +1452,10 @@ struct document_remote_host {
     uint32_t steps, slices;
 };
 
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
 static unsigned source_profile_ms(rt_tick_t ticks)
 { return (unsigned)((uint64_t)ticks * 1000u / RT_TICK_PER_SECOND); }
+#endif
 
 /* STEP includes its service callback; slice includes STEP. These nested wall
  * times must not be added. An in-flight callback is included in the snapshot. */
@@ -1437,6 +1467,7 @@ static void source_profile_snapshot(document_remote_host_t *h)
 }
 static void source_profile_log(document_t *d, document_source_profile_t *p, const char *event, int result)
 {
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
     rt_tick_t now = rt_tick_get(), pending_gap = p->slice_active ? 0 : now - p->slice_end;
     rt_tick_t slice = p->slice_ticks + (p->slice_active ? now - p->slice_start : 0);
     rt_tick_t step = p->step_ticks + (p->step_active ? now - p->step_start : 0);
@@ -1459,6 +1490,9 @@ static void source_profile_log(document_t *d, document_source_profile_t *p, cons
         (unsigned long)d->serial, event, (unsigned long)p->read_bytes, (unsigned long)p->write_bytes,
         (unsigned long)p->slices, (unsigned long)p->steps, source_profile_ms(p->trace_ticks), result);
     p->trace_ticks += rt_tick_get() - now;
+#else
+    (void)d; (void)p; (void)event; (void)result;
+#endif
 }
 static void source_profile_content(document_t *d, uint32_t end)
 {
@@ -1487,6 +1521,7 @@ static void source_profile_publish(document_t *d)
 
 static void log_stage_timing(const document_t *d, const epd_compute_pipe_message_t *done)
 {
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
     if (!done || done->operation != EPD_PIPE_DONE || done->values[0] != BOOK_DOCUMENT_WIRE_VERSION ||
         done->values[2] != BOOK_DOCUMENT_TIMING_MAGIC || done->values[3] != sizeof(book_document_timing_t)) return;
     book_document_timing_t t;
@@ -1499,6 +1534,9 @@ static void log_stage_timing(const document_t *d, const epd_compute_pipe_message
         (unsigned long)t.ticks[2], (unsigned long)t.calls[2],
         (unsigned long)t.ticks[3], (unsigned long)t.calls[3],
         (unsigned long)t.ticks[4], (unsigned long)t.calls[4], (unsigned long)t.saturated);
+#else
+    (void)d; (void)done;
+#endif
 }
 
 static bool resource_valid(const document_resource_t *r)
@@ -1514,7 +1552,7 @@ static bool resource_valid(const document_resource_t *r)
 #include "document_cover_fast.inc"
 #endif
 
-static int remote_output(document_remote_host_t *host, const uint8_t *data, size_t length)
+static int remote_output_events(document_remote_host_t *host, const uint8_t *data, size_t length)
 {
     document_t *d = host->document;
     size_t at = 0;
@@ -1632,6 +1670,17 @@ static int remote_output(document_remote_host_t *host, const uint8_t *data, size
         at += e.bytes;
     }
     return BOOK_OK;
+}
+
+static int remote_output(document_remote_host_t *host, const uint8_t *data, size_t length)
+{
+    document_t *d = host->document;
+    bool prev_batch = d->output_batch;
+    d->output_batch = true;
+    int rc = remote_output_events(host, data, length);
+    d->output_batch = prev_batch;
+    if (rc == BOOK_OK && !prev_batch) rc = cache_publish(d, false);
+    return rc;
 }
 
 static bool resource_path_valid(const char *path)
@@ -1897,6 +1946,7 @@ static int convert_remote_open(document_t *d)
         host->profile.enabled = !d->note && !d->metadata_only && d->nav_state != DOCUMENT_NAV_ACTIVE;
         host->profile.profile_start = host->profile.slice_end = host->profile.step_end = rt_tick_get();
     }
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
     if (!retry || status != EPD_COMPUTE_BUSY)
     rt_kprintf("[document] convert_open id=%lu result=%d elapsed_ms=%u chapter=%lu anchor=%lu skip=%lu budget=%u note=%u open_ms=%u admission_ms=%u\n",
         (unsigned long)d->serial, status, elapsed_ms(d->opened_at),
@@ -1904,6 +1954,9 @@ static int convert_remote_open(document_t *d)
         (unsigned long)d->requested.skip_utf8,
         d->note ? BOOK_DOCUMENT_NOTE_BUDGET : BOOK_DOCUMENT_DEFAULT_BUDGET, d->note != NULL,
         elapsed_ms(started), elapsed_ms(admitted));
+#else
+    (void)retry; (void)started; (void)admitted;
+#endif
     if (status == EPD_COMPUTE_BUSY && !cancelled(d)) {
         d->open_pending = true;
         unsigned elapsed = elapsed_ms(d->open_started);
@@ -1966,10 +2019,12 @@ static bool convert_finish(document_t *d, int result)
             if (r->directory) closedir(r->directory);
             storage_unlock();
         }
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
         rt_kprintf("[document] convert_done id=%lu result=%d steps=%lu slices=%lu read_bytes=%lu output_bytes=%lu elapsed_ms=%u err=%s\n",
             (unsigned long)d->serial, result, (unsigned long)host->steps, (unsigned long)host->slices,
             (unsigned long)host->read_bytes, (unsigned long)host->write_bytes, elapsed_ms(d->opened_at),
             result != BOOK_OK && d->work_error[0] ? d->work_error : "");
+#endif
         /* Preserve scalar diagnostics through the final spool flush without
          * retaining the pipe, resources, or remote allocation. */
         source_profile_snapshot(host);
@@ -1997,8 +2052,12 @@ static bool convert_finish(document_t *d, int result)
         d->output = -1;
         storage_unlock();
         epd_app_free(d->write_buffer); d->write_buffer = NULL; d->write_used = 0;
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
         rt_kprintf("[document] finalize id=%lu stage=0 saved=%u elapsed_ms=%u\n",
             (unsigned long)d->serial, result == BOOK_OK, elapsed_ms(started));
+#else
+        (void)started;
+#endif
         if (result == BOOK_OK && observing && !d->custom_resources && !cancelled(d))
         {
             finish_stage = DOCUMENT_FINISH_PREPARE;
@@ -2059,8 +2118,12 @@ static void convert_finalize(document_t *d)
     else if (stage == DOCUMENT_FINISH_COMMIT)
         saved = d->persistent = document_cache_commit(d->cached, d->status.title, d->status.end);
     if (stage == DOCUMENT_FINISH_COMMIT && saved) worker_changed();
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
     rt_kprintf("[document] finalize id=%lu stage=%u saved=%u elapsed_ms=%u\n",
         (unsigned long)d->serial, stage, saved, elapsed_ms(started));
+#else
+    (void)started;
+#endif
     d->finish_stage = !saved || stage == DOCUMENT_FINISH_COMMIT || cancelled(d) ? 0 : stage + 1;
 }
 
@@ -2173,7 +2236,7 @@ static bool conversion_wanted(document_t *d)
     if (d->note) return d->owners != 0;
     if (!flow_allows(d)) return false;
     if (note_conversion_document) return false;
-    if (d->owners && d->target_required) return true;
+    if (d->owners && (d->target_required || d->nav_requested)) return true;
     if (d->body_first && d->nav_requested) return true;
     if (d == conversion_document)
         for (document_t *p = documents; p; p = p->next)
@@ -2269,6 +2332,23 @@ static bool persistence_allowed(void)
     return !latest || latest->prefetch_enabled;
 }
 
+static void toc_ui_notify(document_t *d, unsigned before, bool done)
+{
+    if (!worker_service || !d) return;
+    unsigned after = d->toc_context ? d->toc_context->count : d->explicit_toc_count;
+    if (!done && after == before) return;
+    bool nav_wanted = d->nav_requested;
+    if (!nav_wanted && d->toc_context) {
+        rt_base_t key = rt_hw_interrupt_disable();
+        for (document_t *p = documents; p; p = p->next)
+            if (p->owners && p->nav_requested && p->toc_context == d->toc_context)
+                { nav_wanted = true; break; }
+        rt_hw_interrupt_enable(key);
+    }
+    if (nav_wanted)
+        epd_service_ui_request(worker_service, (done || before == 0) ? 0u : 100u);
+}
+
 static void convert_step_work(document_t *d)
 {
     if (!d->converting) return;
@@ -2312,14 +2392,21 @@ static void convert_step_work(document_t *d)
     if (!host || !d->pipe) { convert_finish(d, BOOK_ERROR); return; }
     if (host->terminal) { convert_finish(d, host->result); return; }
     rt_tick_t started = rt_tick_get();
+    unsigned toc_before = d->toc_context ? d->toc_context->count : d->explicit_toc_count;
     ++host->slices;
     for (unsigned i = 0; i < DOCUMENT_CONVERT_STEPS; ++i)
     {
         rt_base_t key = rt_hw_interrupt_disable();
         bool runnable = conversion_runnable(d);
         rt_hw_interrupt_enable(key);
-        if (!runnable) return;
+        if (!runnable) { toc_ui_notify(d, toc_before, false); return; }
         if (cancelled(d)) { convert_finish(d, BOOK_CANCELLED); return; }
+        /* Do not dispatch another conversion step if the remaining credit
+         * cannot safely absorb a full output batch's location/nav nodes;
+         * yield so document_worker_step() replenishes via work_prepare. */
+        if (i > 0 && d->work &&
+            epd_resource_context_reserve(EPD_MEMORY_REGION_HCPU_PSRAM, 32768u) != EPD_RESOURCE_OK)
+            break;
         ++host->steps;
         bool measure = host->profile.enabled && !host->profile.done;
         if (measure) {
@@ -2360,6 +2447,12 @@ static void convert_step_work(document_t *d)
         }
         if ((uint64_t)(rt_tick_get() - started) * 1000u >= DOCUMENT_CONVERT_MS * RT_TICK_PER_SECOND) break;
     }
+    if (d->pending_end > d->status.end && !cancelled(d) && !d->nav_pausing &&
+        d->nav_state != DOCUMENT_NAV_ACTIVE) {
+        int rc = cache_publish(d, false);
+        if (rc != BOOK_OK) { convert_finish(d, rc); return; }
+    }
+    toc_ui_notify(d, toc_before, false);
 }
 
 static void convert_step(document_t *d)
@@ -2610,10 +2703,14 @@ bool document_worker_step(epd_service_t *service)
     if (d && d == navigation) background_rounds = 0;
     worker_document = d;
     rt_hw_interrupt_enable(key);
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
     if (nav_yield)
         rt_kprintf("[document] nav_yield id=%lu target=%lu demand=%lu:%lu\n",
             (unsigned long)nav_serial, (unsigned long)body_serial,
             (unsigned long)nav_demand, (unsigned long)body_demand);
+#else
+    (void)nav_yield; (void)nav_serial; (void)body_serial; (void)nav_demand; (void)body_demand;
+#endif
     if (persist) entry_cache_queue();
     if (!d)
     {
@@ -2770,11 +2867,19 @@ bool document_worker_step(epd_service_t *service)
     if ((d->stopped && d->work_revision == work_revision && !nearby_live) || cancelled(d)) {
         finished = d->work; d->work = NULL;
     }
-    worker_document = NULL;
+    bool cleanup_done = d->cleanup_done;
     rt_hw_interrupt_enable(key);
     if (activity_entered) epd_activity_work_leave(&activity_guard);
     if (finished || nearby_idle) document_input_close(d);
     if (nearby_idle) epd_activity_work_trim(activity);
+    /* Keep worker_document pinned until all dereferences of d (and its
+     * activity handle) complete; otherwise document_service_process() can
+     * dispose d right after cleanup_work() sets d->cleanup_done = true. */
+    key = rt_hw_interrupt_disable();
+    worker_document = NULL;
+    epd_service_t *notify = cleanup_done ? worker_service : NULL;
+    rt_hw_interrupt_enable(key);
+    if (notify) epd_service_ui_request(notify, 0);
     epd_activity_work_close(finished);
     return true;
 }
@@ -3357,8 +3462,10 @@ static void cleanup_work(document_t *d)
     while (d->locations) { document_location_t *n = d->locations; d->locations = n->next; epd_app_free(n); }
     while (d->parts) { document_part_t *n = d->parts; d->parts = n->next; epd_app_free(n); }
     toc_release(d->toc_context); d->toc_context = NULL;
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
     rt_kprintf("[document] cleanup_done id=%lu elapsed_ms=%u\n",
                (unsigned long)d->serial, elapsed_ms(d->opened_at));
+#endif
     d->cleanup_done = true;
     worker_changed();
 }
@@ -3963,12 +4070,16 @@ void document_prefetch_enable(document_t *d, bool enabled)
         }
     }
     rt_hw_interrupt_enable(key);
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
     if (changed)
     {
         rt_kprintf("[document] flow id=%lu prefetch=%u suspended=%u end=%lu complete=%u\n",
             (unsigned long)d->serial, (unsigned)enabled, (unsigned)suspended, (unsigned long)d->status.end,
             (unsigned)d->status.complete);
     }
+#else
+    (void)changed;
+#endif
     /* Queue optional work in the service worker's lifetime, not the caller's
      * short-lived reader activity. The worker owns execution and admission. */
     if (changed || resumed || transferred) wake_worker();
@@ -4072,8 +4183,9 @@ static unsigned cache_inputs_release(void)
         rt_base_t key = rt_hw_interrupt_disable();
         document_t *d = documents;
         while (d && d->input < 0) d = d->next;
+        int fd = d ? d->input : -1;
         rt_hw_interrupt_enable(key);
-        if (!d || close(d->input) != 0) break;
+        if (!d || fd < 0 || close(fd) != 0) break;
         key = rt_hw_interrupt_disable();
         d->input = -1;
         d->input_position = d->input_visible = 0;
@@ -4386,8 +4498,12 @@ static bool reclaim_work(void)
     if (result)
     {
         worker_changed();
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
         rt_kprintf("[document] reclaim ticket=%lu target=%lu released=%lu available=%lu result=%d\n",
             (unsigned long)ticket, (unsigned long)target, (unsigned long)total, (unsigned long)available, result);
+#else
+        (void)total;
+#endif
         if (worker_service) epd_service_ui_request(worker_service, 0);
     }
     return true;
@@ -4477,6 +4593,7 @@ static void chapter_restore_work(document_t *d)
     rt_tick_t started = rt_tick_get(), slice = rt_tick_from_millisecond(2);
     if (!slice) slice = 1;
     uint32_t window = d->chapter_reader ? d->chapter_reader->window_start : 0;
+    unsigned toc_before = d->toc_context ? d->toc_context->count : d->explicit_toc_count;
     for (unsigned i = 0; !failed && i < 16 && d->chapter_scan < d->status.end &&
          chapter_restore_runnable(d); ++i)
     {
@@ -4545,10 +4662,14 @@ static void chapter_restore_work(document_t *d)
         d->prefetch_active = 0;
         d->prefetch_done = 0;
         rt_hw_interrupt_enable(key);
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
         rt_kprintf("[document] restore_done id=%lu result=%d scanned=%lu end=%lu elapsed_ms=%u\n",
             (unsigned long)d->serial, d->status.result, (unsigned long)d->chapter_scan,
             (unsigned long)d->status.end, elapsed_ms(d->opened_at));
+#endif
+        if (worker_service) epd_service_ui_request(worker_service, 0);
     }
+    else toc_ui_notify(d, toc_before, false);
 }
 
 /* Aligned blocks keep repeated page hints/publications from copying the same
@@ -5398,9 +5519,13 @@ static bool save_work(void)
     }
     if (entered) epd_activity_work_leave(&guard);
     epd_activity_work_close(job->work); job->work = NULL;
+#if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
     if (entry_save_job(job))
         rt_kprintf("[document] entry_persist generation=%lu bytes=%u result=%s elapsed_ms=%u\n",
             (unsigned long)job->generation, (unsigned)job->length, result, elapsed_ms(started));
+#else
+    (void)entry_save_job(job); (void)started; (void)result;
+#endif
     key = rt_hw_interrupt_disable();
     document_save_t **link = &saves;
     while (*link && *link != job) link = &(*link)->next;

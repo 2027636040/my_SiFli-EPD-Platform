@@ -320,7 +320,7 @@ const epd_background_t epd_app_background = {
 
 ## 4. Lightweight Cold-State Checkpoint (`epd_checkpoint_*`)
 
-To restore compact business state across module unloads (up to 4,084 bytes), use `platform/epd_cold_runtime.h` (see `modules/hello/hello_state.c` for a full production implementation):
+To restore compact business state across module unloads (up to 4,084 bytes), use `platform/epd_cold_runtime.h` (see `docs/examples/managed_app/demo_state.c` for a full reference implementation):
 
 ```c
 #include <string.h>
@@ -388,6 +388,6 @@ Call `if (epd_checkpoint_changed(m->handle)) { m->counter++; }` to mark a dirty 
 
 ## 5. More Complete Compilable Examples
 
-- **AI Streaming Summary + Content Board Summary + TTS Read-Aloud**: [docs/examples/ai_summary/app_main.c](../../examples/ai_summary/app_main.c)
+- **AI Streaming Summary + Service Summary + TTS Read-Aloud**: [docs/examples/ai_summary/app_main.c](../../examples/ai_summary/app_main.c)
 - **Managed Asynchronous Operations + Quota Expansion + Shared Image Decoding**: [docs/examples/managed_app/README.md](../../examples/managed_app/README.md)
 - **All Built-in & Official Application Source Code**: [Examples & Templates Source Index](/en/guides/examples/)

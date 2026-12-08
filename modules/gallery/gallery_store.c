@@ -10,8 +10,8 @@
 #define THUMB_SLOTS 128u
 #define IMAGE_SLOTS 16u
 #define CACHE_MAGIC 0x474c5232u
-#define THUMB_CACHE_VERSION 2u
-#define IMAGE_CACHE_VERSION 3u
+#define THUMB_CACHE_VERSION 3u
+#define IMAGE_CACHE_VERSION 4u
 
 static uint32_t cache_version(gallery_job_kind_t kind)
 {

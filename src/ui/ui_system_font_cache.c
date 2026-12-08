@@ -80,8 +80,12 @@ static void resource_publish(void)
     if (!state->resource.provider) return;
     if (state->published_total == state->physical &&
         state->published_reclaimable == state->reclaimable) return;
-    if (epd_resource_provider_cache_update(state->resource.provider, state->backend,
-            state->physical, state->reclaimable, 2, 0) == EPD_RESOURCE_OK)
+    epd_memory_owner_t previous = epd_memory_owner_enter_trusted(EPD_MEMORY_OWNER_SYSTEM);
+    if (previous == EPD_MEMORY_OWNER_INVALID) return;
+    int updated = epd_resource_provider_cache_update(state->resource.provider, state->backend,
+            state->physical, state->reclaimable, 2, 0);
+    epd_memory_owner_leave_trusted(previous);
+    if (updated == EPD_RESOURCE_OK)
     {
         state->published_total = state->physical;
         state->published_reclaimable = state->reclaimable;

@@ -69,7 +69,7 @@ static void on_poll_timer(lv_timer_t *timer)
 
 ## 二、受管后台服务（`epd_app_background`）
 
-需要在页面关闭后继续执行下载、定时刷新、AI 流式调用、媒体播放或向内容看板发布摘要的应用，应接入平台受管服务管理器，**禁止自行裸建不受管的 `rt_thread_create()` 线程**。
+需要在页面关闭后继续执行下载、定时刷新、AI 流式调用、媒体播放或发布平台服务摘要的应用，应接入平台受管服务管理器，**禁止自行裸建不受管的 `rt_thread_create()` 线程**。
 
 ### 1. 清单与符号导出
 
@@ -159,7 +159,7 @@ const epd_background_t epd_app_background = {
 };
 ```
 
-`run` 与 `ui_process` 至少设置一个，也可同时设置（共享服务槽位与模块引用）。完整 AI + TTS + 看板摘要的实战范例见 [docs/examples/ai_summary/app_main.c](../../examples/ai_summary/app_main.c)。
+`run` 与 `ui_process` 至少设置一个，也可同时设置（共享服务槽位与模块引用）。完整 AI + TTS + 服务摘要的实战范例见 [docs/examples/ai_summary/app_main.c](../../examples/ai_summary/app_main.c)。
 
 ### 4. 按需启动与常驻启动
 

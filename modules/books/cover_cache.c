@@ -14,7 +14,7 @@
 #include <string.h>
 
 #define COVER_MAGIC 0x43544842u
-#define COVER_VERSION 2u
+#define COVER_VERSION 3u
 #define COVER_SLOTS 27u
 #define COVER_PROBES 8u
 #define COVER_CHUNK 4096u

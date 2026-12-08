@@ -46,7 +46,7 @@ typedef struct {
 
 void *audio_stream_memory_begin(void)
 {
-    epd_activity_work_t *work = epd_activity_work_open(256u * 1024u, 8192u);
+    epd_activity_work_t *work = epd_activity_work_open(576u * 1024u, 8192u);
     if (!work) return NULL;
     epd_activity_guard_t guard;
     if (!epd_activity_work_enter_trusted(work, &guard)) { epd_activity_work_close(work); return NULL; }
@@ -103,7 +103,20 @@ void *audio_device_memory_reserve(void *key, const size_t *allocations, size_t c
     size_t sram = count ? 0u : 32u * 1024u;
     for (size_t i = 0; i < count; ++i) sram += epd_app_allocation_peak(allocations[i]);
     device_activity_t *entry = device_memory_find(key, true, sram);
-    if (!entry || !epd_activity_work_replenish_to(entry->work, 32u * 1024u, sram)) return NULL;
+    if (!entry) {
+#if defined(EPD_DEBUG_CONSOLE)
+        rt_kprintf("[audio_dev_mem] find/open failed key=%p sram=%lu count=%u enter=%u\n",
+            key, (unsigned long)sram, (unsigned)count, (unsigned)enter);
+#endif
+        return NULL;
+    }
+    if (!epd_activity_work_replenish_to(entry->work, 32u * 1024u, sram)) {
+#if defined(EPD_DEBUG_CONSOLE)
+        rt_kprintf("[audio_dev_mem] replenish failed key=%p sram=%lu count=%u enter=%u\n",
+            key, (unsigned long)sram, (unsigned)count, (unsigned)enter);
+#endif
+        return NULL;
+    }
     if (enter)
     {
         if (!epd_activity_work_enter_trusted(entry->work, &entry->guard)) return NULL;

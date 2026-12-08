@@ -1,0 +1,14 @@
+{
+  "abi": 2,
+  "id": "store",
+  "name": "应用商店",
+  "default_locale": "zh_cn",
+  "localized_names": {
+    "zh_cn": "应用商店",
+    "en_us": "App Store"
+  },
+  "version": 4,
+  "data_version": 1,
+  "background": true,
+  "settings": true
+}

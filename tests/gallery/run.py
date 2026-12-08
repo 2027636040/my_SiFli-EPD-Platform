@@ -16,7 +16,7 @@ compiler,env=cc.compiler_environment(None)
 header=(ROOT/'modules/gallery/gallery.h').read_text(encoding='utf-8-sig')
 (OUT/'types.inc').write_text(header[header.index('#define GALLERY_ROWS'):header.index('typedef raster_decoder_t')],encoding='utf-8')
 raster=(ROOT/'modules/common/image/raster.h').read_text(encoding='utf-8')
-(OUT/'raster_types.inc').write_text('#include "epd_gray_quantize.h"\n'+raster[raster.index('typedef struct'):raster.index('typedef enum')]+'''\nint gallery_file_open(const char *, int, uint32_t);
+(OUT/'raster_types.inc').write_text('#include "epd_gray_quantize.h"\n#include "epd_gray_enhance.h"\n'+raster[raster.index('typedef struct'):raster.index('typedef enum')]+'''\nint gallery_file_open(const char *, int, uint32_t);
 bool gallery_file_close(int);
 bool gallery_file_io(int,void*,size_t,bool,uint32_t,uint32_t);
 uint32_t gallery_submit_page(gallery_job_kind_t,const char*,unsigned,bool,const char*);

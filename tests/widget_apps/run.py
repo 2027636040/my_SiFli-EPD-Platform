@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Direct-compile host tests for epd_widget_store, words (FSRS+learning), weather_retry, and calendar model/store."""
+"""Direct-compile host tests for epd_widget_store, weather_retry, and calendar model/store."""
 import importlib.util
 import os
 from pathlib import Path
@@ -131,15 +131,13 @@ def main():
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(content, encoding="utf-8")
 
-        # 1. epd_widget_store + words (FSRS-6 & learning) + weather_retry
+        # 1. epd_widget_store + weather_retry
         compile_and_run(
             cc, env, build, "widget_apps",
-            includes=[build, ROOT / "src/ui", ROOT / "modules/words/core", ROOT / "modules/weather"],
+            includes=[build, ROOT / "src/ui", ROOT / "modules/weather"],
             sources=[
                 HERE / "host.c",
                 ROOT / "src/ui/platform/epd_widget_store.c",
-                ROOT / "modules/words/core/words_fsrs.c",
-                ROOT / "modules/words/core/words_learning.c",
                 ROOT / "modules/weather/weather_retry.c",
             ],
         )

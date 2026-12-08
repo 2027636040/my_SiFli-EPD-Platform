@@ -7,6 +7,10 @@
 #include <sifli_resample.h>
 #include <rtm.h>
 #include <string.h>
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
+#include <finsh.h>
+#include <rthw.h>
+#endif
 
 #ifndef SOFTWARE_TX_MIX_ENABLE
 #define SOFTWARE_TX_MIX_ENABLE 0
@@ -45,8 +49,89 @@ struct epd_pcm_output
     const void *pending_source;
     uint32_t pending_length;
     uint32_t drain_phase, silence_bytes, padding_bytes, settle_until;
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
+    rt_tick_t last_write_tick;
+#endif
     int16_t pcm[PCM_BLOCK_SAMPLES * 2];
 };
+
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
+typedef struct
+{
+    uint32_t active;
+    uint32_t opens;
+    uint32_t closes;
+    uint32_t writes;
+    uint32_t bytes;
+    uint32_t errs;
+    uint32_t underrun;
+    uint32_t underrun_raw;
+    uint32_t half;
+    uint32_t susp;
+    uint32_t res;
+    uint32_t closed;
+    uint32_t max_gap_ms;
+    uint32_t gap_gt50ms;
+    uint32_t gap_gt100ms;
+    uint32_t last_rate;
+    uint32_t last_ch;
+    uint32_t last_a2dp;
+    uint32_t spk_ur_base;
+} pcm_audio_stats_t;
+
+static pcm_audio_stats_t pcm_audio_stats;
+
+static void pcm_stats_on_callback(epd_pcm_output_t *output, audio_server_callback_cmt_t command)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    if (command == as_callback_cmd_cache_empty)
+    {
+        pcm_audio_stats.underrun_raw++;
+        if (output && !output->draining_write && output->wrote && !output->reopening && !output->suspended)
+            pcm_audio_stats.underrun++;
+    }
+    else if (command == as_callback_cmd_cache_half_empty) pcm_audio_stats.half++;
+    else if (command == as_callback_cmd_suspended)
+    {
+        pcm_audio_stats.susp++;
+        if (output) output->last_write_tick = 0;
+    }
+    else if (command == as_callback_cmd_resumed)
+    {
+        pcm_audio_stats.res++;
+        if (output) output->last_write_tick = 0;
+    }
+    else if (command == as_callback_cmd_closed) pcm_audio_stats.closed++;
+    rt_hw_interrupt_enable(level);
+}
+
+static void pcm_stats_on_write(epd_pcm_output_t *output, int result)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    if (result > 0)
+    {
+        pcm_audio_stats.writes++;
+        pcm_audio_stats.bytes += (uint32_t)result;
+        if (output && !output->draining_write)
+        {
+            rt_tick_t now = rt_tick_get();
+            if (output->last_write_tick != 0)
+            {
+                uint32_t gap_ms = (uint32_t)(((uint64_t)(rt_tick_t)(now - output->last_write_tick) * 1000u) / RT_TICK_PER_SECOND);
+                if (gap_ms > pcm_audio_stats.max_gap_ms) pcm_audio_stats.max_gap_ms = gap_ms;
+                if (gap_ms >= 50u) pcm_audio_stats.gap_gt50ms++;
+                if (gap_ms >= 100u) pcm_audio_stats.gap_gt100ms++;
+            }
+            output->last_write_tick = now;
+        }
+    }
+    else if (result < 0)
+    {
+        pcm_audio_stats.errs++;
+    }
+    rt_hw_interrupt_enable(level);
+}
+#endif
 
 static void cache_format(epd_pcm_output_t *output)
 {
@@ -64,6 +149,9 @@ static int client_callback(audio_server_callback_cmt_t command, void *data,
     uint32_t reserved)
 {
     epd_pcm_output_t *output = data;
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
+    pcm_stats_on_callback(output, command);
+#endif
     if (command == as_callback_cmd_suspended) output->suspended = true;
     if (command == as_callback_cmd_resumed) output->suspended = false;
     if (command == as_callback_cmd_closed) output->lost = true;
@@ -86,7 +174,18 @@ static int open_client(epd_pcm_output_t *output)
     parameters.write_samplerate = convert_a2dp ? A2DP_RATE : output->rate;
     parameters.write_bits_per_sample = 16;
     parameters.write_channnel_num = convert_a2dp ? 2 : (a2dp ? output->channels : 1);
-    parameters.write_cache_size = output->controlled ? 2048u : PCM_CACHE_BYTES;
+    uint32_t cache_bytes = output->controlled ? 2048u : PCM_CACHE_BYTES;
+    if (!output->controlled && output->type == AUDIO_TYPE_LOCAL_MUSIC)
+    {
+        /* Target ~800 ms cushion on both mono speaker and stereo A2DP; in SOFTWARE_TX_MIX_ENABLE
+         * audio_server scales by 96000/rate. Stereo A2DP consumes twice as many bytes/sec. */
+        uint32_t music_cache = a2dp ? ((output->rate * 3u) / 2u) : ((output->rate * 3u) / 4u);
+        uint32_t max_cache = a2dp ? 73728u : 36864u;
+        if (music_cache < PCM_CACHE_BYTES) music_cache = PCM_CACHE_BYTES;
+        if (music_cache > max_cache) music_cache = max_cache;
+        cache_bytes = music_cache;
+    }
+    parameters.write_cache_size = cache_bytes;
     output->client = output->controlled ?
         audio_open2(output->type, AUDIO_TX, &parameters, client_callback, output,
                     a2dp ? AUDIO_DEVICE_A2DP_SINK : AUDIO_DEVICE_SPEAKER) :
@@ -108,7 +207,8 @@ static epd_pcm_output_t *create_output(audio_type_t type, uint32_t rate,
     rt_uint32_t callback_context = 0;
     if (callback && audio_callback_context_capture(&callback_context) != RT_EOK) return NULL;
 #endif
-    epd_activity_work_t *work = epd_activity_work_open(32u * 1024u, 4096u);
+    size_t psram_credit = (!controlled && type == AUDIO_TYPE_LOCAL_MUSIC) ? (192u * 1024u) : (32u * 1024u);
+    epd_activity_work_t *work = epd_activity_work_open(psram_credit, 4096u);
     if (!work) goto release_callback;
     epd_activity_guard_t guard;
     if (!epd_activity_work_enter(work, &guard)) {
@@ -136,6 +236,17 @@ static epd_pcm_output_t *create_output(audio_type_t type, uint32_t rate,
         goto release_callback;
     }
     epd_activity_work_leave(&guard);
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
+    {
+        rt_base_t level = rt_hw_interrupt_disable();
+        pcm_audio_stats.active++;
+        pcm_audio_stats.opens++;
+        pcm_audio_stats.last_rate = output->rate;
+        pcm_audio_stats.last_ch = output->channels;
+        pcm_audio_stats.last_a2dp = output->a2dp ? 1u : 0u;
+        rt_hw_interrupt_enable(level);
+    }
+#endif
     return output;
 release_callback:
 #ifdef RT_USING_THREAD_MEM_CONTEXT
@@ -370,6 +481,9 @@ int epd_pcm_output_write(epd_pcm_output_t *output, const void *pcm, uint32_t byt
     epd_activity_guard_t guard;
     if (!epd_activity_work_enter(output->memory_work, &guard)) return -4;
     int result = write_output(output, pcm, bytes);
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
+    pcm_stats_on_write(output, result);
+#endif
     epd_activity_work_leave(&guard);
     return result;
 }
@@ -422,6 +536,7 @@ int epd_pcm_output_drain_step(epd_pcm_output_t *output, uint32_t now_ms)
         output->settle_until = now_ms + (cached * 1000u + bytes_per_second - 1u) / bytes_per_second +
             (output->a2dp ? EPD_PCM_A2DP_PIPELINE_MS : EPD_PCM_SPEAKER_PIPELINE_MS);
 #endif
+        audio_server_set_speaker_tx_draining();
         output->drain_phase = 3;
     }
     if ((int32_t)(now_ms - output->settle_until) < 0) return 0;
@@ -437,6 +552,12 @@ uint32_t epd_pcm_output_cached_ms(epd_pcm_output_t *output)
     return milliseconds;
 }
 
+void epd_pcm_output_set_draining(epd_pcm_output_t *output)
+{
+    if (!output || !output->client || output->a2dp) return;
+    audio_server_set_speaker_tx_draining();
+}
+
 int epd_pcm_output_close(epd_pcm_output_t *output)
 {
     if (!output) return 0;
@@ -449,12 +570,64 @@ int epd_pcm_output_close(epd_pcm_output_t *output)
     epd_activity_work_t *work = output->memory_work;
     epd_app_free(output);
     epd_activity_work_close(work);
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
+    {
+        rt_base_t level = rt_hw_interrupt_disable();
+        if (pcm_audio_stats.active > 0u) pcm_audio_stats.active--;
+        pcm_audio_stats.closes++;
+        rt_hw_interrupt_enable(level);
+    }
+#endif
     return 0;
 }
+
+bool epd_audio_is_active(void)
+{
+    return audio_server_is_tx_active();
+}
+
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
+static void epd_audio_stats(int argc, char **argv)
+{
+    uint32_t cur_spk_ur = audio_server_get_speaker_tx_empty_total();
+    rt_base_t level = rt_hw_interrupt_disable();
+    pcm_audio_stats_t s = pcm_audio_stats;
+    uint32_t spk_ur = cur_spk_ur - s.spk_ur_base;
+    if (argc >= 2 && !strcmp(argv[1], "reset"))
+    {
+        uint32_t active = pcm_audio_stats.active;
+        uint32_t rate = pcm_audio_stats.last_rate;
+        uint32_t ch = pcm_audio_stats.last_ch;
+        uint32_t a2dp = pcm_audio_stats.last_a2dp;
+        memset(&pcm_audio_stats, 0, sizeof(pcm_audio_stats));
+        pcm_audio_stats.active = active;
+        pcm_audio_stats.last_rate = rate;
+        pcm_audio_stats.last_ch = ch;
+        pcm_audio_stats.last_a2dp = a2dp;
+        pcm_audio_stats.spk_ur_base = cur_spk_ur;
+    }
+    rt_hw_interrupt_enable(level);
+    rt_kprintf("epd_audio_stats active=%lu opens=%lu closes=%lu writes=%lu bytes=%lu errs=%lu underrun=%lu underrun_raw=%lu half=%lu susp=%lu res=%lu closed=%lu max_gap_ms=%lu gap50=%lu gap100=%lu rate=%lu ch=%lu a2dp=%lu spk_ur=%lu\n",
+               (unsigned long)s.active, (unsigned long)s.opens, (unsigned long)s.closes,
+               (unsigned long)s.writes, (unsigned long)s.bytes, (unsigned long)s.errs,
+               (unsigned long)s.underrun, (unsigned long)s.underrun_raw,
+               (unsigned long)s.half, (unsigned long)s.susp, (unsigned long)s.res,
+               (unsigned long)s.closed, (unsigned long)s.max_gap_ms,
+               (unsigned long)s.gap_gt50ms, (unsigned long)s.gap_gt100ms,
+               (unsigned long)s.last_rate, (unsigned long)s.last_ch, (unsigned long)s.last_a2dp,
+               (unsigned long)spk_ur);
+}
+MSH_CMD_EXPORT(epd_audio_stats, show or reset PCM audio underrun and gap statistics);
+#endif
 
 RTM_EXPORT(epd_pcm_output_open);
 RTM_EXPORT(epd_pcm_output_open_channels);
 RTM_EXPORT(epd_pcm_output_write);
 RTM_EXPORT(epd_pcm_output_cached_ms);
+RTM_EXPORT(epd_pcm_output_set_draining);
 RTM_EXPORT(epd_pcm_output_close);
+RTM_EXPORT(epd_audio_is_active);
+#else
+#include "epd_pcm_output.h"
+bool epd_audio_is_active(void) { return false; }
 #endif

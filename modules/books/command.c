@@ -39,7 +39,8 @@ static void command_finish(const char *result)
 static void command_post(books_request_t command, unsigned argument)
 {
     rt_base_t level = rt_hw_interrupt_disable();
-    bool busy = request.command != CMD_NONE;
+    bool busy = request.command != CMD_NONE &&
+        !(command == CMD_BACK && request.command == CMD_TOC);
     if (!busy)
     {
         request.argument = argument;

@@ -47,7 +47,6 @@
     "home_widget_books_empty": {"zh_cn": "点击打开书架开始阅读", "en_us": "Tap to open Bookshelf"},
     "home_widget_calendr": {"zh_cn": "今日日程", "en_us": "Calendar"},
     "home_widget_music": {"zh_cn": "音乐播放", "en_us": "Music"},
-    "home_widget_words": {"zh_cn": "每日背词", "en_us": "Words"},
     "home_widget_notes": {"zh_cn": "便签速记", "en_us": "Notes"},
     "home_widget_tap_open": {"zh_cn": "点击打开应用更新", "en_us": "Tap app to update"},
     "home_widget_card_unmounted": {"zh_cn": "未插入 TF 卡", "en_us": "TF card removed"}

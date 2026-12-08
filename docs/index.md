@@ -37,7 +37,7 @@ journeys:
     link: /reference/api-index/
   - badge: 设备用户与测试
     title: 真机操作、网页管理与官方应用
-    description: 了解设备按键与手势、Web Portal 传书装应用、内容看板导入导出与 TF 卡固件更新流程。
+    description: 了解设备按键与手势、Web Portal 传书装应用、应用商店下载与 TF 卡固件更新流程。
     cta: 阅读设备手册
     link: /getting-started/user/user-guide/
 sections:

@@ -290,6 +290,16 @@ static void board_touch_resume(void)
     touch_resume_result = result;
 }
 
+bool board_pm_exit_sleep_for_shutdown(void)
+{
+    if (!initialized) return false;
+    rt_base_t level = rt_hw_interrupt_disable();
+    rt_pm_policy_register(1, normal_policy);
+    system_sleep = foreground_standby = false;
+    rt_hw_interrupt_enable(level);
+    return true;
+}
+
 bool board_pm_set_system_sleep(bool enabled)
 {
     if (!initialized) return false;
@@ -392,6 +402,7 @@ MSH_CMD_EXPORT(epd_touch_test, Touch test);
 void board_pm_init(void) {}
 bool board_pm_available(void) { return false; }
 bool board_pm_set_system_sleep(bool enabled) { return !enabled; }
+bool board_pm_exit_sleep_for_shutdown(void) { return true; }
 bool board_pm_set_foreground_standby(bool enabled) { (void)enabled; return false; }
 rt_err_t board_pm_touch_resume_result(void) { return RT_EOK; }
 bool board_pm_display_idle(void) { return false; }

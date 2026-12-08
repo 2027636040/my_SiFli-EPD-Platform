@@ -37,19 +37,17 @@ python tools/build_app_sdk.py `
 
 ## Step 1: Initialize an App Project from a Template
 
-Run `epd_dev.py init` inside the extracted `epd-app-sdk` directory (or the platform repository root). Four official templates are available:
+Run `epd_dev.py init` inside the extracted `epd-app-sdk` directory (or the platform repository root). Two official templates are available:
 
 | `--template` | Included Capabilities | Best Suited For |
 | --- | --- | --- |
-| `hello` (default) | UI scaling, tap counter, subpage back navigation, multilingual strings, and Cold-State Checkpoint recovery | First project, lightweight interactive apps |
-| `cfgdemo` | Managed async operations and `storage_record` persistence | Configuration and structured record I/O apps |
-| `managed` | Shared images, managed async tasks, dynamic quota expansion, and cancellation settlement | Compute-heavy async and media apps |
-| `ai` | Streaming AI summary using device-managed credentials (the app stores no API key), Content Board digest publishing, and TTS read-aloud | AI and speech integration apps |
+| `managed` (default) | Shared images, managed async tasks, dynamic quota expansion, Cold-State Checkpoint recovery, and cancellation settlement | General, compute-heavy async, and media apps |
+| `ai` | Streaming AI summary using device-managed credentials (the app stores no API key), platform service summary publishing, and TTS read-aloud | AI and speech integration apps |
 
 Create an app with ID `myapp` (IDs must be 1–7 lowercase ASCII letters, digits, or underscores, and must not use the reserved names `all` / `none` / `Main` / `settings` / `files` / `portal`):
 
 ```powershell
-python tools/epd_dev.py init myapp --template hello --name "My App" --dir "C:/work/my app"
+python tools/epd_dev.py init myapp --template managed --name "Demo App" --dir "C:/work/my app"
 ```
 
 The command copies the template sources, rewrites `app.json` and identifiers such as `EPD_APP_DEFINE("myapp")` consistently, and prints a structured JSON summary.
@@ -103,8 +101,8 @@ python tools/epd_dev.py push "C:/work/my app/output/myapp.sap" `
 
 ## Step 4: Verify on the Device and Inspect Logs
 
-1. If you installed the app to the TF Card Volume, confirm loading TF card apps on the device on initial card insertion or handoff, then tap **My App** on the home screen to launch it.
-2. Tap the **Count a tap** button to verify tap counting and display refresh, and tap **Open detail page** to verify subpage transitions and the top-left back button.
+1. If you installed the app to the TF Card Volume, confirm loading TF card apps on the device on initial card insertion or handoff, then tap **Demo App** on the home screen to launch it.
+2. Tap the UI buttons to verify managed tasks, state updates, and the top-left back button.
 3. To stream UART logs without accidentally resetting the board, or to query installed app versions on the device:
 
 ```powershell

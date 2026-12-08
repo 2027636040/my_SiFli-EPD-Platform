@@ -46,15 +46,15 @@ Get-Command python,scons,arm-none-eabi-gcc,sftool
 $env:SIFLI_SDK
 ```
 
-## 二、编译带触摸示例的首次固件
+## 二、编译带预装应用的首次固件
 
 从仓库根目录运行：
 
 ```powershell
-scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=../boards PREINSTALL=hello STORAGE_IMAGE=1 -j8
+scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=../boards PREINSTALL=store STORAGE_IMAGE=1 -j8
 ```
 
-- `PREINSTALL=hello` 会同步编译触摸示例（`app-packages/hello.sap`）并将其预装到内部文件系统镜像 `fs_root.bin`。
+- `PREINSTALL=store` 会同步编译应用商店（`app-packages/store.sap`）并将其预装到内部文件系统镜像 `fs_root.bin`（如需一次性预装全部 8 个官方应用，可传 `PREINSTALL=books,weather,ai_demo,calendr,gallery,music,notes,store`）。
 - `STORAGE_IMAGE=1` 将 `fs_root.bin` 加入本次下载清单，**烧录后会覆盖设备内部文件系统**（TF 卡内容不受影响）。后续仅更新固件而保留用户数据时，请省略 `STORAGE_IMAGE=1`。
 - 若需在开发期间使用交互式串口控制台（运行态空闲采用 `IDLE` 保持 UART RX 在线，并开启 `EPD_DEBUG_CONSOLE` 门控的平台 MSH 调试命令），请在命令中追加 `TEST_DEBUG=1`；各变体区别见 [构建配置与分区表](../build/build-configuration.md#二构建变体矩阵)。
 
@@ -101,7 +101,7 @@ python tools/epd_dev.py logs --port COM9 --filter epd_boot --timeout 15
    epd_boot: target=sf32lb57-epd-gyd7n6_hcpu variant=release abi=2 build_id=<hash> boot_session=<hex8>
    ```
    （若使用了默认 `release` 变体，设备在运行态普通空闲时会进入 `LIGHT` 睡眠并屏蔽 UART RX 中断；如需在串口持续交互输入 MSH 命令，请使用 `TEST_DEBUG=1` 变体。）
-2. **核对桌面与示例应用**：墨水屏显示主桌面，找到 **触摸示例**（英文界面为 **Touch Demo**）点击进入；操作 **点击计数**（`Count a tap`）与 **进入子页面**（`Open detail page`）按钮，确认计数刷新与左上角返回按钮正常工作。
+2. **核对桌面与预装应用**：墨水屏显示主桌面，找到 **应用商店**（英文界面为 **App Store**）点击进入，确认页面渲染与左上角返回按钮正常工作。
 3. **核对 TF 卡应用机制**：插入 TF 卡后，系统在解锁桌面提示确认加载卡内应用，确认后 TF 应用入口才会显示在桌面。
 
 ## 下一步

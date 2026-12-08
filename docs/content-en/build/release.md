@@ -13,12 +13,12 @@ From the platform repository root with the SiFli-SDK environment activated, buil
 
 ```powershell
 scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=../boards `
-  PREINSTALL=books,weather,ai_demo,board,calendr,gallery,music,notes `
+  PREINSTALL=books,weather,ai_demo,calendr,gallery,music,notes,store `
   STORAGE_IMAGE=1 -j8
 ```
 
-- The eight-app factory preinstall set covers Bookshelf, Weather, AI Chat, Content Board, Calendar, Gallery, Music, and Notes, and its combined footprint must fit within the `4.375 MiB` LittleFS Internal Flash Volume budget.
-- If you also distribute optional standalone apps alongside the release (such as `words` or `hello`), include them via `APPS=` and archive both `app-packages/<id>.sap` and `modules/<id>/output/<id>.so.nostrip`.
+- The eight-app factory preinstall set covers Bookshelf, Weather, AI Chat, Calendar, Gallery, Music, Notes, and App Store, and its combined footprint must fit within the `4.375 MiB` LittleFS Internal Flash Volume budget.
+- If you also distribute standalone apps alongside the release, build them via `APPS=` or the standalone `epd-app-sdk` and archive both `<id>.sap` and `<id>.so.nostrip`.
 
 ## 2. Generating Release Deliverables in One Command (`tools/build_release.py`)
 
@@ -35,7 +35,7 @@ The output directory contains the following standard release deliverables:
 | Deliverable | Contents & Purpose |
 | --- | --- |
 | `epd-firmware-<board>.zip` | Self-contained firmware distribution archive: partition binaries verified against required core images and all `ptab.json` ceilings (including `waveform/epd_waveform.bin` automatically collected per board and normalized to forward-slash `/` relative paths), `sftool_param.json` with `verify: true` enforced (full factory flash; `fs_root.bin` is bundled only when referenced by `sftool_param.json`), **`sftool_param_preserve_data.json`** with `fs_root.bin` stripped (data-preserving upgrade), `app-profile.json`, `epd_app_profile.h`, and `release-manifest.json` (carrying the `has_factory_fs_image` flag). |
-| `epd-app-sdk-<board>.zip` | Paired Portable App SDK for external developers (generated via `tools/build_app_sdk.py`): contains `firmware/` (`exports.json`, `app-profile.json`, `rtconfig.h`, `cconfig.h`, `ptab.h`, `custom_mem_map.h`, `rtua.py`, `epd_app_profile.h`), mirrored public headers under `include/`, `tools/` (including `epd_dev.py` and `check_community_sap.py`), `templates/{hello,cfgdemo,managed,ai}`, `docs/{api-index.json,app.schema.json,AGENTS.md}`, and `sdk-manifest.json`. |
+| `epd-app-sdk-<board>.zip` | Paired Portable App SDK for external developers (generated via `tools/build_app_sdk.py`): contains `firmware/` (`exports.json`, `app-profile.json`, `rtconfig.h`, `cconfig.h`, `ptab.h`, `custom_mem_map.h`, `rtua.py`, `epd_app_profile.h`), mirrored public headers under `include/`, `tools/` (including `epd_dev.py` and `check_community_sap.py`), `templates/{managed,ai}`, `docs/{api-index.json,app.schema.json,AGENTS.md}`, and `sdk-manifest.json`. |
 | `release-manifest.json` | Top-level release manifest recording `board`, `build_id`, `platform_commit`, `sdk_commit`, flash address/byte size/ceiling/SHA-256 for every image, and SHA-256 digests of both ZIP bundles. |
 
 ::: tip Generating the Portable App SDK Standalone

@@ -30,7 +30,7 @@ All public interfaces below are exported to dynamic modules via `RTM_EXPORT` (no
 
 ## 2. Basic Managed Asynchronous Operation Pattern
 
-For a minimal `epd_operation_*` state-machine reference, inspect lines 10–82 of [operation_example.c](../../examples/managed_operation/operation_example.c) (note: lines 91–108 of that file demonstrate firmware-resident `epd_cold_state_*` calls that dynamic `.sap` modules cannot compile or link directly). For a full Dynamic App template covering dynamic Resource Admission upgrades, Cold-State Checkpoints, and cancellation settlement, run `python tools/epd_dev.py init memdemo --template managed --dir <app-dir>` (source: [docs/examples/managed_app](../../examples/managed_app/README.md) and `modules/hello/hello_state.c`).
+For a minimal `epd_operation_*` state-machine reference, inspect lines 10–82 of [operation_example.c](../../examples/managed_operation/operation_example.c) (note: lines 91–108 of that file demonstrate firmware-resident `epd_cold_state_*` calls that dynamic `.sap` modules cannot compile or link directly). For a full Dynamic App template covering dynamic Resource Admission upgrades, Cold-State Checkpoints, and cancellation settlement, run `python tools/epd_dev.py init memdemo --template managed --dir <app-dir>` (source: [docs/examples/managed_app](../../examples/managed_app/README.md)).
 
 ```c
 /* Store handles inside an application-scoped state object outliving the entire task */
@@ -61,7 +61,7 @@ if (!operation_example_start(job, task, instance_gen, input, input_size, timeout
 
 ## 3. High-Level Cold-State Checkpoints (`epd_checkpoint_*`)
 
-To restore a compact business model across instance unloads (maximum effective payload **4,084 bytes**), call `epd_checkpoint_register()` to register three callbacks—`capture` (serialize on the UI thread), `restore` (validate and restore), and `detach` (safely unbind and release model references)—as demonstrated in production by `modules/hello/hello_state.c`:
+To restore a compact business model across instance unloads (maximum effective payload **4,084 bytes**), call `epd_checkpoint_register()` to register three callbacks—`capture` (serialize on the UI thread), `restore` (validate and restore), and `detach` (safely unbind and release model references)—as demonstrated in `docs/examples/managed_app/demo_state.c`:
 
 ```c
 epd_checkpoint_spec_t spec = {

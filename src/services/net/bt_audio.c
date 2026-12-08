@@ -326,7 +326,7 @@ void bt_audio_poll_volume(void)
             apply_a2dp_volume_mode();
             return;
         }
-        if (dirty && app->avrcp_inst.abs_volume_pending == 0)
+        if (dirty && app->avrcp_inst.conn[idx].abs_volume_pending == 0)
             push_avrcp_volume(true);
     }
 #endif
@@ -483,32 +483,37 @@ void bt_audio_handle_event(uint16_t type, uint16_t event,
                 push_avrcp_volume(true);
             }
         }
-        else if (event == BT_NOTIFY_AVRCP_ABSOLUTE_VOLUME && data && size >= sizeof(uint8_t))
+        else if (event == BT_NOTIFY_AVRCP_ABSOLUTE_VOLUME && data && size >= sizeof(bt_volume_set_t))
         {
-            bool notify = false;
-            bool switched = false;
-            rt_base_t level = rt_hw_interrupt_disable();
-            if (headset.connected && avrcp_connected &&
-                !memcmp(audio_peer, avrcp_peer, sizeof(audio_peer)))
+            const bt_volume_set_t *vol = (const void *)data;
+            if (vol->mode == BT_VOLUME_MEDIA)
             {
-                uint8_t max_lvl = local_max_level ? local_max_level : 15u;
-                uint8_t reported = data[0];
-                if (reported > max_lvl) reported = max_lvl;
-                if (!abs_vol_active)
+                bool notify = false;
+                bool switched = false;
+                rt_base_t level = rt_hw_interrupt_disable();
+                if (headset.connected && avrcp_connected &&
+                    !memcmp(audio_peer, avrcp_peer, sizeof(audio_peer)) &&
+                    !memcmp(avrcp_peer, vol->mac.addr, sizeof(avrcp_peer)))
                 {
-                    abs_vol_active = true;
-                    switched = true;
+                    uint8_t max_lvl = local_max_level ? local_max_level : 15u;
+                    uint8_t reported = vol->volume.media_volume;
+                    if (reported > max_lvl) reported = max_lvl;
+                    if (!abs_vol_active)
+                    {
+                        abs_vol_active = true;
+                        switched = true;
+                    }
+                    if (reported != (local_muted ? 0u : local_media_level))
+                    {
+                        remote_vol_level = reported;
+                        remote_vol_pending = true;
+                        notify = true;
+                    }
                 }
-                if (reported != (local_muted ? 0u : local_media_level))
-                {
-                    remote_vol_level = reported;
-                    remote_vol_pending = true;
-                    notify = true;
-                }
+                rt_hw_interrupt_enable(level);
+                if (switched) apply_a2dp_volume_mode();
+                if (notify) ui_app_status_changed();
             }
-            rt_hw_interrupt_enable(level);
-            if (switched) apply_a2dp_volume_mode();
-            if (notify) ui_app_status_changed();
         }
     }
 #ifdef CFG_HFP_AG

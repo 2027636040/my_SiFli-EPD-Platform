@@ -1,7 +1,17 @@
+import os
 from building import *
 
 cwd = GetCurrentDir()
-src = Glob('reference57/*.c') + [cwd + '/epd_waveform_bin_reader_port.c']
-group = DefineGroup('EPD', src, depend=['LCD_USING_EPD_E0470A03_V10_57'], CPPPATH=[cwd])
+sdk_wave_dir = os.path.abspath(os.path.join(
+    cwd, '..', '..', '..', 'SiFli-SDK', 'customer', 'peripherals', 'display', 'epd_e0470a03', 'waveform'
+))
+src = (Glob('reference57/*.c') + Glob('gyd7n6/*.c')
+       + Glob('timing/epd_e0470a03_timing.c')
+       + Glob('epd_waveform_bin_reader_port.c'))
+CPPPATH = [cwd, cwd + '/timing', sdk_wave_dir]
+LIBS = [GroupLibName('epd_waveform_bin_reader')]
+LIBPATH = [sdk_wave_dir]
+group = DefineGroup('EPD', src, depend=['LCD_USING_EPD_E0470A03_V10_57'],
+                    CPPPATH=CPPPATH, LIBS=LIBS, LIBPATH=LIBPATH)
 
 Return('group')

@@ -55,7 +55,7 @@ class SanitizeDiagTests(unittest.TestCase):
 
 class StaticValidationAndInitTests(unittest.TestCase):
     def test_validate_existing_repo_projects(self):
-        for rel in ("docs/examples/managed_app", "docs/examples/ai_summary", "modules/hello", "modules/board"):
+        for rel in ("docs/examples/managed_app", "docs/examples/ai_summary", "modules/store"):
             manifest = epd_dev.validate_project_static(ROOT / rel)
             self.assertIn("id", manifest)
 
@@ -77,9 +77,9 @@ class StaticValidationAndInitTests(unittest.TestCase):
             for reserved in ("files", "portal", "settings", "all", "none"):
                 with self.assertRaises(ValueError):
                     epd_dev.cmd_init(argparse.Namespace(
-                        id=reserved, dir=str(Path(tmp) / reserved), template="hello", name="Bad", sdk=str(ROOT),
+                        id=reserved, dir=str(Path(tmp) / reserved), template="managed", name="Bad", sdk=str(ROOT),
                     ))
-            for template, new_id in (("hello", "myhel"), ("cfgdemo", "mycfg"), ("managed", "mymgd"), ("ai", "myai1")):
+            for template, new_id in (("managed", "mymgd"), ("ai", "myai1")):
                 dst = Path(tmp) / f"dir with space {new_id}"
                 buf = io.StringIO()
                 with redirect_stdout(buf):

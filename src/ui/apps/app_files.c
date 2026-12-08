@@ -93,12 +93,19 @@ typedef struct files_view
 static files_view_t *active_picker;
 static files_view_t *file_views;
 
+static bool files_name_eq_ci(const char *a, const char *b)
+{
+    while (*a && tolower((unsigned char)*a) == tolower((unsigned char)*b)) { ++a; ++b; }
+    return !*a && !*b;
+}
+
 static bool files_private_entry(const char *path, const char *name)
 {
-    if (strcmp(path, STORAGE_SD_ROOT) && strcmp(path, STORAGE_FLASH_ROOT)) return false;
-    const char *reserved = ".portal-sap";
-    while (*name && tolower((unsigned char)*name) == *reserved) { ++name; ++reserved; }
-    return !*name && !*reserved;
+    if (!strcmp(path, STORAGE_SD_ROOT))
+        return files_name_eq_ci(name, ".portal-sap") || files_name_eq_ci(name, ".epd");
+    if (!strcmp(path, STORAGE_FLASH_ROOT))
+        return files_name_eq_ci(name, ".portal-sap");
+    return false;
 }
 
 static const lv_font_t *files_title_font(void)

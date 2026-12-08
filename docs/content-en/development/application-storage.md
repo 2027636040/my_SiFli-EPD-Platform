@@ -20,7 +20,7 @@ A Dynamic App's executable code, persistent data, and rebuildable caches are org
 
 ## 2. Structured Configs & Atomic Whole-File Saves
 
-- **Fixed-layout binary records**: Use `storage_record_load()` / `storage_record_save()` (with built-in magic, version, payload length, and CRC32 verification, handling temporary files, sync, and atomic rename internally). See the Managed Asynchronous Operation wrapper in [modules/cfgdemo/config_io.c](../../../modules/cfgdemo/config_io.c), or call them synchronously inside a managed worker thread:
+- **Fixed-layout binary records**: Use `storage_record_load()` / `storage_record_save()` (with built-in magic, version, payload length, and CRC32 verification, handling temporary files, sync, and atomic rename internally) inside a managed worker thread:
 
 ```c
 #include "services/storage_file.h"
@@ -34,7 +34,7 @@ static bool load_config(saved_config_t *config)
     char path[STORAGE_PATH_MAX];
     saved_config_t loaded;
     config->presses = 0;
-    if (!storage_app_path(path, sizeof(path), "cfgdemo",
+    if (!storage_app_path(path, sizeof(path), "myapp",
                           STORAGE_APP_DATA, "settings.bin") ||
         !storage_record_load(path, 0x43464731u, 1u, &loaded, sizeof(loaded))) {
         return false;
@@ -48,9 +48,9 @@ static bool save_config(const saved_config_t *config)
     char dir[STORAGE_PATH_MAX];
     char path[STORAGE_PATH_MAX];
     if (storage_changing() ||
-        !storage_app_path(dir, sizeof(dir), "cfgdemo", STORAGE_APP_DATA, "") ||
+        !storage_app_path(dir, sizeof(dir), "myapp", STORAGE_APP_DATA, "") ||
         !storage_mkdirs(dir) ||
-        !storage_app_path(path, sizeof(path), "cfgdemo", STORAGE_APP_DATA, "settings.bin")) {
+        !storage_app_path(path, sizeof(path), "myapp", STORAGE_APP_DATA, "settings.bin")) {
         return false;
     }
     return storage_record_save(path, 0x43464731u, 1u, config, sizeof(*config));
