@@ -45,7 +45,9 @@ L2_RET_BSS_SECT_END
 static volatile rt_bool_t s_ext_ready;
 static epd_thread_slot_t *s_cached_slot;
 static volatile rt_bool_t s_post_change_pending;
+#if defined(RT_USING_COMPONENTS_INIT) && defined(RT_USING_IDLE_HOOK)
 static volatile rt_bool_t s_idle_hook_registered;
+#endif
 
 static epd_thread_slot_t *slot_find_locked(rt_thread_t thread)
 {
@@ -142,6 +144,7 @@ RT_WEAK void rt_thread_mem_context_changed(rt_thread_t thread,
     (void)new_context;
 }
 
+#if defined(RT_USING_PM) || (defined(RT_USING_COMPONENTS_INIT) && defined(RT_USING_IDLE_HOOK))
 static void epd_thread_context_flush_post_change(void)
 {
     rt_base_t level = rt_hw_interrupt_disable();
@@ -151,7 +154,9 @@ static void epd_thread_context_flush_post_change(void)
     if (pending)
         rt_thread_mem_context_post_change();
 }
+#endif
 
+#ifdef RT_USING_COMPONENTS_INIT
 static int epd_thread_context_init(void)
 {
     if (!s_ext_ready)
@@ -169,6 +174,7 @@ static int epd_thread_context_init(void)
     return RT_EOK;
 }
 INIT_PREV_EXPORT(epd_thread_context_init);
+#endif
 
 #ifdef RT_USING_PM
 extern void __real_rt_system_power_manager(void);

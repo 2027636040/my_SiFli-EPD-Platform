@@ -19,7 +19,7 @@ static void test_recovery_credit(void)
     assert(retry.owner == c && retry.reason == EPD_MEMORY_REJECT_CHANGE && !pressure_calls && !recovery_sleeps);
     epd_memory_credit_snapshot_t credit;
     assert(epd_memory_credit_get(c, &credit) && credit.unused[backends[0]] == epd_app_allocation_peak(256));
-    void *p = rt_memheap_alloc(heaps[0], 256); assert(p && header(p)->owner == c);
+    void *p = rt_memheap_alloc(heaps[0], 256); assert(p && block_owner(p) == c);
     assert(!epd_memory_retry_wait(&retry, 256, recovery_not_cancelled, NULL));
     rt_memheap_free(p); epd_memory_owner_leave_trusted(previous);
     epd_memory_credit_end(c); epd_memory_owner_release_trusted(c); epd_memory_owner_release_trusted(a); audit();

@@ -1,0 +1,23 @@
+from building import *
+import os
+
+cwd = GetCurrentDir()
+http_dir = os.path.abspath(os.path.join(cwd, '../../../modules/common/http'))
+ed25519_dir = os.path.abspath(os.path.join(cwd, '../../thirdparty/ed25519'))
+miniz_dir = os.path.abspath(os.path.join(cwd, '../../thirdparty/miniz'))
+ai_dir = os.path.abspath(os.path.join(cwd, '../ai'))
+speech_dir = os.path.abspath(os.path.join(cwd, '../speech'))
+net_dir = os.path.abspath(os.path.join(cwd, '../net'))
+dfu_dir = os.path.abspath(os.path.join(cwd, '../../../project/dfu'))
+bat_dir = os.path.abspath(os.path.join(cwd, '../../boards/battery'))
+panel_dir = os.path.abspath(os.path.join(cwd, '../../boards/epd_e0470a03_57x'))
+boards_dir = os.path.abspath(os.path.join(cwd, '../../boards'))
+
+src = Glob('*.c')
+group = DefineGroup(
+    'platform_cloud',
+    src,
+    depend=['EPD_USE_LVGL'],
+    CPPPATH=[cwd, http_dir, ed25519_dir, miniz_dir, ai_dir, speech_dir, net_dir, dfu_dir, bat_dir, panel_dir, boards_dir],
+)
+Return('group')

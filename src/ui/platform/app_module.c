@@ -13,6 +13,7 @@
 #include "platform/epd_operation_runtime.h"
 #include "platform/epd_resource_runtime.h"
 #include "platform/epd_cold_runtime.h"
+#include "platform/epd_crash_capture.h"
 #include "app_background.h"
 #include "app_service_internal.h"
 #include "net/bt_hid_internal.h"
@@ -391,6 +392,11 @@ static void *module_open_serialized(const char *path, const char *id)
     }
     rt_hw_interrupt_enable(level);
     if (!module) goto failed;
+    if (module->mem_space)
+    {
+        epd_crash_register_module(module_name, (uint32_t)(uintptr_t)module->mem_space,
+                                  (uint32_t)module->mem_size, "");
+    }
     if (invalidated)
     {
         if (!library && new_record)
@@ -522,6 +528,7 @@ static void module_close_serialized(void *module, bool retiring)
     /* Background services may still hold nref. Only retire a destroyed module. */
     if (record && dlmodule_find(record->name) != module)
     {
+        epd_crash_unregister_module(record->name);
         rt_base_t level = rt_hw_interrupt_disable();
         app_module_t **link = &instance->modules;
         while (*link != record) link = &(*link)->next;

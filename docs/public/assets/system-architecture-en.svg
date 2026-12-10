@@ -39,7 +39,7 @@
 
   <rect x="50" y="238" width="588" height="98" rx="8" class="box"/>
   <text x="68" y="268" font-size="16" font-weight="700" class="ink">System Shell, App Framework &amp; Stage B Installer</text>
-  <text x="68" y="294" font-size="13.5" class="muted">LVGL 9 Native L8, Touch/Key Input, 1,573 Firmware Exports, ELF32 Preflight &amp; Atomic Commit</text>
+  <text x="68" y="294" font-size="13.5" class="muted">LVGL 9 Native L8, Touch/Key Input, 1,596 Firmware Exports, ELF32 Preflight &amp; Atomic Commit</text>
   <text x="68" y="318" font-size="13" class="badge">HCPU-Local Reader Page Composition (epd/reader-render RR v5 / Reg v4 · Hot-Row -O2)</text>
 
   <rect x="50" y="354" width="588" height="122" rx="8" class="box"/>

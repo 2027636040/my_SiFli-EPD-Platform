@@ -18,8 +18,8 @@ def main():
     build = args.build_dir.resolve(); build.mkdir(parents=True, exist_ok=True)
     sdk = ROOT / 'SiFli-SDK/rtos/rtthread'
     sources = [HERE / 'recovery_continue41.c', *(ROOT / 'src/platform' / name for name in
-        ('epd_memory_manager.c', 'epd_memory_sdk.c', 'epd_resource_runtime.c')),
-        ROOT / 'src/ui/platform/app_memory.c', *(sdk / 'src' / n for n in ('memheap.c', 'thread.c', 'idle.c'))]
+        ('epd_memory_manager.c', 'epd_memory_sdk.c', 'epd_resource_runtime.c', 'epd_memheap.c', 'epd_thread_context.c')),
+        ROOT / 'src/ui/platform/app_memory.c', *(sdk / 'src' / n for n in ('thread.c', 'idle.c'))]
     includes = [HERE, sdk / 'include', ROOT / 'src/platform', ROOT / 'src/ui/platform']
     for rate in (1000, 100):
         exe = build / f'recovery-{rate}'
@@ -27,7 +27,11 @@ def main():
             '-fno-pie', '-no-pie', '-fsanitize=address,undefined', '-fno-sanitize=alignment',
             '-Wno-pointer-to-int-cast', '-Wno-int-to-pointer-cast', '-DEPD_MEMORY_HOST',
             '-DEPD_MEMORY_DIAGNOSTIC_HOST', '-DRT_USING_MUTEX', f'-DRT_TICK_PER_SECOND={rate}',
-            *(f'-I{p}' for p in includes), *map(str, sources), '-Wl,--gc-sections', '-o', str(exe)]
+            *(f'-I{p}' for p in includes), *map(str, sources),
+            '-Wl,--wrap=rt_thread_init,--wrap=rt_thread_startup,--wrap=rt_thread_detach'
+            ',--wrap=rt_thread_create,--wrap=rt_thread_delete,--wrap=rt_thread_exit'
+            ',--wrap=rt_thread_control',
+            '-Wl,--gc-sections', '-o', str(exe)]
         result = subprocess.run(command, capture_output=True)
         (build / f'compile-{rate}.log').write_bytes(result.stdout + result.stderr)
         if result.returncode: raise SystemExit((result.stdout + result.stderr).decode(errors='replace'))

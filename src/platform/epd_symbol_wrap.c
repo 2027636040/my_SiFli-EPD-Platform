@@ -64,6 +64,7 @@ extern rt_sem_t __wrap_rt_sem_create(const char *name, rt_uint32_t value, rt_uin
 extern rt_err_t __wrap_rt_sem_delete(rt_sem_t sem);
 extern rt_err_t __wrap_rt_sem_take(rt_sem_t sem, rt_int32_t time);
 #endif
+extern void __wrap_rt_assert_handler(const char *ex_string, const char *func, rt_size_t line);
 
 static const epd_wrap_export_t s_wrapped_exports[] = {
 #ifdef RT_USING_THREAD_MEM_CONTEXT
@@ -103,6 +104,7 @@ static const epd_wrap_export_t s_wrapped_exports[] = {
     { "rt_sem_delete",                   (const void *)&__wrap_rt_sem_delete                   },
     { "rt_sem_take",                     (const void *)&__wrap_rt_sem_take                     },
 #endif
+    { "rt_assert_handler",               (const void *)&__wrap_rt_assert_handler               },
 };
 
 extern rt_uint32_t __real_dlmodule_symbol_find(const char *sym_str);

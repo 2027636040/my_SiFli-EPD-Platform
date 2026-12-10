@@ -7,6 +7,7 @@
 #include "storage.h"
 #include "system_reset_guard.h"
 #include "board_service.h"
+#include "services/cloud/epd_eval.h"
 #include <string.h>
 
 typedef struct {
@@ -119,6 +120,17 @@ static epd_ai_error_t worker_snapshot(ai_config_t **out)
 
 static epd_ai_error_t change_config(const ai_settings_job_t *job)
 {
+    if (epd_eval_is_active())
+    {
+        if (job->operation == AI_SETTINGS_DEFAULT)
+            return epd_eval_ai_set_default_id(job->profile_id) ? EPD_AI_OK : EPD_AI_NOT_FOUND;
+        if (job->operation == AI_SETTINGS_GRANT)
+        {
+            epd_eval_ai_profile_t ep;
+            return epd_eval_ai_find_profile(job->profile_id, &ep) ? EPD_AI_OK : EPD_AI_NOT_FOUND;
+        }
+        return EPD_AI_UNAUTHORIZED;
+    }
     if (job->operation == AI_SETTINGS_EXPORT) return ai_config_export(job->path, job->card_session);
     if (job->operation == AI_SETTINGS_REVOKE && !*job->profile_id)
         return ai_config_revoke_app(job->app_id);
@@ -218,7 +230,7 @@ static epd_ai_error_t run_test(settings_state_t *s, const ai_settings_job_t *job
     for (size_t i = 0; i < next->grant_count; ++i)
         if (!strcmp(next->grants[i].app, AI_SETTINGS_OWNER) &&
             !strcmp(next->grants[i].profile, job->profile_id)) granted = true;
-    if (!granted)
+    if (!granted && !epd_eval_is_active())
     {
         if (next->grant_count == AI_MAX_GRANTS) error = EPD_AI_LIMIT;
         else

@@ -12,9 +12,9 @@ static void tree_owner(const cJSON *json, epd_memory_owner_t owner)
 {
     for (; json; json = json->next) {
         assert(header((void *)json)->pool_ptr == heaps[0]);
-        assert(header((void *)json)->owner == owner);
-        if (json->string) assert(header(json->string)->owner == owner);
-        if (json->valuestring) assert(header(json->valuestring)->owner == owner);
+        assert(block_owner((void *)json) == owner);
+        if (json->string) assert(block_owner(json->string) == owner);
+        if (json->valuestring) assert(block_owner(json->valuestring) == owner);
         tree_owner(json->child, owner);
     }
 }

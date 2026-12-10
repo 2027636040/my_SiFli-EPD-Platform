@@ -89,7 +89,12 @@ def main():
                             *defs, *includes, str(HERE / "host.c"), *map(str, sources),
                             str(ROOT / "src/platform/epd_resource_runtime.c"),
                             str(ROOT / "src/ui/platform/app_memory.c"),
-                            *[str(SDK / "src" / name) for name in ("memheap.c", "thread.c", "idle.c")],
+                            str(ROOT / "src/platform/epd_memheap.c"),
+                            str(ROOT / "src/platform/epd_thread_context.c"),
+                            *[str(SDK / "src" / name) for name in ("thread.c", "idle.c")],
+                            "-Wl,--wrap=rt_thread_init,--wrap=rt_thread_startup,--wrap=rt_thread_detach"
+                            ",--wrap=rt_thread_create,--wrap=rt_thread_delete,--wrap=rt_thread_exit"
+                            ",--wrap=rt_thread_control",
                             "-Wl,--gc-sections", "-o", str(exe)], check=True)
             names = (["generation_retire"] if variant == "generations" else
                      requested or subprocess.check_output([str(exe), "--list"], text=True).splitlines())

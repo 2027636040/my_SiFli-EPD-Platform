@@ -122,3 +122,34 @@ config EPD_COMPUTE_ACPU
     help
         Requires an explicit ACPU SRAM region and matching component registry.
         Runtime paths are enabled by the board's compute execution profile.
+
+menu "EPD Cloud Operations & Telemetry (default disabled for open-source builds)"
+    config EPD_CLOUD_ENABLED
+        bool "Enable cloud check-in, OTA updates, crash upload and eval mode"
+        default n
+        help
+            Default OFF for open-source/community builds (zero cloud traffic).
+            Official release builds enable this via private release.env or CLI args.
+
+    config EPD_CLOUD_BASE_URL
+        string "Cloud HTTPS base URL (e.g. https://cloud.example.com)"
+        default ""
+        help
+            Must be empty in open-source defaults. Official releases inject via CI.
+
+    config EPD_BUILD_FLAVOR
+        string "Firmware build flavor (community or official)"
+        default "community"
+
+    config EPD_BUILD_ATTEST_TOKEN
+        string "Official build attestation token (injected by CI only)"
+        default ""
+
+    config EPD_OTA_PUBKEY_HEX
+        string "Ed25519 OTA manifest verification public key (64 hex chars)"
+        default ""
+
+    config EPD_FW_VERSION_CODE
+        int "Monotonic integer firmware version code"
+        default 20502
+endmenu

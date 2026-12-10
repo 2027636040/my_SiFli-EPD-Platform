@@ -3,6 +3,7 @@
 #include "ai/ai_json.h"
 #include "storage_file.h"
 #include "system_reset_guard.h"
+#include "services/cloud/epd_eval.h"
 #include <dfs_posix.h>
 #include <rthw.h>
 #include <errno.h>
@@ -141,10 +142,49 @@ epd_speech_error_t speech_config_validate(const speech_config_t *c)
     return EPD_SPEECH_OK;
 }
 
+static bool build_eval_speech_config(speech_config_t *out)
+{
+    if (!epd_eval_is_active()) return false;
+    bool any = false;
+    for (int i = 1; i < (int)SPEECH_PROVIDER_COUNT; ++i)
+        if (epd_eval_speech_has_provider(i)) { any = true; break; }
+    if (!any) return false;
+
+    speech_config_defaults(out);
+    out->revision = 0x40000000u + epd_eval_revision();
+    out->asr = (speech_provider_t)epd_eval_speech_get_default_asr();
+    out->tts = (speech_provider_t)epd_eval_speech_get_default_tts();
+    for (int i = 1; i < (int)SPEECH_PROVIDER_COUNT; ++i)
+    {
+        epd_eval_speech_provider_t ep;
+        if (!epd_eval_speech_get_provider(i, &ep)) continue;
+        speech_account_t *a = &out->accounts[i];
+        a->provider = (speech_provider_t)i;
+        a->enabled = true;
+        strncpy(a->app_id, ep.app_id, sizeof(a->app_id) - 1);
+        strncpy(a->secret_id, ep.secret_id, sizeof(a->secret_id) - 1);
+        strncpy(a->secret, ep.secret, sizeof(a->secret) - 1);
+        strncpy(a->workspace, ep.workspace, sizeof(a->workspace) - 1);
+        char voice[64] = {0};
+        float rate = 1.0f;
+        (void)epd_eval_speech_get_voice_rate(i, voice, sizeof(voice), &rate);
+        if (!voice[0])
+        {
+            size_t vc = 0;
+            const speech_voice_t *vl = speech_settings_voices((speech_provider_t)i, &vc);
+            if (vl && vc > 0) strncpy(voice, vl[0].id, sizeof(voice) - 1);
+        }
+        strncpy(a->voice, voice, sizeof(a->voice) - 1);
+        a->rate = rate >= 0.5f && rate <= 2.0f ? rate : 1.0f;
+    }
+    return true;
+}
+
 epd_speech_error_t speech_config_snapshot(speech_config_t *out)
 {
     if (!out) return EPD_SPEECH_INVALID;
     memset(out, 0, sizeof(*out));
+    if (build_eval_speech_config(out)) return EPD_SPEECH_OK;
     if (!lock(false)) return EPD_SPEECH_BUSY;
     bool ready = published != NULL;
     if (ready) *out = *published;
@@ -157,6 +197,22 @@ epd_speech_error_t speech_config_account(epd_speech_kind_t kind, speech_account_
     if (!out) return EPD_SPEECH_INVALID;
     memset(out, 0, sizeof(*out));
     if (kind != EPD_SPEECH_ASR && kind != EPD_SPEECH_TTS) return EPD_SPEECH_INVALID;
+    if (epd_eval_is_active())
+    {
+        speech_config_t *ec = speech_alloc(sizeof(*ec));
+        if (!ec) return EPD_SPEECH_NO_MEMORY;
+        bool ok = build_eval_speech_config(ec);
+        if (ok)
+        {
+            speech_provider_t p = (kind == EPD_SPEECH_ASR) ? ec->asr : ec->tts;
+            ok = speech_provider_supports(p, kind) && ec->accounts[p].enabled &&
+                 (kind != EPD_SPEECH_TTS || ec->accounts[p].voice[0]);
+            if (ok) *out = ec->accounts[p];
+        }
+        speech_config_wipe(ec, sizeof(*ec));
+        speech_free(ec);
+        return ok ? EPD_SPEECH_OK : EPD_SPEECH_NOT_CONFIGURED;
+    }
     if (!lock(false)) return EPD_SPEECH_BUSY;
     speech_provider_t p = published ? (kind == EPD_SPEECH_ASR ? published->asr : published->tts) : SPEECH_NONE;
     bool ready = speech_provider_supports(p, kind) && published->accounts[p].enabled &&
@@ -169,6 +225,31 @@ epd_speech_error_t speech_config_account(epd_speech_kind_t kind, speech_account_
 epd_speech_error_t speech_config_public(speech_settings_snapshot_t *out)
 {
     if (!out) return EPD_SPEECH_INVALID;
+    if (epd_eval_is_active())
+    {
+        speech_config_t *ec = speech_alloc(sizeof(*ec));
+        if (!ec) return EPD_SPEECH_NO_MEMORY;
+        bool has_eval = build_eval_speech_config(ec);
+        if (has_eval)
+        {
+            out->initialized = true;
+            out->revision = ec->revision;
+            out->asr = ec->asr;
+            out->tts = ec->tts;
+            for (unsigned i = 0; i < SPEECH_PROVIDER_COUNT; ++i)
+            {
+                const speech_account_t *a = &ec->accounts[i];
+                out->accounts[i].configured = a->provider != SPEECH_NONE;
+                out->accounts[i].enabled = a->enabled;
+                memcpy(out->accounts[i].voice, a->voice, sizeof(a->voice));
+                out->accounts[i].rate = a->rate;
+            }
+            speech_config_wipe(ec, sizeof(*ec));
+            speech_free(ec);
+            return EPD_SPEECH_OK;
+        }
+        speech_free(ec);
+    }
     if (!lock(false)) return EPD_SPEECH_BUSY;
     if (published) {
         out->initialized = true; out->revision = published->revision;
@@ -373,12 +454,14 @@ epd_speech_error_t speech_config_load(void)
 
 epd_speech_error_t speech_config_import_read(const char *path, uint32_t session, speech_config_t *out)
 {
+    if (epd_eval_is_active()) return EPD_SPEECH_INVALID;
     if (!out || !import_path(path) || !session) return EPD_SPEECH_INVALID;
     return read_config(path, true, session, out);
 }
 
 epd_speech_error_t speech_config_commit(const speech_config_t *candidate, uint32_t session)
 {
+    if (epd_eval_is_active()) return EPD_SPEECH_INVALID;
     epd_speech_error_t error = speech_config_validate(candidate);
     if (error) return error;
     error = reserve(); if (error) return error;

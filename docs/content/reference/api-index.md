@@ -8,27 +8,27 @@ description: "由文档构建流水线直接从仓库公开头文件、src/ 与 
 本页由 `docs/scripts/gen-api-index.mjs` 在构建阶段直接从平台公开头文件、`src/` 与 `components/` 的 `RTM_EXPORT` 声明及 `tools/check_app_imports.py` 自动生成，确保与固件真实导出契约零漂移。机器可读 JSON 版本同步发布于 `/api-index.json`。
 
 ::: info 与完整 `main.elf` 导出表的关系
-本页统计仅扫描本仓库跟踪源码（`src/` + `components/`），以便在无 `SiFli-SDK` 固件构建产物的 CI 环境中可确定性复现。完整链接后的固件 `main.elf`（以及独立 `epd-app-sdk` 内的 `firmware/exports.json` 与文档受控基线 `docs/data/firmware-exports-baseline.json`）除本页符号外，还包含 RT-Thread 内核与 SiFli-SDK 导出的底层符号（当前目标板 `RTMSymTab` 总计 **1,573** 项）。其中 `src/ui/platform/epd_app.c` 导出的 `lv_log_add` 在 `RELEASE_SLIM=1` 变体中因关闭 `CONFIG_LV_USE_LOG` 而不可用；最终构建与 Stage B 预检均以配套固件的 `exports.json` / `main.elf` 为准。
+本页统计仅扫描本仓库跟踪源码（`src/` + `components/`），以便在无 `SiFli-SDK` 固件构建产物的 CI 环境中可确定性复现。完整链接后的固件 `main.elf`（以及独立 `epd-app-sdk` 内的 `firmware/exports.json` 与文档受控基线 `docs/data/firmware-exports-baseline.json`）除本页符号外，还包含 RT-Thread 内核与 SiFli-SDK 导出的底层符号（当前目标板 `RTMSymTab` 总计 **1,596** 项）。其中 `src/ui/platform/epd_app.c` 导出的 `lv_log_add` 在 `RELEASE_SLIM=1` 变体中因关闭 `CONFIG_LV_USE_LOG` 而不可用；最终构建与 Stage B 预检均以配套固件的 `exports.json` / `main.elf` 为准。
 :::
 
 ## 统计概览
 
 | 指标 | 数量 | 说明 |
 | --- | ---: | --- |
-| 仓库 `RTM_EXPORT` 导出符号（`src/` + `components/`） | **1276** | `src/` 1230 项 + `components/` 46 项（其中 `epd_compute_pipe.h` 10 项，其余 36 项为仓内计算组件客户端导出；已排除未编译源与测试门控符号） |
-| 平台公开头文件可调用 API | **442** | 分布于 **46** 个已镜像的公开 `.h` 头文件（含 `epd_compute_pipe.h` 与外部数据符号） |
-| 运行库增量自动导出（`app_runtime_exports.c`） | **486** | cJSON 4 + libc/POSIX/math 22 + LVGL v9 460（其余核心 LVGL/cJSON 符号由平台其他 `.c` 导出） |
+| 仓库 `RTM_EXPORT` 导出符号（`src/` + `components/`） | **1280** | `src/` 1234 项 + `components/` 46 项（其中 `epd_compute_pipe.h` 10 项，其余 36 项为仓内计算组件客户端导出；已排除未编译源与测试门控符号） |
+| 平台公开头文件可调用 API | **472** | 分布于 **50** 个已镜像的公开 `.h` 头文件（含 `epd_compute_pipe.h` 与外部数据符号） |
+| 运行库增量自动导出（`app_runtime_exports.c`） | **452** | cJSON 4 + libc/POSIX/math 22 + LVGL v9 426（其余核心 LVGL/cJSON 符号由平台其他 `.c` 导出） |
 | 禁止导入的平台私有内存原语（`PRIVATE_MEMORY_IMPORTS`） | **32** | 平台内部记账结算与受信任上下文原语，构建期与 Stage B 预检强制拦截 |
 
 ## 平台公开头文件导出表
 
 ### 应用入口、界面控件、输入与显示
 
-#### `platform/epd_app.h`（48）
+#### `platform/epd_app.h`（49）
 
 源码：`src/ui/platform/epd_app.h`
 
-`epd_app_animation_begin` · `epd_app_animation_end` · `epd_app_animation_ready` · `epd_app_back_button` · `epd_app_back_button_cb` · `epd_app_back_button_layout` · `epd_app_button` · `epd_app_centered_label` · `epd_app_clean_draw_buffer` · `epd_app_clear_cover` · `epd_app_defer_first_frame` · `epd_app_font` · `epd_app_font_role` · `epd_app_font_style` · `epd_app_header` · `epd_app_header_refresh` · `epd_app_icon` · `epd_app_input_back` · `epd_app_input_group` · `epd_app_input_listen` · `epd_app_input_unlisten` · `epd_app_label` · `epd_app_lut_load` · `epd_app_object_init` · `epd_app_open_font_install` · `epd_app_open_reading_fonts` · `epd_app_open_text_settings` · `epd_app_page_start_failed` · `epd_app_panel` · `epd_app_publish_cover_file` · `epd_app_publish_cover_l8` · `epd_app_publish_cover_poster` · `epd_app_reader_landscape` · `epd_app_refresh_can_prepare` · `epd_app_refresh_done` · `epd_app_refresh_submission` · `epd_app_request_full_refresh` · `epd_app_set_immersive` · `epd_app_set_lock_wallpaper` · `epd_app_set_recent_reading` · `epd_app_status` · `epd_app_status_begin` · `epd_app_status_end` · `epd_app_status_text` · `epd_app_text` · `epd_app_toast` · `epd_app_ui_available` · `epd_app_ui_listen`
+`epd_app_animation_begin` · `epd_app_animation_end` · `epd_app_animation_ready` · `epd_app_back_button` · `epd_app_back_button_cb` · `epd_app_back_button_layout` · `epd_app_button` · `epd_app_centered_label` · `epd_app_clean_draw_buffer` · `epd_app_clear_cover` · `epd_app_defer_first_frame` · `epd_app_font` · `epd_app_font_role` · `epd_app_font_style` · `epd_app_header` · `epd_app_header_refresh` · `epd_app_icon` · `epd_app_input_back` · `epd_app_input_group` · `epd_app_input_listen` · `epd_app_input_unlisten` · `epd_app_label` · `epd_app_lut_load` · `epd_app_object_init` · `epd_app_open_font_install` · `epd_app_open_reading_fonts` · `epd_app_open_text_settings` · `epd_app_page_start_failed` · `epd_app_panel` · `epd_app_publish_cover_file` · `epd_app_publish_cover_l8` · `epd_app_publish_cover_poster` · `epd_app_reader_landscape` · `epd_app_refresh_can_prepare` · `epd_app_refresh_done` · `epd_app_refresh_submission` · `epd_app_request_clean_full_refresh` · `epd_app_request_full_refresh` · `epd_app_set_immersive` · `epd_app_set_lock_wallpaper` · `epd_app_set_recent_reading` · `epd_app_status` · `epd_app_status_begin` · `epd_app_status_end` · `epd_app_status_text` · `epd_app_text` · `epd_app_toast` · `epd_app_ui_available` · `epd_app_ui_listen`
 
 #### `platform/epd_widget.h`（4）
 
@@ -216,11 +216,11 @@ description: "由文档构建流水线直接从仓库公开头文件、src/ 与 
 
 ### 后台服务、存储、时间与系统能力
 
-#### `services/app_service.h`（25）
+#### `services/app_service.h`（26）
 
 源码：`src/services/app_service.h`
 
-`app_service_running` · `app_service_start` · `app_service_start_auxiliary` · `app_service_stop` · `epd_app_summary_read` · `epd_app_summary_revision` · `epd_service_background_cancelled` · `epd_service_cancelled` · `epd_service_cleanup_hold` · `epd_service_cleanup_release` · `epd_service_is_worker` · `epd_service_mark_dirty` · `epd_service_on_stop` · `epd_service_owner_acquire` · `epd_service_publish_summary` · `epd_service_reclaim_hold` · `epd_service_reclaim_release` · `epd_service_schedule` · `epd_service_set_reclaimable` · `epd_service_sleep_acquire` · `epd_service_sleep_release` · `epd_service_ui_request` · `epd_service_ui_watch` · `epd_service_wait` · `epd_service_wake`
+`app_service_running` · `app_service_start` · `app_service_start_auxiliary` · `app_service_stop` · `epd_app_summary_read` · `epd_app_summary_revision` · `epd_service_background_cancelled` · `epd_service_cancelled` · `epd_service_cleanup_hold` · `epd_service_cleanup_release` · `epd_service_is_worker` · `epd_service_mark_dirty` · `epd_service_on_stop` · `epd_service_owner_acquire` · `epd_service_publish_summary` · `epd_service_reclaim_hold` · `epd_service_reclaim_release` · `epd_service_schedule` · `epd_service_set_reclaimable` · `epd_service_set_retain_idle` · `epd_service_sleep_acquire` · `epd_service_sleep_release` · `epd_service_ui_request` · `epd_service_ui_watch` · `epd_service_wait` · `epd_service_wake`
 
 #### `services/app_background.h`（8）
 
@@ -228,11 +228,11 @@ description: "由文档构建流水线直接从仓库公开头文件、src/ 与 
 
 `epd_app_background_get` · `epd_app_background_set` · `epd_app_background_subscribe` · `epd_app_background_unsubscribe` · `epd_app_task_begin` · `epd_app_task_end` · `epd_app_task_group_create` · `epd_app_task_group_release`
 
-#### `services/storage.h`（14）
+#### `services/storage.h`（15）
 
 源码：`src/services/storage.h`
 
-`storage_available` · `storage_card_io_available` · `storage_card_session` · `storage_changing` · `storage_info` · `storage_lock` · `storage_path_available` · `storage_path_root` · `storage_relative_path` · `storage_revision` · `storage_root` · `storage_session_valid` · `storage_try_lock` · `storage_unlock`
+`storage_available` · `storage_card_io_available` · `storage_card_session` · `storage_changing` · `storage_info` · `storage_lock` · `storage_path_available` · `storage_path_root` · `storage_relative_path` · `storage_revision` · `storage_root` · `storage_session_preserved` · `storage_session_valid` · `storage_try_lock` · `storage_unlock`
 
 #### `services/storage_file.h`（22）
 
@@ -284,11 +284,11 @@ description: "由文档构建流水线直接从仓库公开头文件、src/ 与 
 
 `epd_record_close` · `epd_record_open` · `epd_record_pause` · `epd_record_pump` · `epd_record_recover` · `epd_record_resume` · `epd_record_status` · `epd_record_transcribe`
 
-#### `platform/epd_pcm_output.h`（5）
+#### `platform/epd_pcm_output.h`（7）
 
 源码：`src/platform/epd_pcm_output.h`
 
-`epd_pcm_output_cached_ms` · `epd_pcm_output_close` · `epd_pcm_output_open` · `epd_pcm_output_open_channels` · `epd_pcm_output_write`
+`epd_audio_is_active` · `epd_pcm_output_cached_ms` · `epd_pcm_output_close` · `epd_pcm_output_open` · `epd_pcm_output_open_channels` · `epd_pcm_output_set_draining` · `epd_pcm_output_write`
 
 #### `platform/epd_tls_config.h`（1）
 
@@ -308,9 +308,35 @@ description: "由文档构建流水线直接从仓库公开头文件、src/ 与 
 
 `epd_compute_pipe_cancel` · `epd_compute_pipe_close` · `epd_compute_pipe_command` · `epd_compute_pipe_open` · `epd_compute_pipe_open_wait` · `epd_compute_pipe_payload` · `epd_compute_pipe_purpose` · `epd_compute_pipe_result` · `epd_compute_pipe_shutdown` · `epd_compute_pipe_step`
 
+### 其他公开头文件
+
+#### `platform/epd_bt_hid.h`（12）
+
+源码：`src/platform/epd_bt_hid.h`
+
+`epd_bt_hid_acquire` · `epd_bt_hid_clear_bonds` · `epd_bt_hid_disconnect` · `epd_bt_hid_get_status` · `epd_bt_hid_release` · `epd_bt_hid_release_all` · `epd_bt_hid_send_consumer` · `epd_bt_hid_send_key` · `epd_bt_hid_send_keyboard` · `epd_bt_hid_set_device_name` · `epd_bt_hid_start_advertising` · `epd_bt_hid_stop_advertising`
+
+#### `platform/epd_crash_capture.h`（1）
+
+源码：`src/platform/epd_crash_capture.h`
+
+`epd_error_report`
+
+#### `platform/epd_rt_context_port.h`（3）
+
+源码：`src/platform/epd_rt_context_port.h`
+
+`rt_object_global_scope_enter` · `rt_object_global_scope_leave` · `rt_thread_mem_context_get`
+
+#### `platform/epd_pkg_service.h`（9）
+
+源码：`src/ui/platform/epd_pkg_service.h`
+
+`epd_pkg_find_installed` · `epd_pkg_get_env` · `epd_pkg_install_submit` · `epd_pkg_job_poll` · `epd_pkg_launch` · `epd_pkg_list_installed` · `epd_pkg_repo_url_get` · `epd_pkg_repo_url_set` · `epd_pkg_uninstall_submit`
+
 ## 运行库增量自动导出表（`app_runtime_exports.c`）
 
-以下符号由 `tools/gen_platform_exports.py` 自动维护，零代码膨胀复用主固件已链接地址。**注意**：本表仅列示增量自动导出的 486 项；常用核心接口（如 `lv_label_create`、`lv_obj_set_pos`、`cJSON_Delete`、`cJSON_GetObjectItemCaseSensitive` 等）已由 `src/ui/platform/epd_app.c` 等核心模块直接导出，完整运行库可用清单以 `epd-app-sdk/firmware/exports.json` 为准。
+以下符号由 `tools/gen_platform_exports.py` 自动维护，零代码膨胀复用主固件已链接地址。**注意**：本表仅列示增量自动导出的 452 项；常用核心接口（如 `lv_label_create`、`lv_obj_set_pos`、`cJSON_Delete`、`cJSON_GetObjectItemCaseSensitive` 等）已由 `src/ui/platform/epd_app.c` 等核心模块直接导出，完整运行库可用清单以 `epd-app-sdk/firmware/exports.json` 为准。
 
 ### cJSON 增量导出（4）
 
@@ -320,11 +346,11 @@ description: "由文档构建流水线直接从仓库公开头文件、src/ 与 
 
 `abs` · `ceil` · `div` · `fabs` · `fabsf` · `fclose` · `fgets` · `floor` · `fopen` · `frexp` · `gmtime` · `gmtime_r` · `labs` · `pow` · `powf` · `sqrt` · `strcasecmp` · `strcspn` · `strncat` · `strnlen` · `strspn` · `strtok`
 
-### LVGL v9 增量导出（460）
+### LVGL v9 增量导出（426）
 
 | 符号前缀 | 数量 | 导出符号 |
 | --- | ---: | --- |
-| `lv_anim_*` | 29 | `lv_anim_delete` `lv_anim_get` `lv_anim_init` `lv_anim_path_custom_bezier3` `lv_anim_path_ease_out` `lv_anim_path_linear` `lv_anim_path_step` `lv_anim_refr_now` `lv_anim_resolve_speed` `lv_anim_set_bezier3_param` `lv_anim_set_completed_cb` `lv_anim_set_delay` `lv_anim_set_deleted_cb` `lv_anim_set_duration` `lv_anim_set_early_apply` `lv_anim_set_exec_cb` `lv_anim_set_path_cb` `lv_anim_set_repeat_count` `lv_anim_set_repeat_delay` `lv_anim_set_reverse_delay` `lv_anim_set_reverse_duration` `lv_anim_set_start_cb` `lv_anim_set_user_data` `lv_anim_set_values` `lv_anim_set_var` `lv_anim_speed_clamped` `lv_anim_start` `lv_anim_timeline_delete` `lv_anim_timeline_pause` |
+| `lv_anim_*` | 24 | `lv_anim_init` `lv_anim_path_custom_bezier3` `lv_anim_path_ease_out` `lv_anim_path_linear` `lv_anim_path_step` `lv_anim_refr_now` `lv_anim_resolve_speed` `lv_anim_set_bezier3_param` `lv_anim_set_completed_cb` `lv_anim_set_delay` `lv_anim_set_deleted_cb` `lv_anim_set_duration` `lv_anim_set_early_apply` `lv_anim_set_exec_cb` `lv_anim_set_path_cb` `lv_anim_set_repeat_count` `lv_anim_set_repeat_delay` `lv_anim_set_reverse_delay` `lv_anim_set_reverse_duration` `lv_anim_set_start_cb` `lv_anim_set_values` `lv_anim_set_var` `lv_anim_speed_clamped` `lv_anim_timeline_pause` |
 | `lv_arc_*` | 11 | `lv_arc_class` `lv_arc_get_knob_offset` `lv_arc_get_value` `lv_arc_set_angles` `lv_arc_set_bg_angles` `lv_arc_set_bg_end_angle` `lv_arc_set_bg_start_angle` `lv_arc_set_end_angle` `lv_arc_set_rotation` `lv_arc_set_start_angle` `lv_arc_set_value` |
 | `lv_area_*` | 9 | `lv_area_align` `lv_area_get_height` `lv_area_get_size` `lv_area_get_width` `lv_area_increase` `lv_area_move` `lv_area_set` `lv_area_set_height` `lv_area_set_width` |
 | `lv_atan2` | 1 | `lv_atan2` |
@@ -340,28 +366,27 @@ description: "由文档构建流水线直接从仓库公开头文件、src/ 与 
 | `lv_color24_*` | 1 | `lv_color24_luminance` |
 | `lv_color32_*` | 3 | `lv_color32_eq` `lv_color32_luminance` `lv_color32_make` |
 | `lv_cubic_*` | 1 | `lv_cubic_bezier` |
-| `lv_display_*` | 15 | `lv_display_get_color_format` `lv_display_get_dpi` `lv_display_get_horizontal_resolution` `lv_display_get_inactive_time` `lv_display_get_layer_bottom` `lv_display_get_layer_sys` `lv_display_get_layer_top` `lv_display_get_matrix_rotation` `lv_display_get_original_horizontal_resolution` `lv_display_get_original_vertical_resolution` `lv_display_get_rotation` `lv_display_get_screen_active` `lv_display_get_screen_prev` `lv_display_get_theme` `lv_display_get_vertical_resolution` |
+| `lv_display_*` | 10 | `lv_display_get_color_format` `lv_display_get_dpi` `lv_display_get_horizontal_resolution` `lv_display_get_inactive_time` `lv_display_get_matrix_rotation` `lv_display_get_original_horizontal_resolution` `lv_display_get_original_vertical_resolution` `lv_display_get_rotation` `lv_display_get_theme` `lv_display_get_vertical_resolution` |
 | `lv_dpx` | 1 | `lv_dpx` |
 | `lv_draw_*` | 18 | `lv_draw_arc` `lv_draw_arc_dsc_init` `lv_draw_arc_get_area` `lv_draw_border_dsc_init` `lv_draw_buf_adjust_stride` `lv_draw_buf_align` `lv_draw_buf_align_ex` `lv_draw_buf_clear` `lv_draw_buf_copy` `lv_draw_buf_from_image` `lv_draw_buf_goto_xy` `lv_draw_buf_set_palette` `lv_draw_fill_dsc_init` `lv_draw_image` `lv_draw_image_dsc_init` `lv_draw_label_iterate_characters` `lv_draw_line` `lv_draw_line_dsc_init` |
 | `lv_dropdown_*` | 11 | `lv_dropdown_class` `lv_dropdown_close` `lv_dropdown_create` `lv_dropdown_get_options` `lv_dropdown_get_selected` `lv_dropdown_get_selected_str` `lv_dropdown_is_open` `lv_dropdown_open` `lv_dropdown_set_options` `lv_dropdown_set_options_static` `lv_dropdown_set_selected` |
 | `lv_dropdownlist_*` | 1 | `lv_dropdownlist_class` |
-| `lv_event_*` | 11 | `lv_event_get_current_target` `lv_event_get_current_target_obj` `lv_event_get_draw_task` `lv_event_get_key` `lv_event_get_rotary_diff` `lv_event_get_target` `lv_event_remove` `lv_event_remove_all` `lv_event_remove_dsc` `lv_event_send` `lv_event_set_ext_draw_size` |
+| `lv_event_*` | 7 | `lv_event_get_current_target` `lv_event_get_current_target_obj` `lv_event_get_draw_task` `lv_event_get_key` `lv_event_get_rotary_diff` `lv_event_get_target` `lv_event_set_ext_draw_size` |
 | `lv_flex_*` | 1 | `lv_flex_init` |
 | `lv_font_*` | 3 | `lv_font_get_glyph_static_bitmap` `lv_font_get_glyph_width` `lv_font_has_static_bitmap` |
 | `lv_grid_*` | 1 | `lv_grid_init` |
-| `lv_group_*` | 12 | `lv_group_focus_next` `lv_group_focus_prev` `lv_group_get_editing` `lv_group_get_obj_by_index` `lv_group_get_obj_count` `lv_group_remove_obj` `lv_group_send_data` `lv_group_set_edge_cb` `lv_group_set_editing` `lv_group_set_focus_cb` `lv_group_set_wrap` `lv_group_swap_obj` |
+| `lv_group_*` | 10 | `lv_group_focus_next` `lv_group_focus_prev` `lv_group_get_editing` `lv_group_get_obj_by_index` `lv_group_get_obj_count` `lv_group_remove_obj` `lv_group_send_data` `lv_group_set_editing` `lv_group_set_wrap` `lv_group_swap_obj` |
 | `lv_image_*` | 6 | `lv_image_class` `lv_image_get_pivot` `lv_image_get_scale` `lv_image_set_pivot` `lv_image_set_rotation` `lv_image_set_scale` |
-| `lv_indev_*` | 9 | `lv_indev_get_active_obj` `lv_indev_get_display` `lv_indev_get_group` `lv_indev_get_scroll_dir` `lv_indev_get_scroll_obj` `lv_indev_get_state` `lv_indev_get_type` `lv_indev_get_vect` `lv_indev_reset` |
+| `lv_indev_*` | 4 | `lv_indev_get_scroll_dir` `lv_indev_get_state` `lv_indev_get_type` `lv_indev_get_vect` |
 | `lv_keyboard_*` | 1 | `lv_keyboard_def_event_cb` |
 | `lv_label_*` | 7 | `lv_label_get_letter_on` `lv_label_get_letter_pos` `lv_label_get_long_mode` `lv_label_get_recolor` `lv_label_ins_text` `lv_label_is_char_under_pos` `lv_label_set_text_vfmt` |
-| `lv_layer_*` | 1 | `lv_layer_top` |
 | `lv_led_*` | 1 | `lv_led_class` |
 | `lv_line_*` | 1 | `lv_line_class` |
 | `lv_list_*` | 3 | `lv_list_button_class` `lv_list_class` `lv_list_text_class` |
 | `lv_map` | 1 | `lv_map` |
 | `lv_menu_*` | 14 | `lv_menu_back_button_is_root` `lv_menu_class` `lv_menu_clear_history` `lv_menu_cont_class` `lv_menu_get_cur_main_page` `lv_menu_get_cur_sidebar_page` `lv_menu_main_cont_class` `lv_menu_main_header_cont_class` `lv_menu_page_class` `lv_menu_section_class` `lv_menu_separator_class` `lv_menu_set_page` `lv_menu_sidebar_cont_class` `lv_menu_sidebar_header_cont_class` |
 | `lv_msgbox_*` | 7 | `lv_msgbox_backdrop_class` `lv_msgbox_class` `lv_msgbox_content_class` `lv_msgbox_footer_button_class` `lv_msgbox_footer_class` `lv_msgbox_header_button_class` `lv_msgbox_header_class` |
-| `lv_obj_*` | 107 | `lv_obj_add_style` `lv_obj_area_is_visible` `lv_obj_calculate_ext_draw_size` `lv_obj_calculate_style_text_align` `lv_obj_class` `lv_obj_class_create_obj` `lv_obj_class_init_obj` `lv_obj_enable_style_refresh` `lv_obj_event_base` `lv_obj_get_child_by_type` `lv_obj_get_child_count_by_type` `lv_obj_get_class` `lv_obj_get_click_area` `lv_obj_get_content_coords` `lv_obj_get_content_height` `lv_obj_get_content_width` `lv_obj_get_display` `lv_obj_get_event_count` `lv_obj_get_event_dsc` `lv_obj_get_group` `lv_obj_get_index` `lv_obj_get_scroll_dir` `lv_obj_get_scroll_end` `lv_obj_get_scroll_left` `lv_obj_get_scroll_right` `lv_obj_get_scroll_snap_x` `lv_obj_get_scroll_snap_y` `lv_obj_get_scroll_top` `lv_obj_get_scroll_x` `lv_obj_get_scrollbar_area` `lv_obj_get_scrollbar_mode` `lv_obj_get_self_height` `lv_obj_get_self_width` `lv_obj_get_state` `lv_obj_get_style_opa_recursive` `lv_obj_get_style_recolor_recursive` `lv_obj_get_transformed_area` `lv_obj_get_user_data` `lv_obj_get_x` `lv_obj_get_y2` `lv_obj_get_y_aligned` `lv_obj_has_flag_any` `lv_obj_hit_test` `lv_obj_init_draw_arc_dsc` `lv_obj_init_draw_image_dsc` `lv_obj_init_draw_label_dsc` `lv_obj_init_draw_line_dsc` `lv_obj_init_draw_rect_dsc` `lv_obj_is_editable` `lv_obj_is_group_def` `lv_obj_is_layout_positioned` `lv_obj_is_valid` `lv_obj_is_visible` `lv_obj_mark_layout_as_dirty` `lv_obj_move_children_by` `lv_obj_move_to` `lv_obj_readjust_scroll` `lv_obj_redraw` `lv_obj_refr_pos` `lv_obj_refr_size` `lv_obj_refresh_ext_draw_size` `lv_obj_refresh_self_size` `lv_obj_refresh_style` `lv_obj_remove_event` `lv_obj_remove_event_cb` `lv_obj_remove_event_cb_with_user_data` `lv_obj_remove_local_style_prop` `lv_obj_remove_style` `lv_obj_report_style_change` `lv_obj_scroll_by` `lv_obj_scroll_by_bounded` `lv_obj_scroll_to` `lv_obj_scroll_to_view_recursive` `lv_obj_scroll_to_x` `lv_obj_scrollbar_invalidate` `lv_obj_send_event` `lv_obj_set_flag` `lv_obj_set_layout` `lv_obj_set_local_style_prop` `lv_obj_set_scroll_snap_x` `lv_obj_set_scroll_snap_y` `lv_obj_set_state` `lv_obj_set_style_align` `lv_obj_set_style_base_dir` `lv_obj_set_style_bg_image_src` `lv_obj_set_style_flex_cross_place` `lv_obj_set_style_flex_flow` `lv_obj_set_style_flex_grow` `lv_obj_set_style_flex_main_place` `lv_obj_set_style_flex_track_place` `lv_obj_set_style_height` `lv_obj_set_style_image_opa` `lv_obj_set_style_layout` `lv_obj_set_style_min_width` `lv_obj_set_style_opa_layered` `lv_obj_set_style_outline_color` `lv_obj_set_style_outline_pad` `lv_obj_set_style_width` `lv_obj_set_style_x` `lv_obj_set_style_y` `lv_obj_set_user_data` `lv_obj_stop_scroll_anim` `lv_obj_style_apply_color_filter` `lv_obj_style_apply_recolor` `lv_obj_transform_point` `lv_obj_transform_point_array` `lv_obj_tree_walk` |
+| `lv_obj_*` | 96 | `lv_obj_add_style` `lv_obj_area_is_visible` `lv_obj_calculate_ext_draw_size` `lv_obj_calculate_style_text_align` `lv_obj_class` `lv_obj_enable_style_refresh` `lv_obj_get_child_by_type` `lv_obj_get_child_count_by_type` `lv_obj_get_class` `lv_obj_get_click_area` `lv_obj_get_content_coords` `lv_obj_get_content_height` `lv_obj_get_content_width` `lv_obj_get_display` `lv_obj_get_group` `lv_obj_get_index` `lv_obj_get_scroll_dir` `lv_obj_get_scroll_end` `lv_obj_get_scroll_left` `lv_obj_get_scroll_right` `lv_obj_get_scroll_snap_x` `lv_obj_get_scroll_snap_y` `lv_obj_get_scroll_top` `lv_obj_get_scroll_x` `lv_obj_get_scrollbar_area` `lv_obj_get_scrollbar_mode` `lv_obj_get_self_height` `lv_obj_get_self_width` `lv_obj_get_state` `lv_obj_get_style_opa_recursive` `lv_obj_get_style_recolor_recursive` `lv_obj_get_transformed_area` `lv_obj_get_user_data` `lv_obj_get_x` `lv_obj_get_y2` `lv_obj_get_y_aligned` `lv_obj_has_flag_any` `lv_obj_hit_test` `lv_obj_init_draw_arc_dsc` `lv_obj_init_draw_image_dsc` `lv_obj_init_draw_label_dsc` `lv_obj_init_draw_line_dsc` `lv_obj_init_draw_rect_dsc` `lv_obj_is_editable` `lv_obj_is_group_def` `lv_obj_is_layout_positioned` `lv_obj_is_valid` `lv_obj_is_visible` `lv_obj_mark_layout_as_dirty` `lv_obj_move_children_by` `lv_obj_move_to` `lv_obj_readjust_scroll` `lv_obj_redraw` `lv_obj_refr_pos` `lv_obj_refr_size` `lv_obj_refresh_ext_draw_size` `lv_obj_refresh_self_size` `lv_obj_refresh_style` `lv_obj_remove_local_style_prop` `lv_obj_remove_style` `lv_obj_report_style_change` `lv_obj_scroll_by` `lv_obj_scroll_by_bounded` `lv_obj_scroll_to` `lv_obj_scroll_to_view_recursive` `lv_obj_scroll_to_x` `lv_obj_scrollbar_invalidate` `lv_obj_set_flag` `lv_obj_set_local_style_prop` `lv_obj_set_scroll_snap_x` `lv_obj_set_scroll_snap_y` `lv_obj_set_state` `lv_obj_set_style_align` `lv_obj_set_style_base_dir` `lv_obj_set_style_bg_image_src` `lv_obj_set_style_flex_cross_place` `lv_obj_set_style_flex_flow` `lv_obj_set_style_flex_grow` `lv_obj_set_style_flex_main_place` `lv_obj_set_style_flex_track_place` `lv_obj_set_style_height` `lv_obj_set_style_image_opa` `lv_obj_set_style_layout` `lv_obj_set_style_min_width` `lv_obj_set_style_opa_layered` `lv_obj_set_style_outline_color` `lv_obj_set_style_outline_pad` `lv_obj_set_style_width` `lv_obj_set_style_x` `lv_obj_set_style_y` `lv_obj_set_user_data` `lv_obj_stop_scroll_anim` `lv_obj_style_apply_color_filter` `lv_obj_style_apply_recolor` `lv_obj_transform_point` `lv_obj_transform_point_array` |
 | `lv_palette_*` | 3 | `lv_palette_darken` `lv_palette_lighten` `lv_palette_main` |
 | `lv_pct_*` | 1 | `lv_pct_to_px` |
 | `lv_point_*` | 6 | `lv_point_array_transform` `lv_point_from_precise` `lv_point_set` `lv_point_swap` `lv_point_to_precise` `lv_point_transform` |
@@ -380,7 +405,7 @@ description: "由文档构建流水线直接从仓库公开头文件、src/ 与 
 | `lv_theme_*` | 4 | `lv_theme_apply` `lv_theme_default_get` `lv_theme_get_color_primary` `lv_theme_get_from_obj` |
 | `lv_tick_*` | 1 | `lv_tick_diff` |
 | `lv_tileview_*` | 2 | `lv_tileview_class` `lv_tileview_tile_class` |
-| `lv_timer_*` | 4 | `lv_timer_get_idle` `lv_timer_get_paused` `lv_timer_ready` `lv_timer_set_cb` |
+| `lv_timer_*` | 3 | `lv_timer_get_idle` `lv_timer_get_paused` `lv_timer_ready` |
 | `lv_trigo_*` | 2 | `lv_trigo_cos` `lv_trigo_sin` |
 | `lv_utils_*` | 1 | `lv_utils_bsearch` |
 | `lv_win_*` | 1 | `lv_win_class` |

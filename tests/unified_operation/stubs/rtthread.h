@@ -17,7 +17,6 @@ struct rt_thread { unsigned id; void (*entry)(void *); void *parameter; };
 struct rt_event { uint32_t bits; unsigned sends; };
 struct rt_mutex { unsigned held; };
 struct rt_semaphore { unsigned count; };
-struct rt_object_global_scope { rt_thread_t thread; struct rt_object_global_scope *previous; };
 
 #define RT_EOK 0
 #define RT_WAITING_FOREVER (-1)
@@ -29,6 +28,7 @@ struct rt_object_global_scope { rt_thread_t thread; struct rt_object_global_scop
 #define RT_TICK_PER_SECOND 1000
 #endif
 
+#define RT_USING_MODULE
 #define RT_USING_THREAD_MEM_CONTEXT
 #define RT_USING_MODULE_OBJECT_CONTEXT
 #define INIT_COMPONENT_EXPORT(fn) int test_init_##fn(void) { return fn(); }
@@ -54,7 +54,7 @@ int rt_sem_init(struct rt_semaphore *sem, const char *name, unsigned count, int 
 int rt_sem_detach(struct rt_semaphore *sem);
 int rt_sem_take(struct rt_semaphore *sem, int wait);
 int rt_sem_release(struct rt_semaphore *sem);
-int rt_object_global_scope_enter(struct rt_object_global_scope *scope);
-int rt_object_global_scope_leave(struct rt_object_global_scope *scope);
+
+#include "epd_rt_context_port.h"
 
 #endif

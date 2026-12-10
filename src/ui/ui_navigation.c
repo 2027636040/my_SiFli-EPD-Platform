@@ -57,7 +57,8 @@ static const struct
     [UI_PAGE_FILE_PICKER] = {NULL, "file_picker", false},
     [UI_PAGE_AI_SETTINGS] = {"settings", "ai_settings", false},
     [UI_PAGE_AI_SELECT] = {NULL, "ai_select", false},
-    [UI_PAGE_SPEECH_SETTINGS] = {"settings", "speech_settings", false}
+    [UI_PAGE_SPEECH_SETTINGS] = {"settings", "speech_settings", false},
+    [UI_PAGE_FIRMWARE_UPDATE] = {"settings", "update", false}
 };
 
 static void page_message(gui_app_msg_type_t message, void *parameter)

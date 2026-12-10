@@ -17,13 +17,17 @@ DEFAULT_WAVEFORM = ROOT / "src/boards/epd_e0470a03_57x/waveform/epd_waveform.bin
 ERASE_SIZE = 4096
 ZIP_LIMIT = 16 * 1024 * 1024
 
-# The insertion order is also the Flash write order.
+# The insertion order is also the Flash write order (dfu then ftab ALWAYS last).
 TARGETS = {
     "main": ("HCPU_FLASH_CODE", "ER_IROM1.bin", "main.bin/ER_IROM1.bin"),
     "resources": ("BUILTIN_RESOURCE", "ER_IROM2.bin", "main.bin/ER_IROM2.bin"),
     "acpu": ("DFU_ACPU_FLASH", "acpu.bin", "acpu/acpu.bin"),
     "waveform": ("CUSTOM_EPD_WAVE_TABLE", "waveform.bin", DEFAULT_WAVEFORM),
+    "dfu": ("DFU_LOADER", "dfu.bin", "dfu/dfu.bin"),
+    "ftab": (None, "ftab.bin", "ftab/ftab.bin"),
 }
+FTAB_ADDRESS = 0x12000000
+FTAB_CAPACITY = 0x00020000
 
 
 def ptab_number(value):
@@ -43,15 +47,22 @@ def read_targets(ptab):
     base = ptab_number(flash["base"])
     partitions = {}
     for target, (tag, _, _) in TARGETS.items():
-        matching = [region for region in flash["regions"] if tag in region.get("tags", [])]
-        if len(matching) != 1:
-            raise ValueError(f"Expected one flash2 partition tagged {tag}")
-        offset = ptab_number(matching[0]["offset"])
-        size = ptab_number(matching[0]["max_size"])
-        address = base + offset
-        if (base < 0 or offset < 0 or size <= 0 or address + size > 2**32
-                or address % ERASE_SIZE or size % ERASE_SIZE):
-            raise ValueError(f"Invalid erase-aligned partition for {target}")
+        if tag is None:
+            # Flash table lives at flash2 base (0x12000000, max 128 KiB).
+            address, size = base, FTAB_CAPACITY
+        else:
+            matching = [region for region in flash["regions"] if tag in region.get("tags", [])]
+            if len(matching) != 1:
+                raise ValueError(f"Expected one flash2 partition tagged {tag}")
+            offset = ptab_number(matching[0]["offset"])
+            size = ptab_number(matching[0]["max_size"])
+            if target == "dfu":
+                # Reserve the final two 4 KiB sectors for DFU state/request journals.
+                size -= 2 * ERASE_SIZE
+            address = base + offset
+            if (base < 0 or offset < 0 or size <= 0 or address + size > 2**32
+                    or address % ERASE_SIZE or size % ERASE_SIZE):
+                raise ValueError(f"Invalid erase-aligned partition for {target}")
         for prior_address, prior_size in partitions.values():
             if address < prior_address + prior_size and prior_address < address + size:
                 raise ValueError(f"Overlapping partition for {target}")
@@ -82,7 +93,16 @@ def add_image(archive, target, path, partition):
             "size": info.file_size, "crc32": info.CRC}
 
 
-def package_dfu(output, ptab, images, *, store=False):
+def sign_ed25519(priv_pem_path: Path, message: bytes) -> bytes:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import load_pem_private_key
+    key = load_pem_private_key(priv_pem_path.read_bytes(), password=None)
+    if not isinstance(key, Ed25519PrivateKey):
+        raise ValueError("sign-key must be an Ed25519 private key PEM")
+    return key.sign(message)
+
+
+def package_dfu(output, ptab, images, *, store=False, sign_key=None, migrate_flash_config=False):
     if not images or images.keys() - TARGETS.keys():
         raise ValueError("Select at least one supported upgrade target")
     if output.resolve() in {path.resolve() for path in (ptab, *images.values())}:
@@ -90,6 +110,8 @@ def package_dfu(output, ptab, images, *, store=False):
 
     partitions = read_targets(ptab)
     manifest = {"format_version": 1, "board": BOARD, "layout": LAYOUT}
+    if migrate_flash_config:
+        manifest["migrate_flash_config"] = True
     compression = zipfile.ZIP_STORED if store else zipfile.ZIP_DEFLATED
     temp_path = None
     try:
@@ -101,7 +123,11 @@ def package_dfu(output, ptab, images, *, store=False):
                     add_image(archive, target, images[target], partitions[target])
                     for target in TARGETS if target in images
                 ]
-                archive.writestr("manifest.json", json.dumps(manifest, separators=(",", ":")))
+                manifest_bytes = json.dumps(manifest, separators=(",", ":")).encode("utf-8")
+                archive.writestr("manifest.json", manifest_bytes)
+                if sign_key is not None:
+                    sig = sign_ed25519(Path(sign_key), manifest_bytes)
+                    archive.writestr("manifest.sig", sig)
             if temp.tell() > ZIP_LIMIT:
                 raise ValueError(f"ZIP exceeds {ZIP_LIMIT} bytes")
         temp_path.replace(output)
@@ -119,22 +145,26 @@ def main():
     parser.add_argument("--build-dir", type=Path, default=DEFAULT_BUILD,
                         help="Directory containing the main, resources and ACPU binaries")
     parser.add_argument("--store", action="store_true", help="Store entries without compression")
-    parser.add_argument("--all", action="store_true", help="Include all four targets")
+    parser.add_argument("--all", action="store_true", help="Include classic four targets (main/resources/acpu/waveform)")
+    parser.add_argument("--sign-key", type=Path, default=None, help="Ed25519 private key PEM to sign manifest.json")
+    parser.add_argument("--migrate-flash-config", action="store_true", help="Mark manifest for flash config backup/restore")
     for target, (_, filename, _) in TARGETS.items():
         parser.add_argument(f"--{target}", type=Path, metavar="BIN", nargs="?", const=True,
                             help=f"Include {filename}; omit BIN to use the project artifact")
     args = parser.parse_args()
 
     images = {}
+    classic_targets = {"main", "resources", "acpu", "waveform"}
     for target, (_, _, default) in TARGETS.items():
         value = getattr(args, target)
-        if value is True or (args.all and value is None):
+        if value is True or (args.all and value is None and target in classic_targets):
             value = args.build_dir / default
         if value is not None:
             images[target] = value
 
     try:
-        manifest = package_dfu(args.output, args.ptab, images, store=args.store)
+        manifest = package_dfu(args.output, args.ptab, images, store=args.store,
+                               sign_key=args.sign_key, migrate_flash_config=args.migrate_flash_config)
     except (OSError, TypeError, ValueError, KeyError, zipfile.LargeZipFile) as exc:
         parser.error(str(exc))
     for image in manifest["images"]:

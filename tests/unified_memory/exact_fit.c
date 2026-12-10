@@ -139,7 +139,7 @@ static void exact_credit(bool sufficient, size_t remainder)
         void *p = rt_memheap_alloc(heaps[0], available - remainder);
         assert(epd_memory_credit_get(credit, &snapshot));
         if (sufficient) {
-            assert(p && header(p)->owner == credit && physical(p) == charged);
+            assert(p && block_owner(p) == credit && physical(p) == charged);
             assert(!snapshot.unused[backends[0]] && snapshot.physical[backends[0]] == charged);
             audit();
             /* Free from SYSTEM must settle the allocation's original credit. */

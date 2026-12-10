@@ -40,11 +40,16 @@ def main():
             exe = build / f'core-{rate}'
             sources = [HERE / 'core.c', *json_sources, ROOT / 'src/platform/epd_memory_manager.c',
                        ROOT / 'src/platform/epd_memory_sdk.c', ROOT / 'src/platform/epd_resource_runtime.c',
+                       ROOT / 'src/platform/epd_memheap.c', ROOT / 'src/platform/epd_thread_context.c',
                        ROOT / 'src/ui/platform/app_memory.c',
-                       *(SDK / 'src' / n for n in ('memheap.c', 'thread.c', 'idle.c'))]
+                       *(SDK / 'src' / n for n in ('thread.c', 'idle.c'))]
             subprocess.run([*common, '-D__RTTHREAD__', '-DRT_USING_MUTEX', f'-DRT_TICK_PER_SECOND={rate}',
                             '-Wno-pointer-to-int-cast', '-Wno-int-to-pointer-cast',
-                            *map(str, sources), '-Wl,--gc-sections', '-lm', '-o', str(exe)], check=True)
+                            *map(str, sources),
+                            '-Wl,--wrap=rt_thread_init,--wrap=rt_thread_startup,--wrap=rt_thread_detach'
+                            ',--wrap=rt_thread_create,--wrap=rt_thread_delete,--wrap=rt_thread_exit'
+                            ',--wrap=rt_thread_control',
+                            '-Wl,--gc-sections', '-lm', '-o', str(exe)], check=True)
             for case in ('sram_reserved', 'psram_denied', 'psram_exhausted', 'closed_owner', 'backend_init'):
                 subprocess.run([str(exe), case], env=env, check=True, timeout=20)
         for control in (False, True):

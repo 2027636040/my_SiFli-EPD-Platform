@@ -47,7 +47,7 @@ __RAM_BASE = HPSYS_RAM0_BASE;
 __RAM_SIZE = HCPU_RAM_DATA_SIZE;
 
 /* The main image copies retained code after leaving the bootloader. */
-__epd_retm_ram1_start__ = HPSYS_RAM1_BASE + 0xf800;
+__epd_retm_ram1_start__ = HPSYS_RAM1_BASE + 0xfa00;
 __epd_retm_ram1_limit__ = HPSYS_RAM1_BASE + HPSYS_RAM1_SIZE;
 
 /*--------------------- Stack / Heap Configuration ----------------------------
@@ -194,6 +194,16 @@ SECTIONS
     __rw_retm_data_end__ = .;
 
   } > RETM_RAM1 AT > ROM
+
+  /* Crash capture & secret-redacted ulog ring buffer (16 KB, survives soft reset). */
+  .epd_crash_noinit (NOLOAD) :
+  {
+    . = ALIGN(8);
+    __epd_crash_noinit_start__ = .;
+    KEEP(*(.epd_crash_noinit*))
+    . = ALIGN(8);
+    __epd_crash_noinit_end__ = .;
+  } > RETM_RAM1
 #endif /* !FLASH_TABLE_ONLY */
 
 
@@ -607,8 +617,8 @@ SECTIONS
     _ebss = ABSOLUTE(.);
   } > RAM AT > RAM
 
-  /* The zero table stops at __bss_end__; the RT-Thread heap skips code. */
-  __bss_end = ALIGN(__rw_retm_data_end__, 8);
+  /* The zero table stops at __bss_end__; the RT-Thread heap skips code & crash noinit. */
+  __bss_end = ALIGN(__epd_crash_noinit_end__, 8);
   __end__ = __bss_end;
   PROVIDE(end = __bss_end);
   __epd_heap_start__ = __bss_end;
@@ -619,16 +629,18 @@ SECTIONS
          __rw_retm_data_end__ == ADDR(.retm_data) + SIZEOF(.retm_data),
          "retained code symbols must cover the complete output section")
   ASSERT(SIZEOF(.retm_data) > 0 && (SIZEOF(.retm_data) % 4) == 0 &&
-         SIZEOF(.retm_data) <= LENGTH(RETM_RAM1),
-         "retained code exceeds RAM1 window or copy alignment")
+         SIZEOF(.retm_data) + SIZEOF(.epd_crash_noinit) <= LENGTH(RETM_RAM1),
+         "retained code + crash noinit exceeds RAM1 window or copy alignment")
+  ASSERT(SIZEOF(.epd_crash_noinit) <= 16384,
+         "epd_crash_noinit exceeds 16 KB budget")
   ASSERT(__epd_retm_ram1_start__ >= HPSYS_RAM1_BASE &&
          __epd_retm_ram1_limit__ <= HPSYS_RAM1_BASE + HPSYS_RAM1_SIZE,
          "retained code leaves physical RAM1")
   ASSERT(__bss_end__ <= __epd_retm_ram1_start__,
          "static SRAM or zero table overlaps retained code")
-  ASSERT(__epd_heap_start__ >= __rw_retm_data_end__ &&
+  ASSERT(__epd_heap_start__ >= __epd_crash_noinit_end__ &&
          __epd_heap_start__ < __epd_heap_end__,
-         "heap overlaps retained code or is empty")
+         "heap overlaps retained code/crash noinit or is empty")
 
   /*
    * Secondary bss section, optional

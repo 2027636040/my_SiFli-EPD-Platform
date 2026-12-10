@@ -8,7 +8,9 @@ group = DefineGroup('platform_memory', src, depend=['EPD_USE_LVGL'],
                                ',--wrap=rt_thread_init,--wrap=rt_thread_startup,--wrap=rt_thread_detach'
                                ',--wrap=rt_thread_create,--wrap=rt_thread_delete,--wrap=rt_thread_exit'
                                ',--wrap=rt_thread_control'
-                               ',--wrap=rt_object_init,--wrap=rt_object_allocate'] +
+                               ',--wrap=rt_object_init,--wrap=rt_object_allocate'
+                               ',--wrap=rt_hw_hard_fault_exception,--wrap=rt_hw_mem_manage_exception'
+                               ',--wrap=rt_assert_handler,--wrap=__assert_func'] +
                     (['-Wl,--wrap=rt_system_power_manager'] if GetDepend('RT_USING_PM') else []) +
                     (['-Wl,--wrap=lv_font_tiny_init'] if GetDepend('LV_USE_TINY_TTF') else []) +
                     (['-Wl,--wrap=littlevgl2rtt_fps_init'] if GetDepend('LVGL_V9') else []) +

@@ -1483,6 +1483,17 @@ void epd_display_queue_chunk(const void *pixels, uint32_t stride, bool first, bo
 void epd_display_set_pending(bool value) { pending = value; }
 void epd_panel_resume(void) { resume_pending = true; }
 bool epd_panel_last_frame_succeeded(void) { return frame_succeeded; }
+void epd_panel_get_stats(uint32_t *full_count, uint32_t *partial_count, uint32_t *error_count)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    uint32_t full = panel_stats.gc + panel_stats.init;
+    uint32_t partial = panel_stats.gl + panel_stats.input + panel_stats.other;
+    uint32_t errs = panel_stats.errors;
+    rt_hw_interrupt_enable(level);
+    if (full_count) *full_count = full;
+    if (partial_count) *partial_count = partial;
+    if (error_count) *error_count = errs;
+}
 bool epd_panel_idle(void)
 {
     rt_base_t level = rt_hw_interrupt_disable();

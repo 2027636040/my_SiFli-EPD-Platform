@@ -419,6 +419,10 @@
     "ai_error_model": {
       "zh_cn": "请先添加模型标识",
       "en_us": "Add a model ID first."
+    },
+    "ai_managed_hint": {
+      "zh_cn": "凭据由系统托管，可切换默认服务、模型或测试连接",
+      "en_us": "Credentials managed by system; switch defaults, models, or test freely"
     }
   }
 }

@@ -227,6 +227,14 @@
     "speech_service_error": {
       "zh_cn": "语音服务失败，请检查服务配置",
       "en_us": "Speech service failed. Check the service configuration"
+    },
+    "speech_unavailable": {
+      "zh_cn": "未提供",
+      "en_us": "Unavailable"
+    },
+    "speech_managed_hint": {
+      "zh_cn": "凭据由系统托管，可自由切换音色、语速或试听",
+      "en_us": "Credentials managed by system; switch voice, speed, or test freely"
     }
   }
 }

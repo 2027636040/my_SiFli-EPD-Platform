@@ -93,6 +93,61 @@ env.Append(CPPDEFINES=[
     'RT_USING_THREAD_MEM_CONTEXT=1',
     'RT_USING_MODULE_OBJECT_CONTEXT=1',
 ])
+
+# Cloud Ops & OTA build-time configuration (open-source defaults: OFF / empty).
+# Official releases may supply an untracked release.env file or SCons ARGUMENTS / os.environ.
+_cloud_cfg = {}
+_release_env_path = ARGUMENTS.get('RELEASE_ENV', os.path.join(os.getcwd(), 'release.env'))
+if os.path.isfile(_release_env_path):
+    with open(_release_env_path, 'r', encoding='utf-8') as _f:
+        for _line in _f:
+            _line = _line.strip()
+            if not _line or _line.startswith('#') or '=' not in _line:
+                continue
+            _k, _v = _line.split('=', 1)
+            _cloud_cfg[_k.strip()] = _v.strip().strip('"').strip("'")
+
+def _resolve_cloud_opt(name, default_val=''):
+    if name in ARGUMENTS:
+        return str(ARGUMENTS.get(name)).strip()
+    if name in _cloud_cfg:
+        return _cloud_cfg[name]
+    if name in os.environ:
+        return str(os.environ[name]).strip()
+    return default_val
+
+_cloud_enabled_str = _resolve_cloud_opt('EPD_CLOUD_ENABLED', '')
+_cloud_enabled = (_cloud_enabled_str in ('1', 'y', 'Y', 'true', 'TRUE')) or bool(GetDepend('EPD_CLOUD_ENABLED'))
+_cloud_base_url = _resolve_cloud_opt('EPD_CLOUD_BASE_URL', str(getattr(rtconfig, 'EPD_CLOUD_BASE_URL', '')).strip('"'))
+_build_flavor = _resolve_cloud_opt('EPD_BUILD_FLAVOR', str(getattr(rtconfig, 'EPD_BUILD_FLAVOR', 'community')).strip('"')) or 'community'
+_build_attest = _resolve_cloud_opt('EPD_BUILD_ATTEST_TOKEN', str(getattr(rtconfig, 'EPD_BUILD_ATTEST_TOKEN', '')).strip('"'))
+_ota_pubkey_hex = _resolve_cloud_opt('EPD_OTA_PUBKEY_HEX', str(getattr(rtconfig, 'EPD_OTA_PUBKEY_HEX', '')).strip('"'))
+_fw_version_code = _resolve_cloud_opt('EPD_FW_VERSION_CODE', str(getattr(rtconfig, 'EPD_FW_VERSION_CODE', 20502)))
+
+def _c_escape(s):
+    return s.replace('\\', '\\\\').replace('"', '\\"')
+
+_cloud_hdr_dir = os.path.abspath(rtconfig.OUTPUT_DIR)
+os.makedirs(_cloud_hdr_dir, exist_ok=True)
+_cloud_hdr_path = os.path.join(_cloud_hdr_dir, 'epd_cloud_build_config.h')
+_cloud_hdr_body = (
+    '#ifndef EPD_CLOUD_BUILD_CONFIG_H\n'
+    '#define EPD_CLOUD_BUILD_CONFIG_H\n'
+    '#define EPD_CLOUD_DEFAULT_ENABLED ' + ('1' if _cloud_enabled else '0') + '\n'
+    '#define EPD_CLOUD_DEFAULT_BASE_URL "' + _c_escape(_cloud_base_url) + '"\n'
+    '#define EPD_BUILD_FLAVOR_STR "' + _c_escape(_build_flavor) + '"\n'
+    '#define EPD_BUILD_ATTEST_STR "' + _c_escape(_build_attest) + '"\n'
+    '#define EPD_OTA_PUBKEY_HEX_STR "' + _c_escape(_ota_pubkey_hex) + '"\n'
+    '#define EPD_FW_VERSION_CODE_VAL ' + (str(int(_fw_version_code)) if _fw_version_code.isdigit() else '20502') + '\n'
+    '#endif\n'
+)
+_cloud_hdr_old = None
+if os.path.isfile(_cloud_hdr_path):
+    with open(_cloud_hdr_path, 'r', encoding='utf-8') as _hf:
+        _cloud_hdr_old = _hf.read()
+if _cloud_hdr_old != _cloud_hdr_body:
+    with open(_cloud_hdr_path, 'w', encoding='utf-8') as _hf:
+        _hf.write(_cloud_hdr_body)
    
 # Prepare building environment
 objs = PrepareBuilding(env)
@@ -344,8 +399,14 @@ if GetDepend('EPD_COMPUTE_ACPU'):
                  shared_option={'PARTITION_TABLE': env['PARTITION_TABLE']})
 
 # Register the RAM-loaded TF DFU before the SDK generates the flash table.
+# Export EPD_OTA_PUBKEY_HEX to process env so child SCons invocation picks it up
+# (empty on open-source builds so dfu_ota_key.h cleanly omits any embedded key).
+os.environ['EPD_OTA_PUBKEY_HEX'] = _ota_pubkey_hex or ''
+_dfu_shared = {'PARTITION_TABLE': env['PARTITION_TABLE']}
+if _ota_pubkey_hex:
+    _dfu_shared['EPD_OTA_PUBKEY_HEX'] = _ota_pubkey_hex
 AddChildProj('dfu', os.path.abspath('dfu'), False, core='HCPU',
-             shared_option={'PARTITION_TABLE': env['PARTITION_TABLE']})
+             shared_option=_dfu_shared)
 
 # Add flash table
 AddFTAB(SIFLI_SDK,rtconfig.CHIP)

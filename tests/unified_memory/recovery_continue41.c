@@ -41,13 +41,13 @@ static void continuation(const char *name)
         assert(old.state == EPD_MEMORY_RECOVERY_DENIED && old.result == EPD_MEMORY_CANCELLED);
         assert(epd_memory_recovery_poll(&old, false) == EPD_MEMORY_RECOVERY_DENIED);
         assert(epd_memory_recovery_continue(&next, &next) == EPD_MEMORY_RECOVERY_DENIED);
-        void *fresh = rt_memheap_alloc(heaps[0], 256); assert(fresh && header(fresh)->owner == second);
+        void *fresh = rt_memheap_alloc(heaps[0], 256); assert(fresh && block_owner(fresh) == second);
         rt_memheap_free(fresh);
         epd_memory_recovery_t same = {0};
         assert(epd_memory_recovery_continue(&same, &next) == EPD_MEMORY_RECOVERY_DENIED && !same.used);
         assert(next.state == EPD_MEMORY_RECOVERY_READY);
     }
-    assert(header(retained)->owner == first && ((unsigned char *)retained)[63] == 0x71);
+    assert(block_owner(retained) == first && ((unsigned char *)retained)[63] == 0x71);
     rt_memheap_free(retained); epd_memory_owner_leave_trusted(before);
     epd_memory_credit_end(second); epd_memory_owner_release_trusted(second);
     epd_memory_owner_release_trusted(account); assert(!pressure_calls); audit();

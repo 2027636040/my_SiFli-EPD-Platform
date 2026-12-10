@@ -1,5 +1,6 @@
 #include "weather_ui.h"
 #include "storage.h"
+#include "services/cloud/epd_eval.h"
 
 static char city_draft[WEATHER_CITY_ID_MAX];
 static bool city_draft_valid;
@@ -127,15 +128,17 @@ bool weather_settings_render(void)
 
 void weather_settings_create(lv_obj_t *screen)
 {
+    bool managed = epd_eval_is_weather_managed();
     weather_title(screen, weather_settings_title, ui_font_title());
     current->weather_config_label = centered_label(screen, "", MARGIN, 246, CONTENT_WIDTH, ui_font_small());
     lv_label_set_long_mode(current->weather_config_label, LV_LABEL_LONG_WRAP);
     lv_obj_set_height(current->weather_config_label, 80);
     weather_settings_render();
-    current->form[0] = weather_button(screen, MARGIN, 348, CONTENT_WIDTH, 84, weather_import_config, WEATHER_IMPORT);
-    current->form[1] = weather_button(screen, MARGIN, 464, CONTENT_WIDTH, 84, weather_city_title, UI_PAGE_CITY);
-    current->form[2] = weather_button(screen, MARGIN, 580, CONTENT_WIDTH, 84, weather_history_title, UI_PAGE_CITY_HISTORY);
-    current->form[3] = weather_centered(screen, weather_config_file, MARGIN, 724, CONTENT_WIDTH, ui_font_small());
+    current->form[0] = managed ? NULL : weather_button(screen, MARGIN, 348, CONTENT_WIDTH, 84, weather_import_config, WEATHER_IMPORT);
+    current->form[1] = weather_button(screen, MARGIN, 452, CONTENT_WIDTH, 84, weather_auto_locate, WEATHER_AUTO_LOCATE);
+    current->form[2] = weather_button(screen, MARGIN, 556, CONTENT_WIDTH, 84, weather_city_title, UI_PAGE_CITY);
+    current->form[3] = weather_button(screen, MARGIN, 660, CONTENT_WIDTH, 84, weather_history_title, UI_PAGE_CITY_HISTORY);
+    current->form[4] = managed ? NULL : weather_centered(screen, weather_config_file, MARGIN, 780, CONTENT_WIDTH, ui_font_small());
 }
 
 void weather_settings_layout(void)
@@ -151,12 +154,14 @@ void weather_settings_layout(void)
         lv_label_set_long_mode(current->weather_config_label, LV_LABEL_LONG_WRAP);
         lv_obj_set_height(current->weather_config_label, label_height);
         y += label_height + gap;
-        for (unsigned i = 0; i < 3; ++i)
+        for (unsigned i = 0; i < 4; ++i)
         {
+            if (!current->form[i]) continue;
             weather_button_layout(current->form[i], area.x1, y, width, epd_ui_touch(84));
             y += epd_ui_touch(84) + gap;
         }
-        weather_label_layout(current->form[3], area.x1, y, width, ui_font_small());
+        if (current->form[4])
+            weather_label_layout(current->form[4], area.x1, y, width, ui_font_small());
     }
     else if (current->id == UI_PAGE_CITY)
     {

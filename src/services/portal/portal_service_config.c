@@ -5,6 +5,7 @@
 #include "ai_settings.h"
 #include "ai_json.h"
 #include "speech_settings.h"
+#include "services/cloud/epd_eval.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -76,8 +77,10 @@ static int ai_read(char **output)
     uint32_t generation = s->generation;
     bool initialized = s->initialized;
     portal_json_t j; portal_json_init(&j, text, capacity);
+    bool managed = epd_eval_is_active();
     portal_json_raw(&j, "{"); bool_field(&j, "initialized", initialized);
     portal_json_raw(&j, ","); bool_field(&j, "busy", s->busy);
+    portal_json_raw(&j, ","); bool_field(&j, "managed", managed);
     portal_json_raw(&j, ","); string_field(&j, "default_id", s->default_id);
     portal_json_raw(&j, ",\"profiles\":[");
     for (size_t i = 0; i < s->profile_count; ++i)
@@ -112,8 +115,10 @@ static int speech_read(char **output)
     char *text = epd_app_alloc(capacity, EPD_APP_PSRAM);
     if (!text) return 503;
     portal_json_t j; portal_json_init(&j, text, capacity);
+    bool managed = epd_eval_is_active();
     portal_json_raw(&j, "{"); bool_field(&j, "initialized", s.initialized);
     portal_json_raw(&j, ","); bool_field(&j, "busy", s.busy);
+    portal_json_raw(&j, ","); bool_field(&j, "managed", managed);
     portal_json_raw(&j, ","); string_field(&j, "asr", speech_provider_id(s.asr));
     portal_json_raw(&j, ","); string_field(&j, "tts", speech_provider_id(s.tts));
     portal_json_raw(&j, ",\"providers\":[");
@@ -121,9 +126,11 @@ static int speech_read(char **output)
     for (speech_provider_t provider = SPEECH_TENCENT; provider < SPEECH_PROVIDER_COUNT; ++provider)
     {
         const speech_settings_account_t *a = &s.accounts[provider];
+        bool available = !managed || epd_eval_speech_has_provider((int)provider);
         portal_json_raw(&j, provider == SPEECH_TENCENT ? "{" : ",{");
         string_field(&j, "id", speech_provider_id(provider));
         portal_json_raw(&j, ","); string_field(&j, "name", names[provider]);
+        portal_json_raw(&j, ","); bool_field(&j, "available", available);
         portal_json_raw(&j, ","); bool_field(&j, "configured", a->configured);
         portal_json_raw(&j, ","); bool_field(&j, "enabled", a->enabled);
         portal_json_raw(&j, ","); string_field(&j, "voice", a->voice);
@@ -324,12 +331,138 @@ static int error_response(bool speech, int error, bool completed, char *output, 
     if (error == (speech ? EPD_SPEECH_BUSY : EPD_AI_BUSY)) return 409;
     return 503;
 }
+static int managed_forbidden(char *output, size_t capacity)
+{
+    int n = snprintf(output, capacity,
+                     "{\"error\":\"forbidden\",\"message\":\"当前配置由系统统一管理，不可修改、删除或导出凭据。\"}");
+    return n >= 0 && (size_t)n < capacity ? 403 : 500;
+}
+
+static int handle_eval_submit(bool speech, const ai_cjson *root, char *output, size_t capacity)
+{
+    char operation[24] = {0};
+    if (!read_string(root, "operation", operation, sizeof(operation), true))
+        return error_response(speech, speech ? EPD_SPEECH_INVALID : EPD_AI_INVALID, false, output, capacity);
+
+    if (!speech)
+    {
+        if (!strcmp(operation, "default"))
+        {
+            char profile_id[EPD_AI_ID_SIZE] = {0};
+            if (!read_string(root, "profile_id", profile_id, sizeof(profile_id), true))
+                return error_response(false, EPD_AI_INVALID, false, output, capacity);
+            if (!epd_eval_ai_set_default_id(profile_id))
+                return error_response(false, EPD_AI_NOT_FOUND, false, output, capacity);
+            int n = snprintf(output, capacity, "{\"state\":\"done\"}");
+            return n >= 0 && (size_t)n < capacity ? 200 : 500;
+        }
+        if (!strcmp(operation, "select_model"))
+        {
+            char profile_id[EPD_AI_ID_SIZE] = {0}, model_id[EPD_AI_MODEL_SIZE] = {0};
+            if (!read_string(root, "profile_id", profile_id, sizeof(profile_id), true) ||
+                !read_string(root, "model_id", model_id, sizeof(model_id), true) ||
+                !*profile_id || !*model_id)
+                return error_response(false, EPD_AI_INVALID, false, output, capacity);
+            if (!epd_eval_ai_set_selected_model(profile_id, model_id))
+                return error_response(false, EPD_AI_NOT_FOUND, false, output, capacity);
+            int n = snprintf(output, capacity, "{\"state\":\"done\"}");
+            return n >= 0 && (size_t)n < capacity ? 200 : 500;
+        }
+        return managed_forbidden(output, capacity);
+    }
+
+    speech_provider_t provider = SPEECH_NONE;
+    if (!parse_provider(root, &provider))
+        return error_response(true, EPD_SPEECH_INVALID, false, output, capacity);
+
+    if (!strcmp(operation, "default"))
+    {
+        char kind[8] = {0};
+        if (!read_string(root, "kind", kind, sizeof(kind), true))
+            return error_response(true, EPD_SPEECH_INVALID, false, output, capacity);
+        bool is_tts = false;
+        if (!strcmp(kind, "asr")) is_tts = false;
+        else if (!strcmp(kind, "tts")) is_tts = true;
+        else return error_response(true, EPD_SPEECH_INVALID, false, output, capacity);
+        if (provider != SPEECH_NONE &&
+            (!speech_provider_supports(provider, is_tts ? EPD_SPEECH_TTS : EPD_SPEECH_ASR) ||
+             !epd_eval_speech_has_provider((int)provider)))
+            return managed_forbidden(output, capacity);
+        if (!epd_eval_speech_set_default(is_tts, (int)provider))
+            return error_response(true, EPD_SPEECH_INVALID, false, output, capacity);
+        int n = snprintf(output, capacity, "{\"state\":\"done\"}");
+        return n >= 0 && (size_t)n < capacity ? 200 : 500;
+    }
+
+    if (!strcmp(operation, "save"))
+    {
+        if (provider == SPEECH_NONE || !epd_eval_speech_has_provider((int)provider))
+            return managed_forbidden(output, capacity);
+        bool keep_creds = false;
+        if (!read_bool(root, "keep_credentials", &keep_creds) || !keep_creds)
+            return managed_forbidden(output, capacity);
+        char cred_chk[16] = {0};
+        const ai_cjson *f_app = field(root, "app_id");
+        const ai_cjson *f_sid = field(root, "secret_id");
+        const ai_cjson *f_sec = field(root, "secret");
+        const ai_cjson *f_ws  = field(root, "workspace");
+        if ((f_app && ai_cjson_IsString(f_app) && f_app->valuestring[0]) ||
+            (f_sid && ai_cjson_IsString(f_sid) && f_sid->valuestring[0]) ||
+            (f_sec && ai_cjson_IsString(f_sec) && f_sec->valuestring[0]) ||
+            (f_ws  && ai_cjson_IsString(f_ws)  && f_ws->valuestring[0]))
+            return managed_forbidden(output, capacity);
+        (void)cred_chk;
+        char voice[64] = {0};
+        if (!read_string(root, "voice", voice, sizeof(voice), false))
+            return error_response(true, EPD_SPEECH_INVALID, false, output, capacity);
+        const ai_cjson *rate_item = field(root, "rate");
+        double min = provider == SPEECH_TENCENT ? 0.6 : 0.5;
+        float rate = 1.0f;
+        if (rate_item)
+        {
+            if (!ai_cjson_IsNumber(rate_item) || !isfinite(rate_item->valuedouble) ||
+                rate_item->valuedouble < min || rate_item->valuedouble > 2.0)
+                return error_response(true, EPD_SPEECH_INVALID, false, output, capacity);
+            rate = (float)rate_item->valuedouble;
+        }
+        if (voice[0])
+        {
+            size_t vc = 0;
+            const speech_voice_t *voices = speech_settings_voices(provider, &vc);
+            bool found = false;
+            for (size_t i = 0; i < vc; ++i)
+                if (!strcmp(voices[i].id, voice)) { found = true; break; }
+            if (!found) return error_response(true, EPD_SPEECH_INVALID, false, output, capacity);
+        }
+        if (!epd_eval_speech_set_voice_rate((int)provider, voice, rate))
+            return error_response(true, EPD_SPEECH_INVALID, false, output, capacity);
+        int n = snprintf(output, capacity, "{\"state\":\"done\"}");
+        return n >= 0 && (size_t)n < capacity ? 200 : 500;
+    }
+
+    return managed_forbidden(output, capacity);
+}
+
 int portal_service_config_submit(bool speech, const char *text, size_t length, char *output, size_t capacity)
 {
     int invalid = speech ? EPD_SPEECH_INVALID : EPD_AI_INVALID;
     int unavailable = speech ? EPD_SPEECH_NO_MEMORY : EPD_AI_NO_MEMORY;
     if (!text || !length || length > PORTAL_SERVICE_CONFIG_MAX_BYTES)
         return error_response(speech,invalid,false,output,capacity);
+    if (epd_eval_is_active())
+    {
+        if (!ai_json_begin()) return error_response(speech, unavailable, false, output, capacity);
+        epd_ai_error_t parse_error = EPD_AI_OK;
+        ai_cjson *root = ai_json_parse(text, length, &parse_error);
+        int status = ai_cjson_IsObject(root)
+                         ? handle_eval_submit(speech, root, output, capacity)
+                         : error_response(speech, parse_error == EPD_AI_NO_MEMORY ? unavailable : invalid,
+                                          false, output, capacity);
+        wipe_json(root);
+        ai_cjson_Delete(root);
+        ai_json_end();
+        return status;
+    }
     size_t bytes = speech ? sizeof(speech_settings_job_t) : sizeof(ai_settings_job_t);
     void *job = ai_calloc(1,bytes);
     if (!job) return error_response(speech,unavailable,false,output,capacity);

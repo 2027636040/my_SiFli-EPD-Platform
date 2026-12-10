@@ -97,10 +97,15 @@ static void cmd_weather_city(int argc, char **argv)
 
 int weather_command(int argc, char **argv)
 {
-    if (argc < 1) rt_kprintf("svc weather status|refresh|city [id]\n");
+    if (argc < 1) rt_kprintf("svc weather status|refresh|city [id]|locate\n");
     else if (!strcmp(argv[0], "status")) cmd_weather_status(argc, argv);
     else if (!strcmp(argv[0], "refresh")) cmd_weather_refresh(argc, argv);
     else if (!strcmp(argv[0], "city")) cmd_weather_city(argc, argv);
+    else if (!strcmp(argv[0], "locate"))
+    {
+        rt_err_t ret = weather_request_job(WEATHER_JOB_AUTO_LOCATE, RT_NULL, RT_NULL);
+        rt_kprintf("auto-locate %s (%d)\n", ret == RT_EOK ? "queued" : "failed", ret);
+    }
     else return -RT_EINVAL;
     return RT_EOK;
 }

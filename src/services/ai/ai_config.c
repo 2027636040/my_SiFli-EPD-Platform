@@ -2,6 +2,7 @@
 #include "ai_internal.h"
 #include "ai_json.h"
 #include "storage_file.h"
+#include "services/cloud/epd_eval.h"
 #include <dfs_posix.h>
 #include <errno.h>
 #include <rthw.h>
@@ -473,12 +474,133 @@ epd_ai_error_t ai_config_init(void)
     return error;
 }
 
+static bool ends_with(const char *s, const char *suffix)
+{
+    if (!s || !suffix) return false;
+    size_t sl = strlen(s), sufl = strlen(suffix);
+    return sl >= sufl && strcmp(s + (sl - sufl), suffix) == 0;
+}
+
+static void fill_eval_ai_model(const epd_ai_profile_t *v, epd_ai_model_t *m, const char *model_id)
+{
+    memset(m, 0, sizeof(*m));
+    strncpy(m->id, model_id, sizeof(m->id) - 1);
+    uint32_t caps = EPD_AI_CAP_TEXT | EPD_AI_CAP_STREAM | EPD_AI_CAP_TOOLS |
+                    EPD_AI_CAP_SCHEMA | EPD_AI_CAP_NATIVE;
+    if (v->protocol != EPD_AI_MESSAGES)
+        caps |= EPD_AI_CAP_JSON;
+    if (ai_model_search_support(v, m) == AI_SEARCH_SUPPORTED)
+        caps |= EPD_AI_CAP_WEB_SEARCH | EPD_AI_CAP_NATIVE;
+    m->capabilities = caps;
+    m->max_output_tokens = 4096u;
+    m->token_field = EPD_AI_MAX_TOKENS;
+}
+
+static void fill_eval_ai_profile(const epd_eval_ai_profile_t *src, const char *def_id, ai_profile_t *dst)
+{
+    memset(dst, 0, sizeof(*dst));
+    epd_ai_profile_t *v = &dst->public;
+    v->struct_size = sizeof(*v);
+    v->version = EPD_AI_VERSION;
+    strncpy(v->id, src->id, sizeof(v->id) - 1);
+    strncpy(v->name, src->name, sizeof(v->name) - 1);
+    v->enabled = true;
+    v->is_default = (def_id && def_id[0] && strcmp(def_id, src->id) == 0);
+    v->identity_revision = 1u + epd_eval_revision();
+    if (strcmp(src->api_format, "anthropic") == 0 ||
+        strcmp(src->api_format, "messages") == 0 ||
+        ends_with(src->endpoint, "/messages"))
+    {
+        v->protocol = EPD_AI_MESSAGES;
+        dst->auth = AI_AUTH_API_KEY;
+        dst->header_count = 1u;
+        strcpy(dst->headers[0].name, "anthropic-version");
+        strcpy(dst->headers[0].value, "2023-06-01");
+    }
+    else if (strcmp(src->api_format, "openai_responses") == 0 ||
+             strcmp(src->api_format, "responses") == 0 ||
+             ends_with(src->endpoint, "/responses"))
+    {
+        v->protocol = EPD_AI_RESPONSES;
+        dst->auth = AI_AUTH_BEARER;
+    }
+    else
+    {
+        v->protocol = EPD_AI_CHAT;
+        dst->auth = AI_AUTH_BEARER;
+    }
+
+    if (v->protocol != EPD_AI_MESSAGES)
+    {
+        if (strcmp(src->preset, "deepseek") == 0 || strstr(src->endpoint, "deepseek") != NULL)
+            v->features = EPD_AI_FEATURE_DEEPSEEK;
+        else if (strcmp(src->preset, "openai") == 0 || strstr(src->endpoint, "openai.com") != NULL)
+            v->features = EPD_AI_FEATURE_OPENAI;
+    }
+
+    strncpy(dst->endpoint, src->endpoint, sizeof(dst->endpoint) - 1);
+    strncpy(dst->secret, src->secret, sizeof(dst->secret) - 1);
+    dst->connect_ms = 30000u;
+    dst->send_idle_ms = 30000u;
+    dst->first_event_ms = 90000u;
+    dst->read_idle_ms = 60000u;
+    dst->total_ms = 300000u;
+
+    char sel_model[64] = {0};
+    (void)epd_eval_ai_get_selected_model(src->id, sel_model, sizeof(sel_model));
+
+    /* Put selected model first at models[0] so apps & UI pick it by default. */
+    uint8_t out_n = 0;
+    if (sel_model[0])
+    {
+        for (uint8_t i = 0; i < src->model_count && out_n < EPD_AI_MAX_MODELS; ++i)
+        {
+            if (strcmp(src->models[i], sel_model) == 0)
+            {
+                fill_eval_ai_model(v, &v->models[out_n], src->models[i]);
+                out_n++;
+                break;
+            }
+        }
+    }
+    for (uint8_t i = 0; i < src->model_count && out_n < EPD_AI_MAX_MODELS; ++i)
+    {
+        if (sel_model[0] && strcmp(src->models[i], sel_model) == 0 && out_n > 0) continue;
+        fill_eval_ai_model(v, &v->models[out_n], src->models[i]);
+        out_n++;
+    }
+    v->model_count = out_n;
+}
+
+static bool build_eval_ai_config(ai_config_t *out)
+{
+    if (!epd_eval_is_active()) return false;
+    size_t cnt = epd_eval_ai_profile_count();
+    if (cnt == 0) return false;
+    memset(out, 0, sizeof(*out));
+    out->version = EPD_AI_VERSION;
+    out->generation = 0x40000000u + epd_eval_revision();
+    (void)epd_eval_ai_get_default_id(out->default_id, sizeof(out->default_id));
+    for (size_t i = 0; i < cnt && out->profile_count < EPD_AI_MAX_PROFILES; ++i)
+    {
+        epd_eval_ai_profile_t ep;
+        if (!epd_eval_ai_get_profile(i, &ep)) continue;
+        fill_eval_ai_profile(&ep, out->default_id, &out->profiles[out->profile_count++]);
+    }
+    return out->profile_count > 0;
+}
+
 static epd_ai_error_t snapshot(ai_config_t **out, bool wait)
 {
     if (!out) return EPD_AI_INVALID;
     *out = NULL;
     ai_config_t *copy = ai_alloc(sizeof(*copy));
     if (!copy) return EPD_AI_NO_MEMORY;
+    if (build_eval_ai_config(copy))
+    {
+        *out = copy;
+        return EPD_AI_OK;
+    }
     if (!config_lock(wait)) { ai_free(copy); return EPD_AI_BUSY; }
     bool ready = published != NULL;
     if (ready) memcpy(copy, published, sizeof(*copy));
@@ -496,6 +618,20 @@ epd_ai_error_t ai_config_acquire(const char *app, const char *id, ai_profile_t *
     *out = NULL;
     ai_profile_t *copy = ai_alloc(sizeof(*copy));
     if (!copy) return EPD_AI_NO_MEMORY;
+    if (epd_eval_is_active())
+    {
+        epd_eval_ai_profile_t ep;
+        char def_id[32] = {0};
+        (void)epd_eval_ai_get_default_id(def_id, sizeof(def_id));
+        if (epd_eval_ai_find_profile(id, &ep))
+        {
+            fill_eval_ai_profile(&ep, def_id, copy);
+            *out = copy;
+            return EPD_AI_OK;
+        }
+        ai_free(copy);
+        return EPD_AI_NOT_FOUND;
+    }
     if (!config_lock(false)) { ai_free(copy); return EPD_AI_BUSY; }
     epd_ai_error_t error = EPD_AI_STORAGE;
     if (published)
@@ -513,7 +649,13 @@ epd_ai_error_t ai_config_acquire(const char *app, const char *id, ai_profile_t *
 
 bool ai_config_current(const char *app, const ai_profile_t *profile)
 {
-    if (!app || !profile || !lock_config()) return false;
+    if (!app || !profile) return false;
+    if (epd_eval_is_active())
+    {
+        epd_eval_ai_profile_t ep;
+        return epd_eval_ai_find_profile(profile->public.id, &ep);
+    }
+    if (!lock_config()) return false;
     int index = published ? profile_index(published, profile->public.id) : -1;
     bool current = index >= 0 && published->profiles[index].public.enabled &&
         published->profiles[index].public.identity_revision == profile->public.identity_revision &&
@@ -526,6 +668,29 @@ epd_ai_error_t ai_config_list(const char *app, epd_ai_profile_t *out, size_t cap
 {
     if (!app || !count || (capacity && !out)) return EPD_AI_INVALID;
     *count = 0;
+    if (epd_eval_is_active())
+    {
+        size_t cnt = epd_eval_ai_profile_count();
+        char def_id[32] = {0};
+        (void)epd_eval_ai_get_default_id(def_id, sizeof(def_id));
+        for (size_t i = 0; i < cnt; ++i)
+        {
+            epd_eval_ai_profile_t ep;
+            if (!epd_eval_ai_get_profile(i, &ep)) continue;
+            if (*count < capacity)
+            {
+                ai_profile_t *tmp = ai_alloc(sizeof(*tmp));
+                if (tmp)
+                {
+                    fill_eval_ai_profile(&ep, def_id, tmp);
+                    out[*count] = tmp->public;
+                    ai_free(tmp);
+                }
+            }
+            ++*count;
+        }
+        return capacity && *count > capacity ? EPD_AI_LIMIT : EPD_AI_OK;
+    }
     if (!config_lock(false)) return EPD_AI_BUSY;
     if (!published) { unlock_config(); return EPD_AI_STORAGE; }
     for (size_t i = 0; i < published->profile_count; ++i)
@@ -600,6 +765,7 @@ static epd_ai_error_t commit_owned(ai_config_t *next, bool importing, uint32_t s
 
 epd_ai_error_t ai_config_commit(const ai_config_t *candidate)
 {
+    if (epd_eval_is_active()) return EPD_AI_UNAUTHORIZED;
     if (!candidate) return EPD_AI_INVALID;
     epd_ai_error_t error = reserve_writer();
     if (error != EPD_AI_OK) return error;
@@ -613,6 +779,7 @@ epd_ai_error_t ai_config_commit(const ai_config_t *candidate)
 
 epd_ai_error_t ai_config_import_prepare(const char *path, uint32_t session, ai_config_t **out)
 {
+    if (epd_eval_is_active()) return EPD_AI_UNAUTHORIZED;
     if (!out) return EPD_AI_INVALID;
     *out = NULL;
     if (!transfer_path(path)) return EPD_AI_INVALID;
@@ -633,6 +800,7 @@ epd_ai_error_t ai_config_import_prepare(const char *path, uint32_t session, ai_c
 
 epd_ai_error_t ai_config_import_commit(const ai_config_t *candidate, uint32_t session)
 {
+    if (epd_eval_is_active()) return EPD_AI_UNAUTHORIZED;
     if (!candidate) return EPD_AI_INVALID;
     epd_ai_error_t error = reserve_writer();
     if (error != EPD_AI_OK) return error;
@@ -646,6 +814,7 @@ epd_ai_error_t ai_config_import_commit(const ai_config_t *candidate, uint32_t se
 
 epd_ai_error_t ai_config_export(const char *path, uint32_t session)
 {
+    if (epd_eval_is_active()) return EPD_AI_UNAUTHORIZED;
     if (!transfer_path(path)) return EPD_AI_INVALID;
     ai_config_t *copy = NULL;
     epd_ai_error_t error = ai_config_snapshot(&copy);

@@ -1,6 +1,7 @@
 #include "ui_internal.h"
 #include "app_wallpaper.h"
 #include "ui_speech_settings.h"
+#include "ui_firmware_update.h"
 #include "reading_fonts.h"
 
 static bool home_dispatch(int *target)
@@ -50,7 +51,8 @@ static const ui_page_ops_t pages[UI_PAGE_COUNT] = {
     [UI_PAGE_AI_SETTINGS] = {ui_ai_settings_create, ui_ai_settings_resume, ui_ai_settings_pause, ui_ai_settings_stop, ui_ai_settings_action},
     [UI_PAGE_AI_SELECT] = {ui_ai_settings_create, ui_ai_settings_resume, ui_ai_settings_pause, ui_ai_settings_stop, ui_ai_settings_action},
     [UI_PAGE_SPEECH_SETTINGS] = {ui_speech_settings_create, ui_speech_settings_resume, ui_speech_settings_pause, ui_speech_settings_stop, ui_speech_settings_action},
-    [UI_PAGE_READING_FONTS] = {reading_fonts_create, reading_fonts_resume, reading_fonts_pause, reading_fonts_stop, reading_fonts_action}
+    [UI_PAGE_READING_FONTS] = {reading_fonts_create, reading_fonts_resume, reading_fonts_pause, reading_fonts_stop, reading_fonts_action},
+    [UI_PAGE_FIRMWARE_UPDATE] = {ui_firmware_update_create, ui_firmware_update_resume, ui_firmware_update_pause, ui_firmware_update_stop, ui_firmware_update_action}
 };
 
 const ui_page_ops_t *ui_page_operations(ui_page_id_t page)

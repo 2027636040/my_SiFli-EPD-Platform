@@ -6,8 +6,10 @@
 #include <rtthread.h>
 #include <rthw.h>
 #include <string.h>
-#ifndef EPD_MEMORY_HOST
+#if !defined(EPD_MEMORY_HOST) || defined(EPD_RT_CONTEXT_PORT_HOST)
 #include "epd_rt_context_port.h"
+#endif
+#ifndef EPD_MEMORY_HOST
 #include "mem_section.h"
 #include "bf0_hal.h"
 #endif

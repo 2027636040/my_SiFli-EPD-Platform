@@ -59,6 +59,16 @@ bool board_pm_key_pressed(void);
 /* Tick captured at the PA34 physical rising edge before debounce/ADC latency. */
 bool board_pm_key_press_tick(rt_tick_t *tick);
 
+typedef struct
+{
+    uint64_t deep_sleep_ms;
+    uint32_t deep_returns;
+    uint32_t foreground_returns;
+    uint32_t touch_poll_returns;
+    uint32_t timer_wakes;
+} board_pm_stats_t;
+void board_pm_get_stats(board_pm_stats_t *out);
+
 #ifdef __cplusplus
 }
 #endif

@@ -7,6 +7,7 @@
 #include "storage.h"
 #include "system_reset_guard.h"
 #include "board_service.h"
+#include "services/cloud/epd_eval.h"
 #include <string.h>
 
 typedef struct { speech_settings_job_t job; uint32_t id; bool discarded; } queued_t;
@@ -64,6 +65,31 @@ static void clear_default(speech_config_t *c, speech_provider_t provider)
 
 static epd_speech_error_t change(const speech_settings_job_t *job)
 {
+    if (epd_eval_is_active())
+    {
+        if (job->operation == SPEECH_SETTINGS_DEFAULT)
+        {
+            if (job->provider != SPEECH_NONE && !epd_eval_speech_has_provider((int)job->provider))
+                return EPD_SPEECH_NOT_CONFIGURED;
+            return epd_eval_speech_set_default(job->kind == EPD_SPEECH_TTS, (int)job->provider)
+                       ? EPD_SPEECH_OK
+                       : EPD_SPEECH_INVALID;
+        }
+        if (job->operation == SPEECH_SETTINGS_SAVE_ACCOUNT)
+        {
+            speech_provider_t p = job->account.provider;
+            if (!epd_eval_speech_has_provider((int)p)) return EPD_SPEECH_NOT_CONFIGURED;
+            if (!job->keep_credentials || job->account.app_id[0] || job->account.secret_id[0] ||
+                job->account.secret[0] || job->account.workspace[0])
+                return EPD_SPEECH_INVALID;
+            float rate = job->account.rate;
+            if (rate <= 0.0f) rate = 1.0f;
+            return epd_eval_speech_set_voice_rate((int)p, job->account.voice, rate)
+                       ? EPD_SPEECH_OK
+                       : EPD_SPEECH_INVALID;
+        }
+        return EPD_SPEECH_INVALID;
+    }
     if (job->operation == SPEECH_SETTINGS_CLEAR) return speech_config_clear();
     speech_config_t *next = speech_alloc(sizeof(*next));
     if (!next) return EPD_SPEECH_NO_MEMORY;

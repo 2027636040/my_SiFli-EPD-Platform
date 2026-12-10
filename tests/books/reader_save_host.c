@@ -29,7 +29,7 @@ typedef struct { int unused; } epd_service_t;
 typedef enum { STORAGE_FLASH, STORAGE_SD } storage_volume_t;
 #define STORAGE_SD_ROOT "/sdcard"
 #define RT_WAITING_FOREVER -1
-static struct { epd_service_t *service; } scan;
+static struct { epd_service_t *service; void *ready; } scan;
 static uint32_t host_tick;
 /* DECLARATIONS */
 typedef reader_view_t ui_reader_view_t;

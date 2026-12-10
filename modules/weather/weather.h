@@ -65,6 +65,8 @@ typedef struct
     char city_id[WEATHER_CITY_ID_MAX], city[48], region[64];
     /* Hundredths of a degree for the air-quality API. */
     int32_t latitude, longitude;
+    /* 0 = automatic IP geolocation enabled (default); 1 = manually pinned city. */
+    uint8_t manual_city;
 } weather_config_t;
 
 typedef enum
@@ -77,13 +79,13 @@ typedef enum
     WEATHER_RESULT_CANCELLED, WEATHER_RESULT_SD_REQUIRED, WEATHER_RESULT_CONFIG_NOT_FOUND,
     WEATHER_RESULT_CONFIG_INVALID, WEATHER_RESULT_OPERATION_FAILED,
     WEATHER_RESULT_PAGE_OPEN_FAILED, WEATHER_RESULT_BACK_FAILED, WEATHER_RESULT_CITY_ID_REQUIRED,
-    WEATHER_RESULT_SYNC_PARTIAL
+    WEATHER_RESULT_SYNC_PARTIAL, WEATHER_RESULT_AUTO_LOCATE_FAILED
 } weather_result_code_t;
 
 typedef enum
 {
     WEATHER_JOB_NONE, WEATHER_JOB_SYNC, WEATHER_JOB_IMPORT, WEATHER_JOB_CITY,
-    WEATHER_JOB_HISTORY_CITY
+    WEATHER_JOB_HISTORY_CITY, WEATHER_JOB_AUTO_LOCATE
 } weather_job_t;
 
 typedef struct

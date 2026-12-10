@@ -60,7 +60,7 @@ static void expect_block(void *ptr, bool present)
     char text[160];
     struct rt_memheap_item *item = header(ptr);
     snprintf(text, sizeof(text), "addr=%p size=%u physical=%lu owner=%u ret_addr=0x%08lx",
-        ptr, item->size, (unsigned long)physical(ptr), item->owner,
+        ptr, item->size, (unsigned long)physical(ptr), epd_memheap_item_owner_get(item),
 #ifdef RT_USING_MEMTRACE
         (unsigned long)item->ret_addr
 #else

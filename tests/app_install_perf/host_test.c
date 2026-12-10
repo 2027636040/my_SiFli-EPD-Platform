@@ -2,6 +2,9 @@
 #include "lifecycle_host.h"
 #include "lifecycle_ports.inc"
 #include "load_probe.inc"
+void epd_crash_register_module(const char *name, uint32_t text_base, uint32_t text_size, const char *version)
+{ (void)name; (void)text_base; (void)text_size; (void)version; }
+void epd_crash_unregister_module(const char *name) { (void)name; }
 #undef rt_free
 #define rt_free epd_app_free
 #include "../../src/platform/epd_json.c"

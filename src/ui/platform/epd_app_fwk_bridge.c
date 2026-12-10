@@ -23,6 +23,13 @@
 #ifdef GUI_APP_FRAMEWORK
 
 #define EPD_APP_ENTRY_SLOTS 16u
+#define EPD_APP_USAGE_SLOTS 16u
+
+typedef struct
+{
+    char id[GUI_APP_ID_MAX_LEN];
+    uint32_t opens;
+} epd_app_usage_slot_t;
 
 typedef struct
 {
@@ -34,7 +41,61 @@ typedef struct
 
 L2_RET_BSS_SECT_BEGIN(epd_app_fwk_bridge)
 static epd_app_entry_slot_t s_app_entries[EPD_APP_ENTRY_SLOTS] L2_RET_BSS_SECT(epd_app_fwk_bridge);
+static epd_app_usage_slot_t s_app_usage[EPD_APP_USAGE_SLOTS] L2_RET_BSS_SECT(epd_app_fwk_bridge);
 L2_RET_BSS_SECT_END
+static bool s_usage_zeroed;
+
+static void record_app_open(const char *app_id)
+{
+    if (!app_id || !app_id[0]) return;
+    if (!s_usage_zeroed)
+    {
+        memset(s_app_usage, 0, sizeof(s_app_usage));
+        s_usage_zeroed = true;
+    }
+    int free_idx = -1;
+    for (int i = 0; i < (int)EPD_APP_USAGE_SLOTS; ++i)
+    {
+        if (s_app_usage[i].id[0])
+        {
+            if (strncmp(s_app_usage[i].id, app_id, GUI_APP_ID_MAX_LEN) == 0)
+            {
+                s_app_usage[i].opens++;
+                return;
+            }
+        }
+        else if (free_idx < 0)
+        {
+            free_idx = i;
+        }
+    }
+    if (free_idx >= 0)
+    {
+        rt_strncpy(s_app_usage[free_idx].id, app_id, GUI_APP_ID_MAX_LEN - 1);
+        s_app_usage[free_idx].id[GUI_APP_ID_MAX_LEN - 1] = '\0';
+        s_app_usage[free_idx].opens = 1u;
+    }
+}
+
+size_t epd_app_usage_snapshot(char (*out_ids)[32], uint32_t *out_counts, size_t cap, bool reset)
+{
+    if (!s_usage_zeroed || !out_ids || !out_counts || cap == 0) return 0;
+    size_t n = 0;
+    rt_base_t level = rt_hw_interrupt_disable();
+    for (int i = 0; i < (int)EPD_APP_USAGE_SLOTS && n < cap; ++i)
+    {
+        if (s_app_usage[i].id[0] && s_app_usage[i].opens > 0)
+        {
+            rt_strncpy(out_ids[n], s_app_usage[i].id, 31u);
+            out_ids[n][31] = '\0';
+            out_counts[n] = s_app_usage[i].opens;
+            if (reset) s_app_usage[i].opens = 0;
+            n++;
+        }
+    }
+    rt_hw_interrupt_enable(level);
+    return n;
+}
 static app_load_func s_orig_app_load;
 static app_destory_func s_orig_app_destroy;
 static app_sche_free_func s_orig_sche_free;
@@ -66,6 +127,7 @@ static int epd_wrapped_app_entry(intent_t param)
     epd_app_entry_slot_t *slot = find_entry_slot(p_app->id, false);
     bool first_start = slot ? !slot->started : false;
     if (slot) slot->started = true;
+    if (first_start) record_app_open(p_app->id);
     gui_app_entry_func_ptr_t orig_entry = slot ? slot->entry : NULL;
 
     uint32_t previous_context = gui_app_context_enter(p_app->id, NULL);

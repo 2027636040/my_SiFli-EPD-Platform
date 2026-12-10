@@ -5,7 +5,7 @@
 #include "epd_memory_manager.h"
 #include "app_memory_pressure.h"
 #include <rtthread.h>
-#ifndef EPD_MEMORY_HOST
+#if !defined(EPD_MEMORY_HOST) || defined(EPD_RT_CONTEXT_PORT_HOST)
 #include "epd_rt_context_port.h"
 #endif
 #include <rthw.h>

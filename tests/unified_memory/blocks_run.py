@@ -16,7 +16,8 @@ build.mkdir(exist_ok=True)
 sources = [HERE / "blocks_host.c", ROOT / "src/platform/epd_memory_manager.c",
            ROOT / "src/platform/epd_memory_sdk.c",
            ROOT / "src/platform/epd_resource_runtime.c", ROOT / "src/ui/platform/app_memory.c",
-           *(SDK / "src" / name for name in ("memheap.c", "thread.c", "idle.c"))]
+           ROOT / "src/platform/epd_memheap.c", ROOT / "src/platform/epd_thread_context.c",
+           *(SDK / "src" / name for name in ("thread.c", "idle.c"))]
 includes = [HERE, SDK / "include", ROOT / "src/platform", ROOT / "src/ui/platform", ROOT / "src/services"]
 for trace in (False, True):
     exe = build / f"blocks-trace-{int(trace)}"
@@ -28,6 +29,9 @@ for trace in (False, True):
                     "-include", str(ROOT / "src/platform/epd_memory_manager.h"),
                     *(["-DRT_USING_MEMTRACE"] if trace else []),
                     *(f"-I{p}" for p in includes), *map(str, sources),
+                    "-Wl,--wrap=rt_thread_init,--wrap=rt_thread_startup,--wrap=rt_thread_detach"
+                    ",--wrap=rt_thread_create,--wrap=rt_thread_delete,--wrap=rt_thread_exit"
+                    ",--wrap=rt_thread_control",
                     "-Wl,--gc-sections", "-o", str(exe)], check=True)
     for case in ("descendants", "mutation", "busy", "corrupt", "arguments"):
         subprocess.run([str(exe), case], check=True, env={**os.environ, "ASAN_OPTIONS": "detect_leaks=1"})

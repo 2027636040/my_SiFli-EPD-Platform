@@ -6,7 +6,7 @@
         "regions": [
             {
                 "offset": "0x00020000",
-                "max_size": "0x003A0000",
+                "max_size": "0x003B8000",
                 "tags": [
                     "HCPU_FLASH_CODE"
                 ],
@@ -14,8 +14,8 @@
                 "type": ["app_img", "app_exec"]
             },
             {
-                "offset": "0x003C0000",
-                "max_size": "0x00666000",
+                "offset": "0x003D8000",
+                "max_size": "0x0065E000",
                 "tags": [
                     "BUILTIN_RESOURCE"
                 ],
@@ -23,8 +23,8 @@
                 "type": ["app_img", "app_exec"]
             },
             {
-                "offset": "0x00A26000",
-                "max_size": "0x000F6000",
+                "offset": "0x00A36000",
+                "max_size": "0x000E6000",
                 "name": "acpu",
                 "tags": ["DFU_ACPU_FLASH"],
                 "core": "acpu",

@@ -8,11 +8,13 @@
 #include "ui_shell.h"
 #include "app_files.h"
 #include "ai/ai_settings.h"
+#include "ai/ai_capabilities.h"
 #include "app_service.h"
 #include "epd_memory.h"
 #include "storage.h"
 #include "system_reset_guard.h"
 #include "boards/board_service.h"
+#include "services/cloud/epd_eval.h"
 #include <rtm.h>
 #include <stdlib.h>
 #include <limits.h>
@@ -20,18 +22,15 @@
 enum {
     A_ADD = -16000, A_NAME, A_ENABLED, A_DEFAULT, A_KEY, A_CLEAR_KEY,
     A_MODELS, A_ADD_MODEL, A_MODEL_ID, A_MODEL_DEFAULT, A_MODEL_DELETE,
-    A_MAX_TOKENS, A_TOKEN_FIELD, A_ADVANCED, A_ENDPOINT, A_PROTOCOL, A_AUTH,
-    A_HEADERS, A_ADD_HEADER, A_HEADER_NAME, A_HEADER_VALUE, A_HEADER_DELETE,
-    A_TIMEOUTS, A_CONNECT, A_SEND_IDLE, A_FIRST_EVENT, A_READ_IDLE, A_TOTAL,
+    A_ENDPOINT, A_MANAGED,
     A_SAVE, A_DISCARD, A_DELETE, A_IMPORT, A_EXPORT, A_EXPORT_PATH,
     A_TEST, A_CANCEL_TEST, A_GRANTS, A_RELOAD, A_CONFIRM, A_INPUT_SAVE,
     A_INPUT_CANCEL, A_STATUS, A_APP, A_RESTORE_DRAFT, A_DROP_DRAFT,
-    A_PROFILE = -17000, A_MODEL = -17100, A_HEADER = -17200,
-    A_CAP = -17300, A_FEATURE = -17400, A_TEMPLATE = -17500, A_GRANT = -17600,
+    A_PROFILE = -17000, A_MODEL = -17100,
+    A_TEMPLATE = -17500, A_GRANT = -17600,
     A_DRAFT_ERROR = -17700
 };
-typedef enum { V_LIST, V_TEMPLATE, V_EDIT, V_MODELS, V_MODEL, V_ADVANCED,
-               V_HEADERS, V_HEADER, V_TIMEOUTS, V_GRANTS } ai_view_mode_t;
+typedef enum { V_LIST, V_TEMPLATE, V_EDIT, V_MODELS, V_MODEL, V_GRANTS } ai_view_mode_t;
 typedef struct {
     lv_obj_t *title, *body, *editor, *input, *keyboard, *input_save, *input_cancel;
     ui_settings_list_t *list;
@@ -110,21 +109,6 @@ static void show_error(ai_view_t *view, epd_ai_error_t error)
     popup_open(error_text(error), NULL);
 }
 
-static bool search_supported(ai_view_t *view, const epd_ai_model_t *model)
-{
-    switch (ai_model_search_support(&view->draft.public, model)) {
-    case AI_SEARCH_PROTOCOL_REQUIRED:
-        popup_open_i18n(LV_EXT_STR_ID(ai_search_protocol_required), model->id); break;
-    case AI_SEARCH_DEEPSEEK_RESPONSES_REQUIRED:
-        popup_open_i18n(LV_EXT_STR_ID(ai_search_deepseek_responses_required), model->id); break;
-    case AI_SEARCH_DEEPSEEK_PRO_REQUIRED:
-        popup_open_i18n(LV_EXT_STR_ID(ai_search_deepseek_pro_required), model->id); break;
-    default: return true;
-    }
-    view->redraw=true;
-    return false;
-}
-
 static bool locked(const ai_view_t *view)
 {
     return view->ticket && view->job.operation != AI_SETTINGS_TEST;
@@ -166,16 +150,6 @@ static void row(ai_view_t *view, size_t *count, int key, ui_settings_row_kind_t 
 #define AI_UI_SWITCH(k,t,b) row(view,&n,k,UI_SETTINGS_ROW_SWITCH,epd_get_str(t),NULL,true,b)
 #define INFO(k,t,v) row(view,&n,k,UI_SETTINGS_ROW_INFO,epd_get_str(t),v,false,false)
 
-static const char *protocol_name(epd_ai_protocol_t protocol)
-{
-    switch (protocol) {
-    case EPD_AI_RESPONSES: return "OpenAI Responses";
-    case EPD_AI_CHAT: return "Chat Completions";
-    case EPD_AI_MESSAGES: return "Anthropic Messages";
-    default: return "?";
-    }
-}
-
 static const char *service_name(ai_view_t *view, const char *id)
 {
     for (size_t i = 0; i < view->snapshot.profile_count; ++i)
@@ -189,21 +163,16 @@ static lv_ext_str_id_t title_id(const ai_view_t *view)
     case A_NAME: return LV_EXT_STR_ID(ai_name);
     case A_KEY: return LV_EXT_STR_ID(ai_key);
     case A_MODEL_ID: case A_ADD_MODEL: return LV_EXT_STR_ID(ai_model_id);
-    case A_MAX_TOKENS: return LV_EXT_STR_ID(ai_max_tokens);
     case A_ENDPOINT: return LV_EXT_STR_ID(ai_endpoint);
-    case A_HEADER_VALUE: return LV_EXT_STR_ID(ai_header_value);
     case A_EXPORT_PATH: return LV_EXT_STR_ID(ai_export_path);
-    default: return LV_EXT_STR_ID(ai_timeouts);
+    default: return LV_EXT_STR_ID(ai_title);
     }
     if (view->selector) return LV_EXT_STR_ID(ai_select);
     switch (view->mode) {
     case V_TEMPLATE: return LV_EXT_STR_ID(ai_template);
     case V_EDIT: return LV_EXT_STR_ID(ai_title);
     case V_MODELS: return LV_EXT_STR_ID(ai_models);
-    case V_MODEL: return LV_EXT_STR_ID(ai_caps);
-    case V_ADVANCED: return LV_EXT_STR_ID(ai_advanced);
-    case V_HEADERS: case V_HEADER: return LV_EXT_STR_ID(ai_headers);
-    case V_TIMEOUTS: return LV_EXT_STR_ID(ai_timeouts);
+    case V_MODEL: return LV_EXT_STR_ID(ai_model_id);
     case V_GRANTS: return LV_EXT_STR_ID(ai_grant);
     default: return LV_EXT_STR_ID(ai_title);
     }
@@ -227,12 +196,13 @@ static void render(ai_view_t *view)
     else {
         if (!ui_settings_list_refresh_fonts(view->list, ui_font_settings_body(), ui_font_settings_value())) return;
         size_t n = 0;
+        bool eval = epd_eval_is_active();
         epd_ai_profile_t *profile = &view->draft.public;
         epd_ai_model_t *model = &profile->models[view->model];
         switch (view->mode) {
         case V_LIST:
             if (view->selector) INFO(A_APP,ai_app,view->app);
-            if (!view->selector && view->snapshot.draft_available) {
+            if (!view->selector && !eval && view->snapshot.draft_available) {
                 INFO(A_STATUS-3,ai_draft_pending,NULL);
                 LINK(A_RESTORE_DRAFT,ai_draft_restore,NULL); LINK(A_DROP_DRAFT,ai_draft_discard,NULL);
             }
@@ -244,10 +214,12 @@ static void render(ai_view_t *view)
                     !p->enabled ? epd_get_str(ai_disabled) : p->is_default ? epd_get_str(ai_default) : "");
                 row(view,&n,A_PROFILE+(int)i,UI_SETTINGS_ROW_LINK,p->name,view->values[i],
                     view->selector ? (p->enabled && p->model_count) :
-                    (view->snapshot.draft_ready && !view->snapshot.draft_available),false);
+                    (eval || (view->snapshot.draft_ready && !view->snapshot.draft_available)),false);
             }
             if (view->snapshot.initialized && !view->snapshot.profile_count) INFO(A_STATUS,ai_empty,NULL);
-            if (!view->selector) {
+            if (!view->selector && eval) {
+                INFO(A_MANAGED,ai_managed_hint,NULL);
+            } else if (!view->selector) {
                 row(view,&n,A_ADD,UI_SETTINGS_ROW_LINK,epd_get_str(ai_add),NULL,
                     view->snapshot.initialized && view->snapshot.draft_ready && !view->snapshot.draft_available &&
                     view->snapshot.profile_count<EPD_AI_MAX_PROFILES,false);
@@ -258,62 +230,51 @@ static void render(ai_view_t *view)
             }
             break;
         case V_TEMPLATE:
-            row(view,&n,A_TEMPLATE,UI_SETTINGS_ROW_LINK,"OpenAI",NULL,true,false);
-            row(view,&n,A_TEMPLATE+1,UI_SETTINGS_ROW_LINK,"DeepSeek",NULL,true,false);
-            row(view,&n,A_TEMPLATE+2,UI_SETTINGS_ROW_LINK,"Anthropic",NULL,true,false);
-            LINK(A_TEMPLATE+3,ai_custom,NULL); break;
+            row(view,&n,A_TEMPLATE,UI_SETTINGS_ROW_LINK,"DeepSeek",NULL,true,false);
+            row(view,&n,A_TEMPLATE+1,UI_SETTINGS_ROW_LINK,"通义千问 (Qwen)",NULL,true,false);
+            row(view,&n,A_TEMPLATE+2,UI_SETTINGS_ROW_LINK,"豆包 (Doubao)",NULL,true,false);
+            row(view,&n,A_TEMPLATE+3,UI_SETTINGS_ROW_LINK,"Kimi",NULL,true,false);
+            row(view,&n,A_TEMPLATE+4,UI_SETTINGS_ROW_LINK,"智谱 GLM",NULL,true,false);
+            row(view,&n,A_TEMPLATE+5,UI_SETTINGS_ROW_LINK,"OpenAI",NULL,true,false);
+            LINK(A_TEMPLATE+6,ai_custom,NULL);
+            break;
         case V_EDIT:
-            LINK(A_NAME,ai_name,profile->name); AI_UI_SWITCH(A_ENABLED,ai_enabled,profile->enabled);
-            AI_UI_SWITCH(A_DEFAULT,ai_default,profile->is_default);
-            LINK(A_KEY,ai_key,(view->has_secret || view->draft.secret[0]) ? epd_get_str(ai_key_set) : epd_get_str(ai_key_empty));
-            LINK(A_CLEAR_KEY,ai_clear_key,NULL);
-            LINK(A_MODELS,ai_models,profile->model_count ? profile->models[0].id : epd_get_str(ai_none));
-            LINK(A_ADVANCED,ai_advanced,NULL); LINK(A_SAVE,ai_save,NULL);
-            LINK(A_TEST,ai_test,NULL); LINK(A_DELETE,ai_delete,NULL); LINK(A_DISCARD,ai_discard,NULL);
+            if (eval) {
+                INFO(A_NAME,ai_name,profile->name);
+                AI_UI_SWITCH(A_DEFAULT,ai_default,profile->is_default);
+                LINK(A_MODELS,ai_models,profile->model_count ? profile->models[0].id : epd_get_str(ai_none));
+                LINK(A_TEST,ai_test,NULL);
+                INFO(A_MANAGED,ai_managed_hint,NULL);
+            } else {
+                LINK(A_NAME,ai_name,profile->name);
+                LINK(A_KEY,ai_key,(view->has_secret || view->draft.secret[0]) ? epd_get_str(ai_key_set) : epd_get_str(ai_key_empty));
+                LINK(A_MODELS,ai_models,profile->model_count ? profile->models[0].id : epd_get_str(ai_none));
+                LINK(A_ENDPOINT,ai_endpoint,view->draft.endpoint);
+                AI_UI_SWITCH(A_ENABLED,ai_enabled,profile->enabled);
+                AI_UI_SWITCH(A_DEFAULT,ai_default,profile->is_default);
+                LINK(A_SAVE,ai_save,NULL);
+                LINK(A_TEST,ai_test,NULL);
+                LINK(A_CLEAR_KEY,ai_clear_key,NULL);
+                LINK(A_DELETE,ai_delete,NULL);
+                if (view->dirty) LINK(A_DISCARD,ai_discard,NULL);
+            }
             break;
         case V_MODELS:
-            for (unsigned i=0;i<profile->model_count;++i)
-                row(view,&n,A_MODEL+(int)i,UI_SETTINGS_ROW_LINK,profile->models[i].id,i ? NULL : epd_get_str(ai_model_default),true,false);
-            row(view,&n,A_ADD_MODEL,UI_SETTINGS_ROW_LINK,epd_get_str(ai_add_model),NULL,profile->model_count<EPD_AI_MAX_MODELS,false);
+            for (unsigned i=0;i<profile->model_count;++i) {
+                if (eval) {
+                    row(view,&n,A_MODEL+(int)i,UI_SETTINGS_ROW_CHOICE,profile->models[i].id,NULL,true,i==0);
+                } else {
+                    row(view,&n,A_MODEL+(int)i,UI_SETTINGS_ROW_LINK,profile->models[i].id,i ? NULL : epd_get_str(ai_model_default),true,false);
+                }
+            }
+            if (!eval)
+                row(view,&n,A_ADD_MODEL,UI_SETTINGS_ROW_LINK,epd_get_str(ai_add_model),NULL,profile->model_count<EPD_AI_MAX_MODELS,false);
             break;
         case V_MODEL:
-            LINK(A_MODEL_ID,ai_model_id,model->id); AI_UI_SWITCH(A_MODEL_DEFAULT,ai_model_default,view->model==0);
-            AI_UI_SWITCH(A_CAP,ai_cap_text,model->capabilities & EPD_AI_CAP_TEXT);
-            AI_UI_SWITCH(A_CAP+1,ai_cap_stream,model->capabilities & EPD_AI_CAP_STREAM);
-            AI_UI_SWITCH(A_CAP+2,ai_cap_tools,model->capabilities & EPD_AI_CAP_TOOLS);
-            AI_UI_SWITCH(A_CAP+3,ai_cap_json,model->capabilities & EPD_AI_CAP_JSON);
-            AI_UI_SWITCH(A_CAP+4,ai_cap_schema,model->capabilities & EPD_AI_CAP_SCHEMA);
-            row(view,&n,A_CAP+5,UI_SETTINGS_ROW_SWITCH,epd_get_str(ai_cap_native),NULL,
-                !(model->capabilities & EPD_AI_CAP_WEB_SEARCH),model->capabilities & EPD_AI_CAP_NATIVE);
-            AI_UI_SWITCH(A_CAP+6,ai_cap_web_search,model->capabilities & EPD_AI_CAP_WEB_SEARCH);
-            snprintf(view->numbers[0],sizeof(view->numbers[0]),"%lu",(unsigned long)model->max_output_tokens);
-            LINK(A_MAX_TOKENS,ai_max_tokens,view->numbers[0]);
-            if (profile->protocol==EPD_AI_CHAT) LINK(A_TOKEN_FIELD,ai_token_field,model->token_field==EPD_AI_MAX_TOKENS ? "max_tokens" : "max_completion_tokens");
-            LINK(A_MODEL_DELETE,ai_delete_model,NULL); break;
-        case V_ADVANCED:
-            LINK(A_ENDPOINT,ai_endpoint,view->draft.endpoint); LINK(A_PROTOCOL,ai_protocol,protocol_name(profile->protocol));
-            LINK(A_AUTH,ai_auth,view->draft.auth==AI_AUTH_BEARER ? "Bearer" : "x-api-key");
-            LINK(A_HEADERS,ai_headers,NULL); LINK(A_TIMEOUTS,ai_timeouts,NULL);
-            AI_UI_SWITCH(A_FEATURE,ai_feature_openai,profile->features & EPD_AI_FEATURE_OPENAI);
-            AI_UI_SWITCH(A_FEATURE+1,ai_feature_deepseek,profile->features & EPD_AI_FEATURE_DEEPSEEK);
-            AI_UI_SWITCH(A_FEATURE+2,ai_feature_encrypted,profile->features & EPD_AI_FEATURE_ENCRYPTED_REASONING);
+            LINK(A_MODEL_ID,ai_model_id,model->id);
+            AI_UI_SWITCH(A_MODEL_DEFAULT,ai_model_default,view->model==0);
+            LINK(A_MODEL_DELETE,ai_delete_model,NULL);
             break;
-        case V_HEADERS:
-            for (unsigned i=0;i<view->draft.header_count;++i)
-                row(view,&n,A_HEADER+(int)i,UI_SETTINGS_ROW_LINK,view->draft.headers[i].name,view->draft.headers[i].value,true,false);
-            row(view,&n,A_ADD_HEADER,UI_SETTINGS_ROW_LINK,epd_get_str(ai_add_header),NULL,view->draft.header_count<AI_EXTRA_HEADERS,false);
-            break;
-        case V_HEADER:
-            LINK(A_HEADER_NAME,ai_header_name,view->draft.headers[view->header].name);
-            LINK(A_HEADER_VALUE,ai_header_value,view->draft.headers[view->header].value);
-            LINK(A_HEADER_DELETE,ai_delete_header,NULL); break;
-        case V_TIMEOUTS: {
-            uint32_t times[]={view->draft.connect_ms,view->draft.send_idle_ms,view->draft.first_event_ms,view->draft.read_idle_ms,view->draft.total_ms};
-            for (unsigned i=0;i<5;++i) snprintf(view->numbers[i],sizeof(view->numbers[i]),"%lu",(unsigned long)(times[i]/1000));
-            LINK(A_CONNECT,ai_connect,view->numbers[0]); LINK(A_SEND_IDLE,ai_send_idle,view->numbers[1]);
-            LINK(A_FIRST_EVENT,ai_first_event,view->numbers[2]); LINK(A_READ_IDLE,ai_read_idle,view->numbers[3]);
-            LINK(A_TOTAL,ai_total,view->numbers[4]); break;
-        }
         case V_GRANTS:
             for (size_t i=0;i<view->snapshot.grant_count;++i)
                 row(view,&n,A_GRANT+(int)i,UI_SETTINGS_ROW_LINK,view->snapshot.grants[i].app,
@@ -403,7 +364,7 @@ static void editor_layout(ai_view_t *view)
 
 static void capture_draft(ai_view_t *view)
 {
-    if (!view || view->selector || view->closing_editor || !view->draft.public.id[0] ||
+    if (!view || view->selector || epd_eval_is_active() || view->closing_editor || !view->draft.public.id[0] ||
         (!view->dirty && !view->input_changed) ||
         (locked(view) && (view->job.operation==AI_SETTINGS_SAVE_PROFILE ||
                           view->job.operation==AI_SETTINGS_REMOVE))) return;
@@ -512,35 +473,22 @@ static bool input_apply(ai_view_t *view)
             if (i!=index && !strcmp(view->draft.public.models[i].id,text)) return false;
         ok=copy_input(view->draft.public.models[index].id,EPD_AI_MODEL_SIZE,text,false);
         if (ok && view->input_key==A_ADD_MODEL) {
-            model=&view->draft.public.models[index]; model->capabilities=EPD_AI_CAP_TEXT;
-            model->max_output_tokens=1024; model->token_field=EPD_AI_MAX_TOKENS;
+            model=&view->draft.public.models[index];
+            uint32_t caps = EPD_AI_CAP_TEXT | EPD_AI_CAP_STREAM | EPD_AI_CAP_TOOLS |
+                            EPD_AI_CAP_SCHEMA | EPD_AI_CAP_NATIVE;
+            if (view->draft.public.protocol != EPD_AI_MESSAGES) caps |= EPD_AI_CAP_JSON;
+            if (ai_model_search_support(&view->draft.public, model) == AI_SEARCH_SUPPORTED)
+                caps |= EPD_AI_CAP_WEB_SEARCH | EPD_AI_CAP_NATIVE;
+            model->capabilities = caps;
+            model->max_output_tokens=4096; model->token_field=EPD_AI_MAX_TOKENS;
             ++view->draft.public.model_count; view->model=index; view->mode=V_MODEL;
         }
         break;
     }
-    case A_HEADER_VALUE: ok=copy_input(view->draft.headers[view->header].value,sizeof(view->draft.headers[0].value),text,false); break;
     case A_EXPORT_PATH:
         ok=tf_path(text) && copy_input(view->path,sizeof(view->path),text,false);
         if (ok) { editor_close(view); return true; } break;
-    default: {
-        if (!text[0]) break;
-        uint32_t number=0;
-        for (const char *p=text;*p;++p) {
-            if (*p<'0' || *p>'9' || number>(UINT32_MAX-(unsigned)(*p-'0'))/10) return false;
-            number=number*10+(unsigned)(*p-'0');
-        }
-        if (!number || number>(view->input_key==A_MAX_TOKENS ? 1048576u : 900u)) break;
-        switch (view->input_key) {
-        case A_MAX_TOKENS: model->max_output_tokens=number; break;
-        case A_CONNECT: view->draft.connect_ms=number*1000; break;
-        case A_SEND_IDLE: view->draft.send_idle_ms=number*1000; break;
-        case A_FIRST_EVENT: view->draft.first_event_ms=number*1000; break;
-        case A_READ_IDLE: view->draft.read_idle_ms=number*1000; break;
-        case A_TOTAL: view->draft.total_ms=number*1000; break;
-        default: return false;
-        }
-        ok=true; break;
-    }
+    default: return false;
     }
     if (ok) { view->dirty=true; editor_close(view); }
     return ok;
@@ -575,15 +523,11 @@ static void restore_draft(ai_view_t *view)
     case A_KEY: capacity=sizeof(d->profile.secret); break;
     case A_MODEL_ID: case A_ADD_MODEL: capacity=EPD_AI_MODEL_SIZE; break;
     case A_ENDPOINT: capacity=sizeof(d->profile.endpoint); break;
-    case A_HEADER_VALUE: capacity=sizeof(d->profile.headers[0].value); break;
-    case A_MAX_TOKENS: case A_CONNECT: case A_SEND_IDLE: case A_FIRST_EVENT: case A_READ_IDLE: case A_TOTAL:
-        capacity=16; numeric=true; break;
     default: error=EPD_AI_INVALID; break;
     }
-    if (d->mode<V_EDIT || d->mode>V_TIMEOUTS || d->model>=EPD_AI_MAX_MODELS ||
+    if (d->mode<V_EDIT || d->mode>V_MODEL || d->model>=EPD_AI_MAX_MODELS ||
         d->header>=AI_EXTRA_HEADERS || (d->input_key && (capacity!=d->input_capacity || numeric!=!!d->input_numeric)) ||
-        ((d->mode==V_MODEL || d->input_key==A_MODEL_ID || d->input_key==A_MAX_TOKENS) && d->model>=d->profile.public.model_count) ||
-        ((d->mode==V_HEADER || d->input_key==A_HEADER_VALUE) && d->header>=d->profile.header_count)) error=EPD_AI_INVALID;
+        ((d->mode==V_MODEL || d->input_key==A_MODEL_ID) && d->model>=d->profile.public.model_count)) error=EPD_AI_INVALID;
     if (error) { wipe(d,sizeof(*d)); show_error(view,error); return; }
     view->draft=d->profile; view->model=d->model; view->header=d->header;
     view->mode=(ai_view_mode_t)d->mode; view->keep_secret=d->keep_secret!=0;
@@ -605,15 +549,6 @@ static void discard_import(ai_view_t *view)
 static bool submit(ai_view_t *view,ai_settings_operation_t operation)
 {
     if (locked(view)) return false;
-    if (operation==AI_SETTINGS_SAVE_PROFILE) {
-        for (unsigned i=0;i<view->draft.public.model_count;++i) {
-            const epd_ai_model_t *model=&view->draft.public.models[i];
-            if ((model->capabilities & EPD_AI_CAP_WEB_SEARCH) && !search_supported(view,model)) {
-                view->test_after_save=view->leave_after_save=false;
-                return false;
-            }
-        }
-    }
     if (!refresh_service(view) && !((operation==AI_SETTINGS_RELOAD || operation==AI_SETTINGS_IMPORT_PREPARE ||
         operation==AI_SETTINGS_IMPORT) &&
         view->service_error==EPD_AI_OK && !view->snapshot.stopping)) {
@@ -643,6 +578,22 @@ static bool submit(ai_view_t *view,ai_settings_operation_t operation)
     return true;
 }
 
+static void add_preset_model(epd_ai_profile_t *p, const char *id)
+{
+    if (p->model_count >= EPD_AI_MAX_MODELS) return;
+    epd_ai_model_t *m = &p->models[p->model_count++];
+    memset(m, 0, sizeof(*m));
+    snprintf(m->id, sizeof(m->id), "%s", id);
+    uint32_t caps = EPD_AI_CAP_TEXT | EPD_AI_CAP_STREAM | EPD_AI_CAP_TOOLS |
+                    EPD_AI_CAP_SCHEMA | EPD_AI_CAP_NATIVE;
+    if (p->protocol != EPD_AI_MESSAGES) caps |= EPD_AI_CAP_JSON;
+    if (ai_model_search_support(p, m) == AI_SEARCH_SUPPORTED)
+        caps |= EPD_AI_CAP_WEB_SEARCH | EPD_AI_CAP_NATIVE;
+    m->capabilities = caps;
+    m->max_output_tokens = 4096;
+    m->token_field = EPD_AI_MAX_TOKENS;
+}
+
 static void new_profile(ai_view_t *view,unsigned preset)
 {
     wipe(&view->draft,sizeof(view->draft));
@@ -654,19 +605,38 @@ static void new_profile(ai_view_t *view,unsigned preset)
         unique=true;
         for (size_t i=0;i<view->snapshot.profile_count;++i) if (!strcmp(view->snapshot.profiles[i].id,p->id)) unique=false;
     } while (!unique);
-    static const char *const names[]={"OpenAI","DeepSeek","Anthropic","AI"};
-    static const char *const endpoints[]={"https://api.openai.com/v1/responses","https://api.deepseek.com/responses","https://api.anthropic.com/v1/messages","https://"};
-    snprintf(p->name,sizeof(p->name),"%s",names[preset]);
-    snprintf(view->draft.endpoint,sizeof(view->draft.endpoint),"%s",endpoints[preset]);
-    p->protocol=preset==2 ? EPD_AI_MESSAGES : EPD_AI_RESPONSES;
-    p->features=preset==0 ? EPD_AI_FEATURE_OPENAI : preset==1 ? EPD_AI_FEATURE_DEEPSEEK : 0;
-    view->draft.auth=preset==2 ? AI_AUTH_API_KEY : AI_AUTH_BEARER;
+    static const struct {
+        const char *name;
+        const char *endpoint;
+        epd_ai_protocol_t protocol;
+        uint32_t features;
+        const char *models[3];
+    } presets[7] = {
+        { "DeepSeek", "https://api.deepseek.com/responses", EPD_AI_RESPONSES, EPD_AI_FEATURE_DEEPSEEK,
+          { "deepseek-v4-pro", "deepseek-flash", NULL } },
+        { "通义千问", "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", EPD_AI_CHAT, 0,
+          { "qwen-plus", "qwen-turbo", "qwen-max" } },
+        { "豆包", "https://ark.cn-beijing.volces.com/api/v3/chat/completions", EPD_AI_CHAT, 0,
+          { "doubao-1-5-pro-32k-250115", "doubao-1-5-lite-32k-250115", NULL } },
+        { "Kimi", "https://api.moonshot.cn/v1/chat/completions", EPD_AI_CHAT, 0,
+          { "moonshot-v1-8k", "moonshot-v1-32k", NULL } },
+        { "智谱 GLM", "https://open.bigmodel.cn/api/paas/v4/chat/completions", EPD_AI_CHAT, 0,
+          { "glm-4-flash", "glm-4-plus", NULL } },
+        { "OpenAI", "https://api.openai.com/v1/responses", EPD_AI_RESPONSES, EPD_AI_FEATURE_OPENAI,
+          { "gpt-4o-mini", "gpt-4o", NULL } },
+        { "自定义 AI", "https://", EPD_AI_CHAT, 0,
+          { "gpt-4o-mini", NULL, NULL } },
+    };
+    if (preset >= 7u) preset = 6u;
+    snprintf(p->name,sizeof(p->name),"%s",presets[preset].name);
+    snprintf(view->draft.endpoint,sizeof(view->draft.endpoint),"%s",presets[preset].endpoint);
+    p->protocol=presets[preset].protocol;
+    p->features=presets[preset].features;
+    view->draft.auth=AI_AUTH_BEARER;
     view->draft.connect_ms=view->draft.send_idle_ms=30000;
     view->draft.first_event_ms=90000; view->draft.read_idle_ms=60000; view->draft.total_ms=300000;
-    if (preset==2) {
-        view->draft.header_count=1;
-        strcpy(view->draft.headers[0].name,"anthropic-version"); strcpy(view->draft.headers[0].value,"2023-06-01");
-    }
+    for (unsigned i=0;i<3;++i) if (presets[preset].models[i]) add_preset_model(p,presets[preset].models[i]);
+    if (view->snapshot.profile_count==0) p->is_default=true;
     view->has_secret=view->keep_secret=false; view->dirty=view->redraw=true; view->model=0; view->mode=V_EDIT;
     view->selected_id[0]=0;
 }
@@ -897,18 +867,17 @@ bool ui_ai_settings_action(int *target)
     if (key==NAV_BACK) {
         if (view->mode==V_LIST) { ui_ai_settings_pause(); return false; }
         if (locked(view)) return true;
-        if (view->mode==V_EDIT && view->dirty) { confirm(view,A_DISCARD,LV_EXT_STR_ID(ai_discard_confirm),NULL); return true; }
+        if (view->mode==V_EDIT && view->dirty && !epd_eval_is_active()) { confirm(view,A_DISCARD,LV_EXT_STR_ID(ai_discard_confirm),NULL); return true; }
         switch (view->mode) {
         case V_MODEL: view->mode=V_MODELS; break;
-        case V_HEADER: view->mode=V_HEADERS; break;
-        case V_TIMEOUTS: case V_HEADERS: view->mode=V_ADVANCED; break;
-        case V_MODELS: case V_ADVANCED: view->mode=V_EDIT; break;
+        case V_MODELS: view->mode=V_EDIT; break;
         default: view->mode=V_LIST; break;
         }
         capture_draft(view); view->redraw=true; render(view); return true;
     }
     if (!service_allowed() || locked(view)) return true;
-    if (!view->selector && view->mode==V_LIST &&
+    bool eval = epd_eval_is_active();
+    if (!view->selector && !eval && view->mode==V_LIST &&
         (!view->snapshot.draft_ready || view->snapshot.draft_available) &&
         (key==A_ADD || key==A_IMPORT || (key>=A_PROFILE && key<A_PROFILE+(int)view->snapshot.profile_count))) return true;
     epd_ai_profile_t *p=&view->draft.public;
@@ -923,88 +892,83 @@ bool ui_ai_settings_action(int *target)
             if (error) show_error(view,error);
             else { view->keep_secret=true; view->dirty=false; view->mode=V_EDIT; view->model=0; }
         }
-    } else if (key>=A_TEMPLATE && key<A_TEMPLATE+4 && view->mode==V_TEMPLATE) new_profile(view,(unsigned)(key-A_TEMPLATE));
-    else if (key>=A_MODEL && key<A_MODEL+p->model_count && view->mode==V_MODELS) { view->model=(unsigned)(key-A_MODEL); view->mode=V_MODEL; }
-    else if (key>=A_HEADER && key<A_HEADER+view->draft.header_count && view->mode==V_HEADERS) { view->header=(unsigned)(key-A_HEADER); view->mode=V_HEADER; }
-    else if (key>=A_CAP && key<A_CAP+7 && view->mode==V_MODEL) {
-        uint32_t capability=1u<<(key-A_CAP);
-        if (capability==EPD_AI_CAP_WEB_SEARCH && !(m->capabilities & capability) &&
-            !search_supported(view,m)) return true;
-        m->capabilities=ai_capabilities_with_dependencies(m->capabilities ^ capability);
-        view->dirty=true;
+    } else if (!eval && key>=A_TEMPLATE && key<A_TEMPLATE+7 && view->mode==V_TEMPLATE) new_profile(view,(unsigned)(key-A_TEMPLATE));
+    else if (key>=A_MODEL && key<A_MODEL+p->model_count && view->mode==V_MODELS) {
+        unsigned idx=(unsigned)(key-A_MODEL);
+        if (eval) {
+            if (epd_eval_ai_set_selected_model(p->id, p->models[idx].id)) {
+                (void)ai_settings_profile_get(p->id, &view->draft, &view->has_secret);
+                refresh_service(view);
+            }
+            view->model=0; view->mode=V_EDIT;
+        } else {
+            view->model=idx; view->mode=V_MODEL;
+        }
     }
-    else if (key>=A_FEATURE && key<A_FEATURE+3 && view->mode==V_ADVANCED) { p->features^=1u<<(key-A_FEATURE); view->dirty=true; }
-    else if (key>=A_GRANT && key<A_GRANT+(int)view->snapshot.grant_count && view->mode==V_GRANTS) {
+    else if (!eval && key>=A_GRANT && key<A_GRANT+(int)view->snapshot.grant_count && view->mode==V_GRANTS) {
         ai_grant_t *grant=&view->snapshot.grants[key-A_GRANT];
         snprintf(view->app,sizeof(view->app),"%s",grant->app); snprintf(view->selected_id,sizeof(view->selected_id),"%s",grant->profile);
         confirm(view,A_GRANTS,LV_EXT_STR_ID(ai_revoke_confirm),grant->app);
     } else switch (key) {
-    case A_RESTORE_DRAFT: restore_draft(view); break;
-    case A_DROP_DRAFT: {
+    case A_RESTORE_DRAFT: if (!eval) restore_draft(view); break;
+    case A_DROP_DRAFT: if (!eval) {
         epd_ai_error_t error=ai_settings_draft_get(&view->checkpoint);
         if (error) show_error(view,error);
         else { view->draft_revision=view->checkpoint.revision; confirm(view,A_DROP_DRAFT,LV_EXT_STR_ID(ai_discard_confirm),NULL); }
-        wipe(&view->checkpoint,sizeof(view->checkpoint)); break;
-    }
-    case A_ADD: if (!view->selector && view->snapshot.profile_count<EPD_AI_MAX_PROFILES) view->mode=V_TEMPLATE; break;
-    case A_NAME: edit_text(view,key,p->name,sizeof(p->name),false); break;
-    case A_KEY: edit_text(view,key,"",sizeof(view->draft.secret),false); break;
-    case A_CLEAR_KEY: wipe(view->draft.secret,sizeof(view->draft.secret)); view->has_secret=view->keep_secret=false; view->dirty=true; break;
-    case A_ENABLED: p->enabled=!p->enabled; view->dirty=true; break;
-    case A_DEFAULT: p->is_default=!p->is_default; view->dirty=true; break;
+        wipe(&view->checkpoint,sizeof(view->checkpoint));
+    } break;
+    case A_ADD: if (!eval && !view->selector && view->snapshot.profile_count<EPD_AI_MAX_PROFILES) view->mode=V_TEMPLATE; break;
+    case A_NAME: if (!eval) edit_text(view,key,p->name,sizeof(p->name),false); break;
+    case A_KEY: if (!eval) edit_text(view,key,"",sizeof(view->draft.secret),false); break;
+    case A_CLEAR_KEY: if (!eval) { wipe(view->draft.secret,sizeof(view->draft.secret)); view->has_secret=view->keep_secret=false; view->dirty=true; } break;
+    case A_ENABLED: if (!eval) { p->enabled=!p->enabled; view->dirty=true; } break;
+    case A_DEFAULT:
+        if (eval) {
+            if (epd_eval_ai_set_default_id(p->is_default ? "" : p->id)) {
+                p->is_default = !p->is_default;
+                refresh_service(view);
+            }
+        } else {
+            p->is_default=!p->is_default; view->dirty=true;
+        }
+        break;
     case A_MODELS: view->mode=V_MODELS; break;
-    case A_ADD_MODEL: if (p->model_count<EPD_AI_MAX_MODELS) edit_text(view,key,"",EPD_AI_MODEL_SIZE,false); break;
-    case A_MODEL_ID: edit_text(view,key,m->id,sizeof(m->id),false); break;
-    case A_MODEL_DEFAULT: {
-        epd_ai_model_t selected=*m;
-        memmove(p->models+1,p->models,view->model*sizeof(*m)); p->models[0]=selected;
-        view->model=0; view->dirty=true; break;
-    }
+    case A_ADD_MODEL: if (!eval && p->model_count<EPD_AI_MAX_MODELS) edit_text(view,key,"",EPD_AI_MODEL_SIZE,false); break;
+    case A_MODEL_ID: if (!eval) edit_text(view,key,m->id,sizeof(m->id),false); break;
+    case A_MODEL_DEFAULT:
+        if (!eval) {
+            epd_ai_model_t selected=*m;
+            memmove(p->models+1,p->models,view->model*sizeof(*m)); p->models[0]=selected;
+            view->model=0; view->dirty=true;
+        }
+        break;
     case A_MODEL_DELETE:
-        memmove(m,m+1,(p->model_count-view->model-1)*sizeof(*m)); --p->model_count;
-        memset(&p->models[p->model_count],0,sizeof(*m)); view->model=0; view->mode=V_MODELS; view->dirty=true; break;
-    case A_TOKEN_FIELD: m->token_field=m->token_field==EPD_AI_MAX_TOKENS ? EPD_AI_MAX_COMPLETION_TOKENS : EPD_AI_MAX_TOKENS; view->dirty=true; break;
-    case A_MAX_TOKENS: snprintf(view->numbers[0],sizeof(view->numbers[0]),"%lu",(unsigned long)m->max_output_tokens); edit_text(view,key,view->numbers[0],16,true); break;
-    case A_ADVANCED: view->mode=V_ADVANCED; break;
-    case A_ENDPOINT: edit_text(view,key,view->draft.endpoint,sizeof(view->draft.endpoint),false); break;
-    case A_PROTOCOL: p->protocol=(epd_ai_protocol_t)((p->protocol+1)%3); view->dirty=true; break;
-    case A_AUTH: view->draft.auth=view->draft.auth==AI_AUTH_BEARER ? AI_AUTH_API_KEY : AI_AUTH_BEARER; view->dirty=true; break;
-    case A_HEADERS: view->mode=V_HEADERS; break;
-    case A_ADD_HEADER:
-        if (view->draft.header_count<AI_EXTRA_HEADERS) {
-            view->header=view->draft.header_count++; memset(&view->draft.headers[view->header],0,sizeof(ai_header_t));
-            strcpy(view->draft.headers[view->header].name,"anthropic-version"); view->mode=V_HEADER; view->dirty=true;
-        } break;
-    case A_HEADER_NAME: {
-        static const char *const names[]={"anthropic-version","anthropic-beta","OpenAI-Organization","OpenAI-Project","OpenAI-Beta"};
-        unsigned count=sizeof(names)/sizeof(names[0]),i=0;
-        while (i<count && strcmp(view->draft.headers[view->header].name,names[i])) ++i;
-        snprintf(view->draft.headers[view->header].name,sizeof(view->draft.headers[0].name),"%s",names[(i+1)%count]); view->dirty=true; break;
-    }
-    case A_HEADER_VALUE: edit_text(view,key,view->draft.headers[view->header].value,sizeof(view->draft.headers[0].value),false); break;
-    case A_HEADER_DELETE:
-        memmove(&view->draft.headers[view->header],&view->draft.headers[view->header+1],(view->draft.header_count-view->header-1)*sizeof(ai_header_t));
-        --view->draft.header_count; memset(&view->draft.headers[view->draft.header_count],0,sizeof(ai_header_t)); view->mode=V_HEADERS; view->dirty=true; break;
-    case A_TIMEOUTS: view->mode=V_TIMEOUTS; break;
-    case A_CONNECT: case A_SEND_IDLE: case A_FIRST_EVENT: case A_READ_IDLE: case A_TOTAL:
-        edit_text(view,key,view->numbers[key-A_CONNECT],16,true); break;
+        if (!eval) {
+            memmove(m,m+1,(p->model_count-view->model-1)*sizeof(*m)); --p->model_count;
+            memset(&p->models[p->model_count],0,sizeof(*m)); view->model=0; view->mode=V_MODELS; view->dirty=true;
+        }
+        break;
+    case A_ENDPOINT: if (!eval) edit_text(view,key,view->draft.endpoint,sizeof(view->draft.endpoint),false); break;
     case A_SAVE:
+        if (eval) break;
         if (!p->model_count) popup_open_i18n(LV_EXT_STR_ID(ai_error_model),NULL);
         else submit(view,AI_SETTINGS_SAVE_PROFILE); break;
-    case A_DISCARD: confirm(view,A_DISCARD,LV_EXT_STR_ID(ai_discard_confirm),NULL); break;
+    case A_DISCARD: if (!eval) confirm(view,A_DISCARD,LV_EXT_STR_ID(ai_discard_confirm),NULL); break;
     case A_DELETE:
+        if (eval) break;
         if (!view->selected_id[0]) discard_draft(view);
         else confirm(view,A_DELETE,LV_EXT_STR_ID(ai_delete_confirm),p->name); break;
-    case A_IMPORT: if (!files_picker_open_json(imported,view)) show_error(view,EPD_AI_BUSY); return true;
-    case A_EXPORT_PATH: edit_text(view,key,view->path,sizeof(view->path),false); break;
+    case A_IMPORT: if (eval) return true; if (!files_picker_open_json(imported,view)) show_error(view,EPD_AI_BUSY); return true;
+    case A_EXPORT_PATH: if (!eval) edit_text(view,key,view->path,sizeof(view->path),false); break;
     case A_EXPORT:
+        if (eval) break;
         if (!tf_path(view->path)) popup_open_i18n(LV_EXT_STR_ID(ai_error_tf),NULL);
         else { view->card_session=storage_card_session(); confirm(view,A_EXPORT,LV_EXT_STR_ID(ai_export_confirm),view->path); } break;
     case A_TEST:
         if (!p->model_count) popup_open_i18n(LV_EXT_STR_ID(ai_error_model),NULL);
         else if (!view->ticket) confirm(view,A_TEST,LV_EXT_STR_ID(ai_test_confirm),p->models[view->model].id); break;
     case A_CANCEL_TEST: if (view->ticket && view->job.operation==AI_SETTINGS_TEST) { ai_settings_cancel(view->ticket); view->cancelling=true; } break;
-    case A_GRANTS: view->mode=V_GRANTS; break;
+    case A_GRANTS: if (!eval) view->mode=V_GRANTS; break;
     case A_RELOAD: submit(view,AI_SETTINGS_RELOAD); break;
     default: return false;
     }

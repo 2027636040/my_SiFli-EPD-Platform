@@ -225,6 +225,7 @@ static void action_clicked(lv_event_t *event)
     }
     else if (action == WEATHER_SYNC) weather_action_start(WEATHER_JOB_SYNC);
     else if (action == WEATHER_IMPORT) weather_action_start(WEATHER_JOB_IMPORT);
+    else if (action == WEATHER_AUTO_LOCATE) weather_action_start(WEATHER_JOB_AUTO_LOCATE);
     else if (city_action(action)) return;
     else if (city_history_action(action)) return;
     else if (action >= 0) weather_page_open((unsigned)action);

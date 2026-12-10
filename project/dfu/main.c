@@ -32,7 +32,7 @@ static bool screen_ok, card_ready;
 static int queued_steps;
 static const char *phase_before;
 static unsigned percent_before;
-static const char *const names[] = {"Main firmware", "Resources", "ACPU", "Waveform"};
+static const char *const names[] = {"Main firmware", "Resources", "ACPU", "Waveform", "DFU loader", "Flash table"};
 
 static void trace(const char *phase, const char *detail)
 {
@@ -114,6 +114,7 @@ static const char *package_error(dfu_package_result_t error)
         case DFU_PACKAGE_RANGE: return "Invalid image range";
         case DFU_PACKAGE_CRC: return "Image CRC failed";
         case DFU_PACKAGE_NO_SPACE: return "TF card is full";
+        case DFU_PACKAGE_SIGNATURE: return "Signature verify failed";
         default: return "Invalid update package";
     }
 }

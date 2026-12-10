@@ -191,7 +191,7 @@ static void bt_hid_platform_owner_closed(uint32_t owner) { (void)owner; }
 static void epd_pkg_service_cleanup_orphans(void) {}
 #define epd_get_str(...) "message"
 static bool app_package_read(const char *directory, const char *id, epd_app_entry_t *entry);
-struct rt_dlmodule { char name[32]; int nref; void (*cleanup_func)(struct rt_dlmodule *); };
+struct rt_dlmodule { char name[32]; int nref; void *mem_space; uint32_t mem_size; void (*cleanup_func)(struct rt_dlmodule *); };
 static void (*host_module_init)(void);
 static struct rt_dlmodule resident[16];
 static bool fail_module_open;

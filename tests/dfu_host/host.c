@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "dfu_package.h"
 #include "dfu_records.h"
+#include "ed25519_verify.h"
 #include "ff.h"
 #include "ptab.h"
 
@@ -337,6 +338,18 @@ static void on_progress(dfu_target_t target, uint32_t done, uint32_t total)
     ++progress_calls;
 }
 
+static bool parse_hex32(const char *hex, uint8_t out[32])
+{
+    if (!hex || strlen(hex) != 64u) return false;
+    for (size_t i = 0; i < 32u; ++i)
+    {
+        unsigned v = 0;
+        if (sscanf(hex + 2u * i, "%2x", &v) != 1) return false;
+        out[i] = (uint8_t)v;
+    }
+    return true;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) return 2;
@@ -348,13 +361,21 @@ int main(int argc, char **argv)
     if (argc < 4) return 2;
     snprintf(tf_root, sizeof(tf_root), "%s", argv[2]);
     const char *zip_path = argv[3];
+    if (argc >= 5 && argv[4][0])
+    {
+        uint8_t pub[32];
+        CHECK(parse_hex32(argv[4], pub));
+        dfu_package_set_pubkey(pub);
+    }
 
     if (strcmp(argv[1], "open") == 0)
     {
         dfu_package_t pkg;
         dfu_package_result_t rc = dfu_package_open(zip_path, &pkg);
         CHECK(host_open_files == 0);
-        printf("rc=%d count=%u total=%u\n", (int)rc, pkg.count, pkg.total_size);
+        printf("rc=%d count=%u total=%u signed=%u migrate=%u\n",
+               (int)rc, pkg.count, pkg.total_size, (unsigned)pkg.signed_manifest,
+               (unsigned)pkg.migrate_flash_config);
         for (unsigned i = 0; i < pkg.count; ++i)
             printf("img=%u target=%d addr=0x%08X size=%u crc=0x%08X\n",
                    i, (int)pkg.images[i].target, pkg.images[i].address,

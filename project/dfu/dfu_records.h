@@ -8,8 +8,8 @@
 
 #define DFU_SECTOR_SIZE 4096u
 #define DFU_PATH_SIZE 768u
-#define DFU_TARGET_MASK 0x0fu
-#define DFU_STARTED 0x10u
+#define DFU_TARGET_MASK 0x3fu
+#define DFU_STARTED 0x40u
 #define DFU_REQUEST_FIRMWARE 0u
 #define DFU_REQUEST_FONT 1u
 

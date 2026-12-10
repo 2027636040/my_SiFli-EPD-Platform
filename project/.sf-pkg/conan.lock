@@ -1,7 +1,7 @@
 {
     "version": "0.5",
     "requires": [
-        "epd-sdcard/1.0.0#b9ee38aacac701615741b212bd1edae7%1795753614.4204967"
+        "epd-sdcard/1.0.0#ef8b4a514f463f2351a8cfad26e8c6f2"
     ],
     "build_requires": [],
     "python_requires": [

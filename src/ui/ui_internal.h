@@ -12,6 +12,7 @@
 #include "ui_navigation.h"
 #include "apps/ui_ai_settings.h"
 #include "apps/ui_speech_settings.h"
+#include "apps/ui_firmware_update.h"
 #include "platform/app_image.h"
 #include "platform/epd_i18n.h"
 #include "epd_waveform.h"   /* 屏驱波形接口（SDK: customer/peripherals/display/epd_e0470a03）*/

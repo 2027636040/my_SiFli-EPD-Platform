@@ -42,8 +42,39 @@ for name in ('ff.c', 'ffunicode.c', 'ff.h', 'diskio.h', 'ffconf.h'):
     else:
         headers.extend(copy)
 
-dfu_sources = Glob('*.c') + [File('startup.S')] + fatfs_sources
-objects += DefineGroup('EPD_TF_DFU', dfu_sources, depend=[],
-                       CPPPATH=[cwd, fatfs_build, env['BUILD_DIR_FULL_PATH']])
-env.Depends(dfu_sources, headers)
+ed25519_src = os.path.abspath(os.path.join(cwd, '../../src/thirdparty/ed25519'))
+ed25519_build = os.path.join(env['BUILD_DIR_FULL_PATH'], 'ed25519')
+ed25519_c = env.Command(os.path.join(ed25519_build, 'ed25519_verify.c'),
+                        os.path.join(ed25519_src, 'ed25519_verify.c'),
+                        Copy('$TARGET', '$SOURCE'))
+ed25519_h = env.Command(os.path.join(ed25519_build, 'ed25519_verify.h'),
+                        os.path.join(ed25519_src, 'ed25519_verify.h'),
+                        Copy('$TARGET', '$SOURCE'))
+headers.extend(ed25519_h)
+
+dfu_defines = []
+ota_pubkey = (
+    str(ARGUMENTS.get('EPD_OTA_PUBKEY_HEX', '') or '').strip()
+    or str(env.get('EPD_OTA_PUBKEY_HEX', '') or '').strip()
+    or str(os.environ.get('EPD_OTA_PUBKEY_HEX', '') or '').strip()
+)
+dfu_hdr = os.path.join(env['BUILD_DIR_FULL_PATH'], 'dfu_ota_key.h')
+os.makedirs(env['BUILD_DIR_FULL_PATH'], exist_ok=True)
+_key_body = (
+    '#define DFU_OTA_PUBKEY_HEX "' + ota_pubkey + '"\n'
+    if len(ota_pubkey) == 64
+    else '/* Open-source default build: no OTA Ed25519 pubkey embedded. */\n'
+)
+if not os.path.exists(dfu_hdr) or open(dfu_hdr, 'r', encoding='ascii').read() != _key_body:
+    with open(dfu_hdr, 'w', encoding='ascii') as _kf:
+        _kf.write(_key_body)
+env.Append(CCFLAGS=['-include', dfu_hdr])
+headers.append(File(dfu_hdr))
+
+dfu_sources = Glob('*.c') + [File('startup.S')] + fatfs_sources + ed25519_c
+dfu_objs = DefineGroup('EPD_TF_DFU', dfu_sources, depend=[],
+                       CPPPATH=[cwd, fatfs_build, ed25519_build, env['BUILD_DIR_FULL_PATH']],
+                       LOCAL_CPPDEFINES=dfu_defines)
+env.Depends(dfu_objs, headers)
+objects += dfu_objs
 Return('objects')

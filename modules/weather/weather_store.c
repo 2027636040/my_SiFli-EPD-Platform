@@ -12,9 +12,17 @@
 
 #define CONFIG_MAGIC 0x57584332u
 #define CACHE_MAGIC 0x57584932u
-#define RECORD_VERSION 1u
-#define CACHE_VERSION 3u
+#define RECORD_VERSION 2u
+#define RECORD_VERSION_V1 1u
+#define CACHE_VERSION 4u
 static char config_path[96], cache_path[96];
+
+typedef struct
+{
+    char api_host[128], api_key[128];
+    char city_id[WEATHER_CITY_ID_MAX], city[48], region[64];
+    int32_t latitude, longitude;
+} weather_config_v1_t;
 
 typedef struct
 {
@@ -80,9 +88,26 @@ bool weather_store_load(weather_config_t *config, weather_info_t *info)
     if (!storage_app_path(config_path, sizeof(config_path), "weather", STORAGE_APP_DATA, "config.bin") ||
         !storage_app_path(cache_path, sizeof(cache_path), "weather", STORAGE_APP_CACHE, "current.bin")) return false;
     weather_config_t candidate;
+    memset(&candidate, 0, sizeof(candidate));
     memset(&saved_cache, 0, sizeof(saved_cache));
     saved_valid = storage_record_load(config_path, CONFIG_MAGIC, RECORD_VERSION,
                                       &candidate, sizeof(candidate));
+    if (!saved_valid)
+    {
+        weather_config_v1_t v1;
+        if (storage_record_load(config_path, CONFIG_MAGIC, RECORD_VERSION_V1, &v1, sizeof(v1)))
+        {
+            memcpy(candidate.api_host, v1.api_host, sizeof(candidate.api_host));
+            memcpy(candidate.api_key, v1.api_key, sizeof(candidate.api_key));
+            memcpy(candidate.city_id, v1.city_id, sizeof(candidate.city_id));
+            memcpy(candidate.city, v1.city, sizeof(candidate.city));
+            memcpy(candidate.region, v1.region, sizeof(candidate.region));
+            candidate.latitude = v1.latitude;
+            candidate.longitude = v1.longitude;
+            candidate.manual_city = candidate.city_id[0] ? 1u : 0u;
+            saved_valid = true;
+        }
+    }
     if (!saved_valid) return false;
     *config = saved_config = candidate;
     /* Cache is dispensable. Never combine a city's old snapshot with new config. */
@@ -112,10 +137,14 @@ bool weather_store_save(const weather_config_t *config, const weather_info_t *in
 
 bool weather_config_valid(const weather_config_t *config)
 {
-    static const char suffix[] = ".qweatherapi.com";
+    static const char suffix1[] = ".qweatherapi.com";
+    static const char suffix2[] = ".qweather.com";
     size_t host_len = strlen(config->api_host), key_len = strlen(config->api_key);
-    if (host_len <= sizeof(suffix) - 1 || host_len >= sizeof(config->api_host) ||
-        strcmp(config->api_host + host_len - (sizeof(suffix) - 1), suffix) ||
+    bool host_ok = (host_len > sizeof(suffix1) - 1 &&
+                    !strcmp(config->api_host + host_len - (sizeof(suffix1) - 1), suffix1)) ||
+                   (host_len > sizeof(suffix2) - 1 &&
+                    !strcmp(config->api_host + host_len - (sizeof(suffix2) - 1), suffix2));
+    if (!host_ok || host_len >= sizeof(config->api_host) ||
         key_len == 0 || key_len >= sizeof(config->api_key)) return false;
     for (size_t i = 0; i < host_len; ++i)
         if (!isalnum((unsigned char)config->api_host[i]) && config->api_host[i] != '-' &&

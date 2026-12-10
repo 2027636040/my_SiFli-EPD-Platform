@@ -19,7 +19,7 @@ int main(void)
     epd_memory_owner_t old = epd_memory_owner_enter(credit);
     assert(old == owner);
     assert(ui_font_memory_begin(&state, epd_app_allocation_peak(4096)));
-    pixels = epd_app_alloc(4096, EPD_APP_PSRAM); assert(pixels && header(pixels)->owner == credit);
+    pixels = epd_app_alloc(4096, EPD_APP_PSRAM); assert(pixels && block_owner(pixels) == credit);
     ui_font_memory_result(&state, true); epd_app_free(pixels);
     /* Polling pending recovery inside the same credit must preserve state
      * instead of wiping it due to owner projection (credit != credit->parent). */
@@ -38,7 +38,7 @@ int main(void)
     }
     epd_app_free(hog); pressure_status.pending = false; pressure_status.result = APP_MEMORY_PRESSURE_SATISFIED;
     assert(ui_font_memory_begin(&state, epd_app_allocation_peak(16384)));
-    pixels = epd_app_alloc(16384, EPD_APP_PSRAM); assert(pixels && header(pixels)->owner == credit);
+    pixels = epd_app_alloc(16384, EPD_APP_PSRAM); assert(pixels && block_owner(pixels) == credit);
     ui_font_memory_result(&state, true); epd_app_free(pixels);
     pressure_calls = 0;
     epd_memory_credit_end(credit);

@@ -44,12 +44,13 @@ def compile_host(build_dir: Path):
 
     generate_ptab_header(build_dir)
     exe = build_dir / ("dfu_host.exe" if os.name == "nt" else "dfu_host")
-    includes = [build_dir, HERE, ROOT / "project/dfu"]
+    includes = [build_dir, HERE, ROOT / "project/dfu", ROOT / "src/thirdparty/ed25519"]
     sources = [
         HERE / "host.c",
         ROOT / "project/dfu/dfu_package.c",
         ROOT / "project/dfu/dfu_records.c",
         ROOT / "project/dfu/dfu_zip_inflate.c",
+        ROOT / "src/thirdparty/ed25519/ed25519_verify.c",
     ]
     if Path(cc).stem.lower() == "cl":
         cmd = [
@@ -214,6 +215,71 @@ def main():
             assert "Overlapping" in str(err), err
 
         print("PASS dfu_package negative controls (board/layout/range/CRC/corrupt-deflate/no-space/path/ptab)")
+
+        # 4. Ed25519 signed one-step RAM DFU (including dfu + ftab last + dynamic address + tamper rejection)
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
+
+        priv = Ed25519PrivateKey.generate()
+        pub_hex = priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+        priv_pem = work / "ota_priv.pem"
+        priv_pem.write_bytes(priv.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
+
+        dfu_bin = bins / "dfu.bin"
+        ftab_bin = bins / "ftab.bin"
+        dfu_bin.write_bytes(b"DFU-LOADER-" * 200)
+        ftab_bin.write_bytes(b"FTAB-TABLE-" * 100)
+
+        # Unsigned ftab/dfu MUST be rejected (-9 DFU_PACKAGE_SIGNATURE)
+        unsigned_ftab = tf / "unsigned_ftab.zip"
+        package_dfu.package_dfu(unsigned_ftab, PTAB, {"main": paths["main"], "dfu": dfu_bin, "ftab": ftab_bin})
+        head, _ = run_host(exe, env, "open", tf, "0:/unsigned_ftab.zip", pub_hex)
+        assert int(head["rc"]) == -9, head
+
+        # Signed 6-target package succeeds, stages cleanly, and orders ftab LAST (target=5)
+        signed_all = tf / "signed_all.zip"
+        package_dfu.package_dfu(
+            signed_all, PTAB,
+            {**paths, "dfu": dfu_bin, "ftab": ftab_bin},
+            sign_key=priv_pem,
+            migrate_flash_config=True,
+        )
+        head, lines = run_host(exe, env, "open", tf, "0:/signed_all.zip", pub_hex)
+        assert int(head["rc"]) == 0 and int(head["count"]) == 6, (head, lines)
+        assert int(head["signed"]) == 1 and int(head["migrate"]) == 1, head
+        assert "target=4" in lines[-2] and "target=5" in lines[-1], lines  # dfu then ftab LAST
+
+        head, _ = run_host(exe, env, "prepare", tf, "0:/signed_all.zip", pub_hex)
+        assert int(head["rc"]) == 0 and int(head["count"]) == 6, head
+        assert (stage_dir / "DFU.BIN").read_bytes() == dfu_bin.read_bytes()
+        assert (stage_dir / "FTAB.BIN").read_bytes() == ftab_bin.read_bytes()
+        run_host(exe, env, "cleanup", tf, "0:/signed_all.zip")
+
+        # Tampering 1 byte in manifest.json MUST fail Ed25519 signature verification (-9)
+        tampered = tf / "tampered_sig.zip"
+        write_mutated_zip(signed_all, tampered, mutate_manifest=lambda m: {**m, "layout": "tampered-layout"})
+        head, _ = run_host(exe, env, "open", tf, "0:/tampered_sig.zip", pub_hex)
+        assert int(head["rc"]) == -9, head
+
+        # Signed dynamic target address shift (e.g. moving resources +4 KiB) succeeds with valid sig
+        dyn_zip = tf / "signed_dyn.zip"
+        with zipfile.ZipFile(signed_all, "r") as zin, zipfile.ZipFile(dyn_zip, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+            m_obj = json.loads(zin.read("manifest.json").decode("utf-8"))
+            # Move resources to an unused sector within Flash2 that doesn't overlap anything
+            m_obj["images"] = [img for img in m_obj["images"] if img["target"] in ("main", "ftab")]
+            m_obj["images"][0]["address"] = 0x12030000
+            m_obj["layout"] = "epd57-layout-v3"
+            m_bytes = json.dumps(m_obj, separators=(",", ":")).encode("utf-8")
+            for info in zin.infolist():
+                if info.filename in ("manifest.json", "manifest.sig"):
+                    continue
+                if info.filename in ("images/ER_IROM1.bin", "images/ftab.bin"):
+                    zout.writestr(info.filename, zin.read(info.filename))
+            zout.writestr("manifest.json", m_bytes)
+            zout.writestr("manifest.sig", priv.sign(m_bytes))
+        head, lines = run_host(exe, env, "open", tf, "0:/signed_dyn.zip", pub_hex)
+        assert int(head["rc"]) == 0 and int(head["count"]) == 2 and "addr=0x12030000" in lines[1], (head, lines)
+        print("PASS dfu_package Ed25519 signed 1-step DFU (dfu+ftab last, dynamic address, tamper rejection)")
 
 
 if __name__ == "__main__":

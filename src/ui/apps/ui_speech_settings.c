@@ -11,12 +11,14 @@
 #include "epd_memory.h"
 #include "mem_section.h"
 #include "storage.h"
+#include "services/cloud/epd_eval.h"
 
 enum {
     S_ASR=-21000, S_TTS, S_IMPORT, S_RELOAD, S_ENABLED, S_APP_ID, S_SECRET_ID,
     S_SECRET, S_WORKSPACE, S_VOICE, S_RATE, S_SAVE, S_DELETE, S_CONFIRM,
     S_INPUT_SAVE, S_INPUT_CANCEL, S_DISCARD, S_TEST_ASR, S_TEST_TTS, S_FINISH,
     S_CANCEL, S_PAUSE, S_RESUME, S_LANGUAGE, S_STATUS, S_RESULT, S_DRAFT, S_LOAD_ERROR, S_RECORD_TIME, S_VOICE_NONE,
+    S_MANAGED,
     S_PROVIDER=-21100, S_CHOOSE=-21200, S_VOICE_CHOOSE=-21300, S_RATE_CHOOSE=-21400
 };
 typedef enum { V_ROOT, V_ASR, V_TTS, V_ACCOUNT, V_VOICE, V_RATE } view_mode_t;
@@ -235,17 +237,30 @@ static void render(view_t *v)
     lv_obj_set_pos(v->body, 0, top); lv_obj_set_size(v->body, width, LV_MAX(1, bottom-top));
     if (v->editor) editor_layout(v);
     else {
-        ui_settings_list_row_t rows[22]; size_t n = 0;
+        ui_settings_list_row_t rows[24]; size_t n = 0;
+        bool eval = epd_eval_is_active();
         bool ready = v->snapshot.initialized && !v->ticket && !v->snapshot.stopping;
         #define ROW(k,t,value_,active_) rows[n++]=(ui_settings_list_row_t){.key=(k),.kind=UI_SETTINGS_ROW_LINK,.title=(t),.value=(value_),.enabled=(active_)}
         #define INFO(k,t,value_) rows[n++]=(ui_settings_list_row_t){.key=(k),.kind=UI_SETTINGS_ROW_INFO,.title=(t),.value=(value_)}
         if (v->mode == V_ROOT) {
             ROW(S_ASR, epd_get_str(speech_default_asr), provider_name(v->snapshot.asr), ready);
             ROW(S_TTS, epd_get_str(speech_default_tts), provider_name(v->snapshot.tts), ready);
-            for (unsigned p = 1; p < SPEECH_PROVIDER_COUNT; ++p)
-                ROW(S_PROVIDER+(int)p, provider_name((speech_provider_t)p), !v->snapshot.accounts[p].configured ? epd_get_str(speech_none) :
-                    v->snapshot.accounts[p].enabled ? epd_get_str(speech_configured) : epd_get_str(speech_disabled), ready);
-            ROW(S_IMPORT, epd_get_str(speech_import), NULL, !v->ticket && !v->snapshot.stopping);
+            for (unsigned p = 1; p < SPEECH_PROVIDER_COUNT; ++p) {
+                if (eval) {
+                    bool avail = epd_eval_speech_has_provider((int)p);
+                    ROW(S_PROVIDER+(int)p, provider_name((speech_provider_t)p),
+                        avail ? epd_get_str(speech_configured) : epd_get_str(speech_unavailable),
+                        ready && avail);
+                } else {
+                    ROW(S_PROVIDER+(int)p, provider_name((speech_provider_t)p), !v->snapshot.accounts[p].configured ? epd_get_str(speech_none) :
+                        v->snapshot.accounts[p].enabled ? epd_get_str(speech_configured) : epd_get_str(speech_disabled), ready);
+                }
+            }
+            if (eval) {
+                INFO(S_MANAGED, epd_get_str(speech_managed_hint), NULL);
+            } else {
+                ROW(S_IMPORT, epd_get_str(speech_import), NULL, !v->ticket && !v->snapshot.stopping);
+            }
             ROW(S_LANGUAGE, epd_get_str(speech_test_language), v->language == EPD_SPEECH_EN ? epd_get_str(speech_english) :
                 v->language == EPD_SPEECH_ZH ? epd_get_str(speech_chinese) : epd_get_str(speech_mixed), !preview.owner);
             ROW(S_TEST_ASR, epd_get_str(speech_test_asr), NULL, ready && v->snapshot.asr && !preview.owner);
@@ -281,13 +296,15 @@ static void render(view_t *v)
                 rows[n-1].kind = UI_SETTINGS_ROW_CHOICE; rows[n-1].checked = chosen == (speech_provider_t)p;
             }
         } else if (v->mode == V_ACCOUNT) {
-            ROW(S_ENABLED, epd_get_str(speech_enabled), NULL, !v->ticket);
-            rows[n-1].kind = UI_SETTINGS_ROW_SWITCH; rows[n-1].checked = v->draft.enabled;
-            #define FIELD(k,label_,field_) ROW(k,label_,(v->keep_credentials || v->draft.field_[0]) ? epd_get_str(speech_secret_set) : epd_get_str(speech_none), !v->ticket)
-            if (v->draft.provider == SPEECH_TENCENT) { FIELD(S_APP_ID, "AppID", app_id); FIELD(S_SECRET_ID, "SecretId", secret_id); }
-            if (v->draft.provider == SPEECH_ALI) FIELD(S_WORKSPACE, "WorkspaceId", workspace);
-            FIELD(S_SECRET, v->draft.provider == SPEECH_TENCENT ? "SecretKey" : "API Key", secret);
-            #undef FIELD
+            if (!eval) {
+                ROW(S_ENABLED, epd_get_str(speech_enabled), NULL, !v->ticket);
+                rows[n-1].kind = UI_SETTINGS_ROW_SWITCH; rows[n-1].checked = v->draft.enabled;
+                #define FIELD(k,label_,field_) ROW(k,label_,(v->keep_credentials || v->draft.field_[0]) ? epd_get_str(speech_secret_set) : epd_get_str(speech_none), !v->ticket)
+                if (v->draft.provider == SPEECH_TENCENT) { FIELD(S_APP_ID, "AppID", app_id); FIELD(S_SECRET_ID, "SecretId", secret_id); }
+                if (v->draft.provider == SPEECH_ALI) FIELD(S_WORKSPACE, "WorkspaceId", workspace);
+                FIELD(S_SECRET, v->draft.provider == SPEECH_TENCENT ? "SecretKey" : "API Key", secret);
+                #undef FIELD
+            }
             size_t count; const speech_voice_t *voices = speech_settings_voices(v->draft.provider, &count);
             const char *name = epd_get_str(speech_none);
             for (size_t i = 0; i < count; ++i) if (!strcmp(v->draft.voice, voices[i].id)) name = voice_name(&voices[i]);
@@ -295,8 +312,12 @@ static void render(view_t *v)
             ROW(S_VOICE, epd_get_str(speech_voice), name, !v->ticket);
             ROW(S_RATE, epd_get_str(speech_rate), v->draft.voice[0] ? v->rate : epd_get_str(speech_none),
                 !v->ticket && v->draft.voice[0]);
-            ROW(S_SAVE, epd_get_str(speech_save), NULL, !v->ticket && v->dirty);
-            ROW(S_DELETE, epd_get_str(speech_delete), NULL, !v->ticket && v->snapshot.accounts[v->draft.provider].configured);
+            if (eval) {
+                INFO(S_MANAGED, epd_get_str(speech_managed_hint), NULL);
+            } else {
+                ROW(S_SAVE, epd_get_str(speech_save), NULL, !v->ticket && v->dirty);
+                ROW(S_DELETE, epd_get_str(speech_delete), NULL, !v->ticket && v->snapshot.accounts[v->draft.provider].configured);
+            }
         } else if (v->mode == V_VOICE) {
             size_t count; const speech_voice_t *voices = speech_settings_voices(v->draft.provider, &count);
             ROW(S_VOICE_NONE, epd_get_str(speech_none), NULL, true);
@@ -523,13 +544,15 @@ bool ui_speech_settings_action(int *target)
     if (key == NAV_BACK) {
         if (v->mode == V_ROOT) return false;
         if (v->ticket) return true;
-        if (v->mode == V_ACCOUNT && v->dirty) { confirm(v, S_DISCARD, LV_EXT_STR_ID(speech_discard_confirm)); return true; }
+        if (v->mode == V_ACCOUNT && v->dirty && !epd_eval_is_active()) { confirm(v, S_DISCARD, LV_EXT_STR_ID(speech_discard_confirm)); return true; }
         v->mode = v->mode == V_RATE || v->mode == V_VOICE ? V_ACCOUNT : V_ROOT;
         v->redraw = true; render(v); return true;
     }
     if (v->ticket) return true;
+    bool eval = epd_eval_is_active();
     if (key > S_PROVIDER && key < S_PROVIDER+SPEECH_PROVIDER_COUNT && v->mode == V_ROOT) {
         speech_provider_t p = (speech_provider_t)(key-S_PROVIDER);
+        if (eval && !epd_eval_speech_has_provider((int)p)) return true;
         speech_config_wipe(&v->draft, sizeof(v->draft)); v->draft.provider = p;
         v->keep_credentials = v->snapshot.accounts[p].configured;
         v->draft.enabled = v->keep_credentials ? v->snapshot.accounts[p].enabled : true;
@@ -537,29 +560,52 @@ bool ui_speech_settings_action(int *target)
         if (v->keep_credentials) strcpy(v->draft.voice, v->snapshot.accounts[p].voice);
         v->mode = V_ACCOUNT; v->dirty = false;
     } else if (key >= S_CHOOSE && key < S_CHOOSE+SPEECH_PROVIDER_COUNT && (v->mode == V_ASR || v->mode == V_TTS)) {
-        v->job.provider = (speech_provider_t)(key-S_CHOOSE); v->job.kind = v->mode == V_ASR ? EPD_SPEECH_ASR : EPD_SPEECH_TTS;
+        speech_provider_t chosen = (speech_provider_t)(key-S_CHOOSE);
+        if (eval && chosen != SPEECH_NONE && !epd_eval_speech_has_provider((int)chosen)) return true;
+        v->job.provider = chosen; v->job.kind = v->mode == V_ASR ? EPD_SPEECH_ASR : EPD_SPEECH_TTS;
         submit(v, SPEECH_SETTINGS_DEFAULT);
     } else if (key >= S_VOICE_CHOOSE && key < S_VOICE_CHOOSE+8 && v->mode == V_VOICE) {
         size_t count; const speech_voice_t *voices = speech_settings_voices(v->draft.provider, &count);
-        if ((size_t)(key-S_VOICE_CHOOSE) < count) { strcpy(v->draft.voice, voices[key-S_VOICE_CHOOSE].id); v->dirty = true; v->mode = V_ACCOUNT; }
+        if ((size_t)(key-S_VOICE_CHOOSE) < count) {
+            strcpy(v->draft.voice, voices[key-S_VOICE_CHOOSE].id);
+            if (eval) {
+                (void)epd_eval_speech_set_voice_rate((int)v->draft.provider, v->draft.voice, v->draft.rate > 0 ? v->draft.rate : 1.0f);
+                (void)speech_settings_snapshot(&v->snapshot);
+                v->dirty = false;
+            } else {
+                v->dirty = true;
+            }
+            v->mode = V_ACCOUNT;
+        }
     } else if (key >= S_RATE_CHOOSE && key < S_RATE_CHOOSE+7 && v->mode == V_RATE) {
         v->draft.rate = key == S_RATE_CHOOSE && v->draft.provider == SPEECH_TENCENT ? 0.6f : 0.5f+0.25f*(key-S_RATE_CHOOSE);
-        v->dirty = true; v->mode = V_ACCOUNT;
+        if (eval) {
+            (void)epd_eval_speech_set_voice_rate((int)v->draft.provider, v->draft.voice, v->draft.rate);
+            (void)speech_settings_snapshot(&v->snapshot);
+            v->dirty = false;
+        } else {
+            v->dirty = true;
+        }
+        v->mode = V_ACCOUNT;
     } else switch (key) {
     case S_ASR: v->mode = V_ASR; break;
     case S_TTS: v->mode = V_TTS; break;
-    case S_VOICE_NONE: v->draft.voice[0] = 0; v->dirty = true; v->mode = V_ACCOUNT; break;
+    case S_VOICE_NONE:
+        if (!eval) { v->draft.voice[0] = 0; v->dirty = true; }
+        v->mode = V_ACCOUNT;
+        break;
     case S_VOICE: v->mode = V_VOICE; break;
     case S_RATE: v->mode = V_RATE; break;
-    case S_ENABLED: v->draft.enabled = !v->draft.enabled; v->dirty = true; break;
-    case S_APP_ID: case S_SECRET_ID: case S_SECRET: case S_WORKSPACE: edit(v, key); break;
+    case S_ENABLED: if (!eval) { v->draft.enabled = !v->draft.enabled; v->dirty = true; } break;
+    case S_APP_ID: case S_SECRET_ID: case S_SECRET: case S_WORKSPACE: if (!eval) edit(v, key); break;
     case S_SAVE:
+        if (eval) break;
         v->job.account = v->draft;
         if (!v->job.account.voice[0]) v->job.account.rate = 0;
         v->job.keep_credentials = v->keep_credentials;
         submit(v, SPEECH_SETTINGS_SAVE_ACCOUNT); break;
-    case S_DELETE: confirm(v, S_DELETE, LV_EXT_STR_ID(speech_delete_confirm)); break;
-    case S_IMPORT: if (!files_picker_open_json(imported, v)) show_error(EPD_SPEECH_BUSY); return true;
+    case S_DELETE: if (!eval) confirm(v, S_DELETE, LV_EXT_STR_ID(speech_delete_confirm)); break;
+    case S_IMPORT: if (eval) return true; if (!files_picker_open_json(imported, v)) show_error(EPD_SPEECH_BUSY); return true;
     case S_RELOAD:
         if ((!v->snapshot.initialized || v->snapshot.initialization_error != EPD_SPEECH_OK) &&
             !v->snapshot.busy && !v->snapshot.stopping) submit(v, SPEECH_SETTINGS_RELOAD);

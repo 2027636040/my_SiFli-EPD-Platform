@@ -47,6 +47,8 @@
     "weather_page_open_failed": {"zh_cn": "页面打开失败，请重试", "en_us": "Could not open page. Try again."},
     "weather_back_failed": {"zh_cn": "返回失败，请重试", "en_us": "Could not go back. Try again."},
     "weather_city_id_required": {"zh_cn": "请输入数字城市ID", "en_us": "Enter a numeric city ID."},
+    "weather_auto_locate": {"zh_cn": "自动定位当前城市", "en_us": "Auto-locate city"},
+    "weather_auto_locate_failed": {"zh_cn": "自动定位暂不可用，请手动设置城市", "en_us": "Auto-location unavailable. Set city manually."},
     "weather_city_title": {"zh_cn": "天气城市ID", "en_us": "Weather city ID"},
     "weather_qr_failed": {"zh_cn": "二维码生成失败", "en_us": "Could not create QR code"},
     "weather_scan_city": {"zh_cn": "扫码查看城市ID", "en_us": "Scan to find your city ID"},

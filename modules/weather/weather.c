@@ -11,6 +11,8 @@
 #include "app_service.h"
 #include "system_time.h"
 #include "platform/epd_i18n.h"
+#include "services/cloud/epd_cloud.h"
+#include "services/cloud/epd_eval.h"
 #include <rthw.h>
 #include <cJSON.h>
 #include <string.h>
@@ -46,9 +48,37 @@ static char server_detail[96];
 static weather_failure_t request_failure;
 static weather_retry_t retries[WEATHER_RETRY_COUNT];
 static weather_config_t retry_owner;
+static char user_api_host[128], user_api_key[128];
 static rt_tick_t last_period;
 static bool retry_initialized, retry_dirty;
 static bool refresh_complete;
+
+static void overlay_eval_creds(weather_config_t *cfg, char *fallback_city, size_t fallback_cap)
+{
+    if (fallback_city && fallback_cap) fallback_city[0] = '\0';
+    if (!cfg || !epd_eval_is_weather_managed()) return;
+    char host[128] = {0}, key[128] = {0}, fb[32] = {0};
+    if (!epd_eval_get_weather_creds(host, sizeof(host), key, sizeof(key), fb, sizeof(fb))) return;
+    const char *h = host;
+    if (!strncmp(h, "https://", 8)) h += 8;
+    rt_snprintf(cfg->api_host, sizeof(cfg->api_host), "%s", h);
+    size_t n = strlen(cfg->api_host);
+    if (n && cfg->api_host[n - 1] == '/') cfg->api_host[n - 1] = '\0';
+    rt_snprintf(cfg->api_key, sizeof(cfg->api_key), "%s", key);
+    if (fallback_city && fallback_cap) rt_snprintf(fallback_city, fallback_cap, "%s", fb);
+    memset(key, 0, sizeof(key));
+}
+
+static bool store_save_safe(const weather_config_t *cfg, const weather_info_t *snap)
+{
+    if (!epd_eval_is_weather_managed())
+        return weather_store_save(cfg, snap);
+    /* Preserve user's original local QWeather credentials on flash while in eval mode. */
+    weather_config_t to_save = *cfg;
+    rt_snprintf(to_save.api_host, sizeof(to_save.api_host), "%s", user_api_host);
+    rt_snprintf(to_save.api_key, sizeof(to_save.api_key), "%s", user_api_key);
+    return weather_store_save(&to_save, snap);
+}
 
 static bool save_retries(void)
 {
@@ -60,10 +90,12 @@ static bool save_retries(void)
 
 static void schedule_refresh(bool explicit_request)
 {
-    if (strcmp(retry_owner.api_host, config.api_host) || strcmp(retry_owner.api_key, config.api_key))
+    weather_config_t effective;
+    weather_get_config(&effective);
+    if (strcmp(retry_owner.api_host, effective.api_host) || strcmp(retry_owner.api_key, effective.api_key))
     {
         memset(retries, 0, sizeof(retries));
-        retry_owner = config;
+        retry_owner = effective;
         last_period = rt_tick_get();
     }
     retry_initialized = true;
@@ -247,7 +279,7 @@ static bool parse_coordinate(cJSON *city, const char *name, int limit, int32_t *
     return true;
 }
 
-static bool lookup_city(weather_config_t *cfg, const char *id)
+static bool lookup_city(weather_config_t *cfg, const char *location)
 {
     weather_retry_t *retry = &retries[WEATHER_LOOKUP];
     weather_retry_start(retry, rt_tick_get(), true);
@@ -256,8 +288,9 @@ static bool lookup_city(weather_config_t *cfg, const char *id)
         rt_snprintf(server_detail, sizeof(server_detail), "stage=city-cooldown");
         return false;
     }
+    bool is_coord = location && strchr(location, ',') != NULL;
     char path[128], returned_id[WEATHER_CITY_ID_MAX];
-    rt_snprintf(path, sizeof(path), "/geo/v2/city/lookup?location=%s&number=1&lang=zh", id);
+    rt_snprintf(path, sizeof(path), "/geo/v2/city/lookup?location=%s&number=1&lang=zh", location);
     cJSON *root = get_json(cfg, path);
     cJSON *cities = cJSON_GetObjectItemCaseSensitive(root, "location");
     cJSON *city = cJSON_GetArrayItem(cities, 0);
@@ -269,7 +302,9 @@ static bool lookup_city(weather_config_t *cfg, const char *id)
         rt_snprintf(server_detail, sizeof(server_detail), "stage=city-list");
         goto finish;
     }
-    if (!copy_string(returned_id, sizeof(returned_id), city, "id") || strcmp(id, returned_id))
+    if (!copy_string(returned_id, sizeof(returned_id), city, "id") ||
+        !weather_city_id_valid(returned_id) ||
+        (!is_coord && strcmp(location, returned_id)))
     {
         LOG_W("stage=city-id missing or mismatched ID");
         rt_snprintf(server_detail, sizeof(server_detail), "stage=city-id");
@@ -287,7 +322,7 @@ static bool lookup_city(weather_config_t *cfg, const char *id)
         char province[32] = "", country[32] = "";
         copy_string(province, sizeof(province), city, "adm1");
         copy_string(country, sizeof(country), city, "country");
-        rt_snprintf(cfg->city_id, sizeof(cfg->city_id), "%s", id);
+        rt_snprintf(cfg->city_id, sizeof(cfg->city_id), "%s", returned_id);
         rt_snprintf(cfg->region, sizeof(cfg->region), "%s %s", country, province);
     }
     ok = true;
@@ -300,6 +335,45 @@ finish:
     save_retries();
     if (weather_cancelled()) return false;
     return ok;
+}
+
+static bool try_auto_locate(weather_config_t *cfg, bool fetch_if_uncached)
+{
+    if (!cfg || cfg->manual_city || !weather_config_valid(cfg)) return false;
+    char fallback_city[32] = {0};
+    overlay_eval_creds(cfg, fallback_city, sizeof(fallback_city));
+
+    epd_cloud_geo_t geo;
+    memset(&geo, 0, sizeof(geo));
+    if (!epd_cloud_get_cached_geo(&geo) && fetch_if_uncached)
+        (void)epd_cloud_fetch_geo_ip(&geo);
+
+    if (geo.valid && (geo.lon != 0.0 || geo.lat != 0.0))
+    {
+        int32_t lon_e4 = (int32_t)(geo.lon * 10000.0 + (geo.lon >= 0.0 ? 0.5 : -0.5));
+        int32_t lat_e4 = (int32_t)(geo.lat * 10000.0 + (geo.lat >= 0.0 ? 0.5 : -0.5));
+        unsigned long lon_abs = (unsigned long)(lon_e4 < 0 ? -lon_e4 : lon_e4);
+        unsigned long lat_abs = (unsigned long)(lat_e4 < 0 ? -lat_e4 : lat_e4);
+        char coord[40];
+        rt_snprintf(coord, sizeof(coord), "%s%lu.%04lu,%s%lu.%04lu",
+                    lon_e4 < 0 ? "-" : "", lon_abs / 10000ul, lon_abs % 10000ul,
+                    lat_e4 < 0 ? "-" : "", lat_abs / 10000ul, lat_abs % 10000ul);
+        if (lookup_city(cfg, coord))
+        {
+            LOG_I("auto-located city=%s (%s) from %s", cfg->city, cfg->city_id, coord);
+            return true;
+        }
+    }
+
+    if (!weather_city_id_valid(cfg->city_id) && weather_city_id_valid(fallback_city))
+    {
+        if (lookup_city(cfg, fallback_city))
+        {
+            LOG_I("fallback-located city=%s (%s)", cfg->city, cfg->city_id);
+            return true;
+        }
+    }
+    return false;
 }
 
 static bool restore_city(weather_config_t *cfg, const char *id)
@@ -334,17 +408,60 @@ static bool run_request(const weather_request_t *request)
     }
     else if (request->job == WEATHER_JOB_IMPORT)
     {
-        if (weather_store_import(&candidate, &completed.code))
+        if (epd_eval_is_weather_managed())
+        {
+            completed.code = WEATHER_RESULT_OPERATION_FAILED;
+        }
+        else if (weather_store_import(&candidate, &completed.code))
         {
             ok = weather_store_save(&candidate, &snapshot);
             if (ok)
             {
                 rt_mutex_take(lock, RT_WAITING_FOREVER);
                 config = candidate;
+                rt_snprintf(user_api_host, sizeof(user_api_host), "%s", candidate.api_host);
+                rt_snprintf(user_api_key, sizeof(user_api_key), "%s", candidate.api_key);
                 rt_mutex_release(lock);
                 completed.code = WEATHER_RESULT_IMPORT_OK;
             }
             else completed.code = WEATHER_RESULT_CONFIG_SAVE_FAILED;
+        }
+    }
+    else if (request->job == WEATHER_JOB_AUTO_LOCATE)
+    {
+        if (!weather_config_valid(&candidate))
+        {
+            completed.code = WEATHER_RESULT_CONFIG_REQUIRED;
+        }
+        else if (!wait_network())
+        {
+            completed.code = WEATHER_RESULT_NETWORK_UNAVAILABLE;
+        }
+        else
+        {
+            candidate.manual_city = 0;
+            if (!try_auto_locate(&candidate, true))
+            {
+                completed.code = WEATHER_RESULT_AUTO_LOCATE_FAILED;
+            }
+            else
+            {
+                (void)weather_history_record(&candidate, true);
+                if (strcmp(candidate.city_id, snapshot.city_id)) empty_info(&snapshot, &candidate);
+                rt_snprintf(snapshot.city, sizeof(snapshot.city), "%s", candidate.city);
+                rt_snprintf(snapshot.region, sizeof(snapshot.region), "%s", candidate.region);
+                ok = store_save_safe(&candidate, &snapshot);
+                if (ok)
+                {
+                    publish(&candidate, &snapshot);
+                    completed.code = WEATHER_RESULT_CITY_OK;
+                    rt_snprintf(completed.city, sizeof(completed.city), "%s", candidate.city);
+                }
+                else
+                {
+                    completed.code = WEATHER_RESULT_CITY_SAVE_FAILED;
+                }
+            }
         }
     }
     else if (request->job == WEATHER_JOB_CITY || request->job == WEATHER_JOB_HISTORY_CITY)
@@ -368,10 +485,11 @@ static bool run_request(const weather_request_t *request)
             completed.code = WEATHER_RESULT_HISTORY_SAVE_FAILED;
         else
         {
+            candidate.manual_city = 1;
             if (strcmp(candidate.city_id, snapshot.city_id)) empty_info(&snapshot, &candidate);
             rt_snprintf(snapshot.city, sizeof(snapshot.city), "%s", candidate.city);
             rt_snprintf(snapshot.region, sizeof(snapshot.region), "%s", candidate.region);
-            ok = weather_store_save(&candidate, &snapshot);
+            ok = store_save_safe(&candidate, &snapshot);
             if (ok)
             {
                 publish(&candidate, &snapshot);
@@ -386,7 +504,8 @@ static bool run_request(const weather_request_t *request)
         }
     }
     if (ok && (request->job == WEATHER_JOB_IMPORT || request->job == WEATHER_JOB_CITY ||
-               request->job == WEATHER_JOB_HISTORY_CITY)) schedule_refresh(true);
+               request->job == WEATHER_JOB_HISTORY_CITY || request->job == WEATHER_JOB_AUTO_LOCATE))
+        schedule_refresh(true);
     completed.success = ok;
     if (!ok) rt_snprintf(completed.detail, sizeof(completed.detail), "%s", server_detail);
     rt_mutex_take(lock, RT_WAITING_FOREVER);
@@ -400,7 +519,7 @@ static void schedule_next_refresh(epd_service_t *context)
 {
     weather_config_t current;
     weather_get_config(&current);
-    if (!weather_config_valid(&current) || !weather_city_id_valid(current.city_id)) {
+    if (!weather_config_valid(&current) || (!weather_city_id_valid(current.city_id) && current.manual_city)) {
         (void)epd_service_schedule(context, -1, false);
         return;
     }
@@ -460,7 +579,7 @@ static void worker_entry(epd_service_t *context)
         weather_config_t current;
         weather_get_config(&current);
         if (due && network_ready() && weather_config_valid(&current) &&
-            weather_city_id_valid(current.city_id))
+            (weather_city_id_valid(current.city_id) || !current.manual_city))
         {
             /* Timed refresh is accepted work just like a queued user refresh. */
             if (epd_service_reclaim_hold(context)) {
@@ -499,14 +618,22 @@ static rt_err_t weather_service_init(void)
     empty_info(&info, &config);
     if (weather_store_load(&config, &info))
     {
-        if (!weather_config_valid(&config) || strcmp(info.city_id, config.city_id) ||
+        rt_snprintf(user_api_host, sizeof(user_api_host), "%s", config.api_host);
+        rt_snprintf(user_api_key, sizeof(user_api_key), "%s", config.api_key);
+        weather_config_t eff = config;
+        overlay_eval_creds(&eff, NULL, 0);
+        if (!weather_config_valid(&eff) || strcmp(info.city_id, config.city_id) ||
             info.forecast_count < 0 || info.forecast_count > WEATHER_FORECAST_MAX)
             empty_info(&info, &config);
         info.state = info.valid ? WEATHER_STATE_CACHED : WEATHER_STATE_IDLE;
     }
     info.revision = 1;
-    retry_owner = config;
-    retry_initialized = weather_store_retry_load(&config, retries, &last_period);
+    {
+        weather_config_t eff = config;
+        overlay_eval_creds(&eff, NULL, 0);
+        retry_owner = eff;
+        retry_initialized = weather_store_retry_load(&eff, retries, &last_period);
+    }
     if (!weather_history_init())
     {
         rt_mutex_delete(lock);
@@ -592,7 +719,7 @@ rt_err_t weather_request_job(weather_job_t job, const char *city_id, uint32_t *t
 {
     weather_request_t request = {0};
     if (!requests) return -RT_ERROR;
-    if (job <= WEATHER_JOB_NONE || job > WEATHER_JOB_HISTORY_CITY ||
+    if (job <= WEATHER_JOB_NONE || job > WEATHER_JOB_AUTO_LOCATE ||
         ((job == WEATHER_JOB_CITY || job == WEATHER_JOB_HISTORY_CITY) &&
          !weather_city_id_valid(city_id))) return -RT_EINVAL;
     rt_mutex_take(lock, RT_WAITING_FOREVER);
@@ -638,6 +765,7 @@ void weather_get_config(weather_config_t *out)
     rt_mutex_take(lock, RT_WAITING_FOREVER);
     *out = config;
     rt_mutex_release(lock);
+    overlay_eval_creds(out, NULL, 0);
 }
 
 bool weather_get_info(weather_info_t *out)
@@ -724,19 +852,41 @@ static void publish(const weather_config_t *cfg, weather_info_t *data)
     rt_mutex_take(lock, RT_WAITING_FOREVER);
     data->revision = info.revision + 1;
     config = *cfg;
+    if (epd_eval_is_weather_managed())
+    {
+        rt_snprintf(config.api_host, sizeof(config.api_host), "%s", user_api_host);
+        rt_snprintf(config.api_key, sizeof(config.api_key), "%s", user_api_key);
+    }
     info = *data;
     rt_mutex_release(lock);
     epd_service_ui_request(service, 0);
 }
 
-static bool refresh(const weather_config_t *cfg)
+static bool refresh(const weather_config_t *cfg_in)
 {
+    weather_config_t active = *cfg_in;
+    overlay_eval_creds(&active, NULL, 0);
+    const weather_config_t *cfg = &active;
     weather_info_t fresh;
     bool updated = false;
     refresh_complete = false;
+    if (!weather_config_valid(&active) || !wait_network())
+        return false;
+    if (!active.manual_city && !weather_city_id_valid(active.city_id))
+    {
+        if (try_auto_locate(&active, true))
+        {
+            weather_get_info(&fresh);
+            if (strcmp(fresh.city_id, active.city_id)) empty_info(&fresh, &active);
+            rt_snprintf(fresh.city, sizeof(fresh.city), "%s", active.city);
+            rt_snprintf(fresh.region, sizeof(fresh.region), "%s", active.region);
+            publish(&active, &fresh);
+            (void)store_save_safe(&active, &fresh);
+        }
+    }
     weather_get_info(&fresh);
     if (strcmp(fresh.city_id, cfg->city_id)) empty_info(&fresh, cfg);
-    if (!weather_config_valid(cfg) || !weather_city_id_valid(cfg->city_id) || !wait_network())
+    if (!weather_config_valid(cfg) || !weather_city_id_valid(cfg->city_id))
         return false;
     fresh.state = WEATHER_STATE_REFRESHING;
     publish(cfg, &fresh);
@@ -783,7 +933,7 @@ static bool refresh(const weather_config_t *cfg)
                   retries[i].attempts, retries[i].blocked);
         /* Each validated part becomes visible before the next request. */
         publish(cfg, &fresh);
-        if (parsed && !weather_store_save(cfg, &fresh)) LOG_W("weather cache save failed");
+        if (parsed && !store_save_safe(cfg, &fresh)) LOG_W("weather cache save failed");
     }
     refresh_complete = true;
     for (unsigned i = 0; i < WEATHER_PART_COUNT; ++i)
@@ -795,7 +945,7 @@ static bool refresh(const weather_config_t *cfg)
     publish(cfg, &fresh);
     if (updated)
     {
-        if (!weather_store_save(cfg, &fresh)) LOG_W("weather cache save failed");
+        if (!store_save_safe(cfg, &fresh)) LOG_W("weather cache save failed");
         if (!weather_history_record(cfg, false)) LOG_W("city history save failed");
     }
     return updated;

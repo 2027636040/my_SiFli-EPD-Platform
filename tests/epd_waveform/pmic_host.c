@@ -8,6 +8,7 @@
 #define RT_ERROR 1
 #define RT_TRUE true
 #define RT_FALSE false
+#define RT_NULL NULL
 #define RT_I2C_WR 0
 #define RT_I2C_RD 1
 #define RT_DEVICE_FLAG_RDWR 1
@@ -19,6 +20,7 @@
 #define EPD_TPS_PWRCOM_PIN 43
 #define EPD_TPS_PWRUP_PIN 44
 #define LOG_E(...) ((void)0)
+#define LOG_W(...) ((void)0)
 
 typedef int rt_err_t;
 typedef bool rt_bool_t;
@@ -112,7 +114,14 @@ int main(void)
     CHECK(tps_start_powerup() == RT_EOK);
     raised_at = tick;
     pg_at = raised_at + 501;
-    CHECK(tps_wait_powerup() != RT_EOK && tick == raised_at + 500 && !pins[EPD_TPS_PWRCOM_PIN]);
+    CHECK(tps_wait_powerup() != RT_EOK && tick == raised_at + 480 && !pins[EPD_TPS_PWRCOM_PIN]);
+    tps_enter_sleep();
+
+    /* Transient rail fault recovers automatically on retry attempt 2. */
+    CHECK(tps_start_powerup() == RT_EOK);
+    raised_at = tick;
+    pg_at = raised_at + 200;
+    CHECK(tps_wait_powerup() == RT_EOK && pins[EPD_TPS_PWRCOM_PIN]);
     tps_enter_sleep();
 
     /* STANDBY_HOT keeps WAKEUP high and retains registers across rail discharge. */

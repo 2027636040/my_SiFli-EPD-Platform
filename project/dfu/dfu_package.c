@@ -2,6 +2,11 @@
 #include "dfu_package.h"
 #include "ff.h"
 #include "ptab.h"
+#if defined(__has_include)
+#if __has_include("dfu_ota_key.h")
+#include "dfu_ota_key.h"
+#endif
+#endif
 
 #if FF_LFN_UNICODE != 2 || !FF_USE_LFN || FF_FS_READONLY || FF_FS_MINIMIZE
 #error DFU requires writable FatFs with UTF-8 long filenames and full file APIs
@@ -13,9 +18,17 @@
 #define MINIZ_NO_MALLOC
 #define MINIZ_USE_UNALIGNED_LOADS_AND_STORES 0
 #include "../../src/thirdparty/miniz/miniz.h"
+#include "../../src/thirdparty/ed25519/ed25519_verify.h"
 
 #include <stdbool.h>
 #include <string.h>
+
+#define DFU_FLASH2_BASE      0x12000000u
+#define DFU_FLASH2_END       0x13000000u
+#define DFU_FTAB_ADDR        0x12000000u
+#define DFU_FTAB_MAX_SIZE    0x00020000u
+#define DFU_RECORDS_BASE     (DFU_LOADER_START_ADDR + DFU_LOADER_SIZE - 2u * DFU_PACKAGE_ERASE_SIZE)
+#define DFU_RECORDS_END      (DFU_LOADER_START_ADDR + DFU_LOADER_SIZE)
 
 #define ZIP_LOCAL_SIZE       30u
 #define ZIP_CENTRAL_SIZE     46u
@@ -52,7 +65,61 @@ static const target_info_t targets[] =
                          DFU_ACPU_FLASH_START_ADDR, DFU_ACPU_FLASH_SIZE},
     [DFU_TARGET_WAVEFORM] = {"waveform", DFU_PACKAGE_STAGING_DIR "/WAVE.BIN",
                              CUSTOM_EPD_WAVE_TABLE_START_ADDR, CUSTOM_EPD_WAVE_TABLE_SIZE},
+    [DFU_TARGET_DFU] = {"dfu", DFU_PACKAGE_STAGING_DIR "/DFU.BIN",
+                        DFU_LOADER_START_ADDR, DFU_LOADER_SIZE - 2u * DFU_PACKAGE_ERASE_SIZE},
+    [DFU_TARGET_FTAB] = {"ftab", DFU_PACKAGE_STAGING_DIR "/FTAB.BIN",
+                         DFU_FTAB_ADDR, DFU_FTAB_MAX_SIZE},
 };
+
+static uint8_t s_pubkey_override[32];
+static bool s_pubkey_override_set;
+
+void dfu_package_set_pubkey(const uint8_t *pubkey_32)
+{
+    if (pubkey_32)
+    {
+        memcpy(s_pubkey_override, pubkey_32, 32u);
+        s_pubkey_override_set = true;
+    }
+    else
+    {
+        memset(s_pubkey_override, 0, sizeof(s_pubkey_override));
+        s_pubkey_override_set = false;
+    }
+}
+
+#ifdef DFU_OTA_PUBKEY_HEX
+static bool hex_nibble(char c, uint8_t *out)
+{
+    if (c >= '0' && c <= '9') { *out = (uint8_t)(c - '0'); return true; }
+    if (c >= 'a' && c <= 'f') { *out = (uint8_t)(c - 'a' + 10); return true; }
+    if (c >= 'A' && c <= 'F') { *out = (uint8_t)(c - 'A' + 10); return true; }
+    return false;
+}
+#endif
+
+static bool get_active_pubkey(uint8_t out[32])
+{
+    if (s_pubkey_override_set)
+    {
+        memcpy(out, s_pubkey_override, 32u);
+        return true;
+    }
+#ifdef DFU_OTA_PUBKEY_HEX
+    const char *hex = DFU_OTA_PUBKEY_HEX;
+    if (hex && strlen(hex) == 64u)
+    {
+        for (size_t i = 0; i < 32u; ++i)
+        {
+            uint8_t hi = 0, lo = 0;
+            if (!hex_nibble(hex[2u * i], &hi) || !hex_nibble(hex[2u * i + 1u], &lo)) return false;
+            out[i] = (uint8_t)((hi << 4) | lo);
+        }
+        return true;
+    }
+#endif
+    return false;
+}
 
 typedef struct
 {
@@ -79,6 +146,9 @@ typedef struct
     uint8_t input[4096];
     uint8_t window[TINFL_LZ_DICT_SIZE];
     char manifest[MANIFEST_MAX_SIZE + 1];
+    uint32_t manifest_size;
+    uint8_t manifest_sig[64];
+    bool has_sig;
     unsigned entry_count;
 } package_workspace_t;
 
@@ -331,6 +401,8 @@ static const zip_entry_t *find_entry(const char *name)
 typedef struct
 {
     FIL *file;
+    uint8_t *mem;
+    uint32_t mem_cap;
     dfu_package_progress_t progress;
     uint32_t total;
     uint32_t previous;
@@ -351,6 +423,11 @@ static dfu_package_result_t extract_chunk(extract_output_t *output, const zip_en
         if (f_write(output->file, data, size, &written) != FR_OK)
             return DFU_PACKAGE_IO;
         if (written != size) return DFU_PACKAGE_NO_SPACE;
+    }
+    else if (output->mem)
+    {
+        if (output->size + size > output->mem_cap) return DFU_PACKAGE_MANIFEST;
+        memcpy(output->mem + output->size, data, size);
     }
     else
         memcpy(work.manifest + output->size, data, size);
@@ -483,8 +560,23 @@ static int json_field(const char **p, const char *const fields[], unsigned count
     return -1;
 }
 
+static bool json_bool(const char **p, bool *value)
+{
+    json_space(p);
+    if (strncmp(*p, "true", 4) == 0) { *p += 4; *value = true; return true; }
+    if (strncmp(*p, "false", 5) == 0) { *p += 5; *value = false; return true; }
+    return false;
+}
+
+static bool ranges_overlap(uint32_t a_start, uint32_t a_size, uint32_t b_start, uint32_t b_size)
+{
+    uint32_t a_end = a_start + a_size;
+    uint32_t b_end = b_start + b_size;
+    return a_start < b_end && b_start < a_end;
+}
+
 static dfu_package_result_t manifest_image(const char **p, dfu_package_t *package,
-                                           unsigned *seen_targets)
+                                           unsigned *seen_targets, bool signed_ok)
 {
     static const char *const fields[] = {"target", "file", "address", "size", "crc32"};
     char target_name[16], name[ZIP_MAX_PATH + 1];
@@ -511,15 +603,44 @@ static dfu_package_result_t manifest_image(const char **p, dfu_package_t *packag
     unsigned target = 0;
     while (target < DFU_PACKAGE_MAX_IMAGES && strcmp(target_name, targets[target].name)) ++target;
     if (target == DFU_PACKAGE_MAX_IMAGES || (*seen_targets & (1u << target)) ||
-        !strcmp(name, "manifest.json"))
+        !strcmp(name, "manifest.json") || !strcmp(name, "manifest.sig"))
         return DFU_PACKAGE_MANIFEST;
 
     const target_info_t *info = &targets[target];
+    uint32_t addr = values[0];
     uint32_t size = values[1];
-    if (values[0] != info->address || !size ||
-        (info->address % DFU_PACKAGE_ERASE_SIZE) ||
-        (info->capacity % DFU_PACKAGE_ERASE_SIZE) || size > info->capacity)
+    if (!size || (addr % DFU_PACKAGE_ERASE_SIZE) != 0)
         return DFU_PACKAGE_RANGE;
+
+    /* Physical Flash2 16 MiB bounds + never overwrite DFU state/request sectors. */
+    if (addr < DFU_FLASH2_BASE || size > DFU_FLASH2_END - addr)
+        return DFU_PACKAGE_RANGE;
+    if (ranges_overlap(addr, size, DFU_RECORDS_BASE, DFU_RECORDS_END - DFU_RECORDS_BASE))
+        return DFU_PACKAGE_RANGE;
+
+    bool privileged_target = (target == DFU_TARGET_DFU || target == DFU_TARGET_FTAB);
+    bool dynamic_range = (addr != info->address || size > info->capacity);
+
+    if (privileged_target)
+    {
+        /* dfu/ftab updates ALWAYS require verified Ed25519 signature. */
+        if (!signed_ok) return DFU_PACKAGE_SIGNATURE;
+        if (target == DFU_TARGET_FTAB && (addr != DFU_FTAB_ADDR || size > DFU_FTAB_MAX_SIZE))
+            return DFU_PACKAGE_RANGE;
+        if (target == DFU_TARGET_DFU && (addr != info->address || size > info->capacity))
+            return DFU_PACKAGE_RANGE;
+    }
+    else if (dynamic_range)
+    {
+        /* Dynamic target address/size migration requires verified Ed25519 signature. */
+        if (!signed_ok) return DFU_PACKAGE_RANGE;
+    }
+    else
+    {
+        if ((info->address % DFU_PACKAGE_ERASE_SIZE) || (info->capacity % DFU_PACKAGE_ERASE_SIZE))
+            return DFU_PACKAGE_RANGE;
+    }
+
     const zip_entry_t *entry = find_entry(name);
     if (!entry || entry->size != size) return DFU_PACKAGE_MANIFEST;
     if (entry->crc != values[2]) return DFU_PACKAGE_CRC;
@@ -527,56 +648,75 @@ static dfu_package_result_t manifest_image(const char **p, dfu_package_t *packag
     for (unsigned i = 0; i < DFU_PACKAGE_MAX_IMAGES; ++i)
     {
         if (work.image_entries[i] == entry) return DFU_PACKAGE_MANIFEST;
+        if ((*seen_targets & (1u << i)) &&
+            ranges_overlap(addr, size, package->images[i].address, package->images[i].size))
+            return DFU_PACKAGE_RANGE;
     }
 
     work.image_entries[target] = entry;
     package->images[target] = (dfu_package_image_t){
-        (dfu_target_t)target, info->address, size, values[2], info->staging_path};
+        (dfu_target_t)target, addr, size, values[2], info->staging_path};
     package->total_size += size;
     *seen_targets |= 1u << target;
     return DFU_PACKAGE_OK;
 }
 
-static dfu_package_result_t manifest_parse(dfu_package_t *package)
+static dfu_package_result_t manifest_parse(dfu_package_t *package, bool signed_ok)
 {
-    static const char *const fields[] = {"format_version", "board", "layout", "images"};
+    static const char *const fields[] = {
+        "format_version", "board", "layout", "images", "migrate_flash_config"
+    };
     const char *p = work.manifest;
     unsigned seen = 0, seen_targets = 0;
-    uint32_t version;
+    uint32_t version = 0;
+    bool migrate_cfg = false;
     char id[32];
     for (unsigned i = 0; i < DFU_PACKAGE_MAX_IMAGES; ++i) work.image_entries[i] = NULL;
     if (!json_take(&p, '{')) return DFU_PACKAGE_MANIFEST;
     do
     {
-        int field = json_field(&p, fields, 4, &seen);
+        int field = json_field(&p, fields, 5, &seen);
         switch (field)
         {
         case 0:
-            if (!json_uint(&p, &version) || version != 1u) return DFU_PACKAGE_MANIFEST;
+            if (!json_uint(&p, &version) || (version != 1u && version != 2u))
+                return DFU_PACKAGE_MANIFEST;
+            if (version == 2u && !signed_ok) return DFU_PACKAGE_SIGNATURE;
             break;
         case 1:
+            if (!json_string(&p, id, sizeof(id))) return DFU_PACKAGE_MANIFEST;
+            if (strcmp(id, DFU_PACKAGE_BOARD)) return DFU_PACKAGE_LAYOUT_MISMATCH;
+            break;
         case 2:
             if (!json_string(&p, id, sizeof(id))) return DFU_PACKAGE_MANIFEST;
-            if (strcmp(id, field == 1 ? DFU_PACKAGE_BOARD : DFU_PACKAGE_LAYOUT))
+            if (!signed_ok && strcmp(id, DFU_PACKAGE_LAYOUT))
                 return DFU_PACKAGE_LAYOUT_MISMATCH;
             break;
         case 3:
             if (!json_take(&p, '[')) return DFU_PACKAGE_MANIFEST;
             do
             {
-                dfu_package_result_t result = manifest_image(&p, package, &seen_targets);
+                dfu_package_result_t result = manifest_image(&p, package, &seen_targets, signed_ok);
                 if (result != DFU_PACKAGE_OK) return result;
             } while (json_take(&p, ','));
             if (!json_take(&p, ']')) return DFU_PACKAGE_MANIFEST;
+            break;
+        case 4:
+            if (!json_bool(&p, &migrate_cfg)) return DFU_PACKAGE_MANIFEST;
             break;
         default:
             return DFU_PACKAGE_MANIFEST;
         }
     } while (json_take(&p, ','));
-    if (!json_take(&p, '}') || seen != 15u) return DFU_PACKAGE_MANIFEST;
+    if (!json_take(&p, '}') || (seen & 15u) != 15u) return DFU_PACKAGE_MANIFEST;
     json_space(&p);
     if (*p) return DFU_PACKAGE_MANIFEST;
 
+    package->signed_manifest = signed_ok ? 1u : 0u;
+    package->migrate_flash_config = migrate_cfg ? 1u : 0u;
+
+    /* Pack images in enum order: main(0), resources(1), acpu(2), waveform(3), dfu(4), ftab(5).
+     * This guarantees ftab is ALWAYS written LAST after all image regions succeed! */
     for (unsigned target = 0; target < DFU_PACKAGE_MAX_IMAGES; ++target)
     {
         if (seen_targets & (1u << target))
@@ -607,7 +747,38 @@ static dfu_package_result_t read_package(dfu_package_t *package)
     if (result != DFU_PACKAGE_OK) return result;
     if (memchr(work.manifest, '\0', output.size)) return DFU_PACKAGE_MANIFEST;
     work.manifest[output.size] = '\0';
-    return manifest_parse(package);
+    work.manifest_size = output.size;
+
+    /* Check optional Ed25519 manifest.sig (64 raw bytes over manifest.json). */
+    bool signed_ok = false;
+    work.has_sig = false;
+    const zip_entry_t *sig_entry = find_entry("manifest.sig");
+    if (sig_entry)
+    {
+        if (sig_entry->size != 64u) return DFU_PACKAGE_SIGNATURE;
+        extract_output_t sig_out = {0};
+        sig_out.mem = work.manifest_sig;
+        sig_out.mem_cap = sizeof(work.manifest_sig);
+        result = extract(sig_entry, &sig_out);
+        if (result != DFU_PACKAGE_OK || sig_out.size != 64u) return DFU_PACKAGE_SIGNATURE;
+        work.has_sig = true;
+
+        uint8_t pubkey[32];
+        if (get_active_pubkey(pubkey))
+        {
+            if (!epd_ed25519_verify(pubkey, (const uint8_t *)work.manifest,
+                                    work.manifest_size, work.manifest_sig))
+                return DFU_PACKAGE_SIGNATURE;
+            signed_ok = true;
+        }
+        else
+        {
+            /* Signature present but no pubkey embedded: cannot trust privileged targets. */
+            signed_ok = false;
+        }
+    }
+
+    return manifest_parse(package, signed_ok);
 }
 
 dfu_package_result_t dfu_package_cleanup(void)
@@ -656,7 +827,7 @@ static dfu_package_result_t stage_images(const dfu_package_t *package,
         if (progress) progress(image->target, previous, package->total_size);
         if (f_open(&work.stage, image->staging_path, FA_WRITE | FA_CREATE_NEW) != FR_OK)
             return DFU_PACKAGE_IO;
-        extract_output_t output = {&work.stage, progress, package->total_size,
+        extract_output_t output = {&work.stage, NULL, 0, progress, package->total_size,
                                     previous, 0, 0, image->target};
         dfu_package_result_t result = extract(work.image_entries[image->target], &output);
         if (result == DFU_PACKAGE_OK && f_sync(&work.stage) != FR_OK)

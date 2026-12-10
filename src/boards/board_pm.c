@@ -4,6 +4,8 @@
 #include <rtdevice.h>
 #include <rthw.h>
 #include "board.h"
+#include "mem_section.h"
+#include <string.h>
 
 #if defined(BSP_USING_PM) && defined(PM_DEEP_ENABLE)
 #include "bf0_pm.h"
@@ -108,6 +110,12 @@ static uint32_t foreground_returns, touch_poll_returns;
 static uint32_t deep_returns, timer_wakes, wake_bits;
 static uint32_t sd_clock_seen;
 static rt_tick_t sleep_started;
+L2_RET_BSS_SECT_BEGIN(board_pm_tele)
+static uint64_t total_deep_sleep_ticks L2_RET_BSS_SECT(board_pm_tele);
+static rt_tick_t standby_started L2_RET_BSS_SECT(board_pm_tele);
+static uint32_t total_deep_returns L2_RET_BSS_SECT(board_pm_tele);
+L2_RET_BSS_SECT_END
+static bool pm_tele_zeroed;
 static rt_err_t touch_resume_result;
 static uint32_t key_wsr_mask;
 static const struct rt_pin_ops *sdk_pin_ops;
@@ -268,6 +276,7 @@ void BSP_PowerUpCustom(bool is_deep_sleep)
     }
     uint32_t source = HAL_HPAON_GET_WSR();
     ++deep_returns;
+    if (pm_tele_zeroed) ++total_deep_returns;
     if (source & HPSYS_AON_WSR_LPTIM1) ++timer_wakes;
     wake_bits |= source;
 }
@@ -304,6 +313,13 @@ void board_pm_init(void)
          * API to cap ordinary idle at LIGHT; NONE/IDLE device requests still
          * veto both policies in _pm_enter_sleep. */
         rt_pm_policy_register(1, normal_policy);
+        if (!pm_tele_zeroed)
+        {
+            total_deep_sleep_ticks = 0;
+            standby_started = 0;
+            total_deep_returns = 0;
+            pm_tele_zeroed = true;
+        }
         initialized = true;
     }
     rt_hw_interrupt_enable(level);
@@ -368,6 +384,15 @@ bool board_pm_set_foreground_standby(bool enabled)
 #endif
         if (foreground_standby != allowed)
         {
+            if (pm_tele_zeroed)
+            {
+                if (allowed) standby_started = rt_tick_get();
+                else if (standby_started)
+                {
+                    total_deep_sleep_ticks += (uint32_t)(rt_tick_get() - standby_started);
+                    standby_started = 0;
+                }
+            }
             foreground_standby = allowed;
             if (allowed) epd_panel_sleep();
             rt_pm_policy_register(1, allowed ? sleep_policy : normal_policy);
@@ -393,6 +418,15 @@ bool board_pm_set_touch_poll_standby(bool enabled)
 #endif
         if (touch_poll_standby != allowed)
         {
+            if (pm_tele_zeroed)
+            {
+                if (allowed) standby_started = rt_tick_get();
+                else if (standby_started)
+                {
+                    total_deep_sleep_ticks += (uint32_t)(rt_tick_get() - standby_started);
+                    standby_started = 0;
+                }
+            }
             touch_poll_standby = allowed;
             if (allowed) epd_panel_sleep();
             rt_pm_policy_register(1, allowed ? sleep_policy : normal_policy);
@@ -455,12 +489,14 @@ bool board_pm_set_system_sleep(bool enabled)
     if (!enabled)
     {
         bool report = system_sleep;
+        rt_tick_t sleep_dur = report ? (rt_tick_t)(rt_tick_get() - sleep_started) : 0;
+        if (report && pm_tele_zeroed) total_deep_sleep_ticks += sleep_dur;
         rt_pm_policy_register(1, normal_policy);
         system_sleep = foreground_standby = touch_poll_standby = false;
         rt_hw_interrupt_enable(level);
         if (report)
             rt_kprintf("sleep: ticks=%u deep_returns=%u lptim1=%u wake_bits=0x%x sd_clk_seen=0x%x\n",
-                       (unsigned)(rt_tick_get() - sleep_started), deep_returns, timer_wakes, wake_bits,
+                       (unsigned)sleep_dur, deep_returns, timer_wakes, wake_bits,
                        sd_clock_seen);
         board_touch_resume();
         return true;
@@ -582,5 +618,21 @@ bool board_pm_key_press_tick(rt_tick_t *tick)
 #else
     (void)tick;
     return false;
+#endif
+}
+
+void board_pm_get_stats(board_pm_stats_t *out)
+{
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+#if defined(BSP_USING_PM) && defined(PM_DEEP_ENABLE)
+    rt_base_t level = rt_hw_interrupt_disable();
+    uint64_t ticks = pm_tele_zeroed ? total_deep_sleep_ticks : 0;
+    out->deep_sleep_ms = ticks * 1000u / RT_TICK_PER_SECOND;
+    out->deep_returns = pm_tele_zeroed ? total_deep_returns : deep_returns;
+    out->foreground_returns = foreground_returns;
+    out->touch_poll_returns = touch_poll_returns;
+    out->timer_wakes = timer_wakes;
+    rt_hw_interrupt_enable(level);
 #endif
 }

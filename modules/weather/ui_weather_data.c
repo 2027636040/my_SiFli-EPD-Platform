@@ -136,6 +136,7 @@ void ui_weather_result_text(const weather_result_t *result, char *buffer, size_t
     case WEATHER_RESULT_PAGE_OPEN_FAILED: text = epd_get_str(weather_page_open_failed); break;
     case WEATHER_RESULT_BACK_FAILED: text = epd_get_str(weather_back_failed); break;
     case WEATHER_RESULT_CITY_ID_REQUIRED: text = epd_get_str(weather_city_id_required); break;
+    case WEATHER_RESULT_AUTO_LOCATE_FAILED: text = epd_get_str(weather_auto_locate_failed); break;
     default: text = epd_get_str(weather_operation_failed); break;
     }
     rt_snprintf(buffer, capacity, "%s", text);

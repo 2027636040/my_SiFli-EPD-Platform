@@ -52,8 +52,9 @@ def main():
     inputs = [manager, compute, HERE / 'backend_snapshot.c', HERE / 'backend_snapshot_run.py',
               tests / 'host.c', root / 'src/platform/epd_memory_manager.h',
               root / 'src/platform/epd_memory_sdk.c', root / 'src/platform/epd_resource_runtime.c',
+              root / 'src/platform/epd_memheap.c', root / 'src/platform/epd_thread_context.c',
               root / 'src/ui/platform/app_memory.c',
-              *(sdk / 'src' / name for name in ('memheap.c', 'thread.c', 'idle.c'))]
+              *(sdk / 'src' / name for name in ('thread.c', 'idle.c'))]
     before_hashes = {str(p): digest(p) for p in inputs}
     includes = [build, tests, sdk / 'include', root / 'src/platform', root / 'src/ui/platform',
                 root / 'components/compute/include']
@@ -64,8 +65,9 @@ def main():
               '-DEPD_MEMORY_HOST', '-DEPD_MEMORY_DIAGNOSTIC_HOST', '-DRT_USING_MUTEX',
               *(f'-I{p}' for p in includes)]
     sources = [HERE / 'backend_snapshot.c', root / 'src/platform/epd_memory_sdk.c',
-               root / 'src/platform/epd_resource_runtime.c', root / 'src/ui/platform/app_memory.c',
-               *(sdk / 'src' / name for name in ('memheap.c', 'thread.c', 'idle.c'))]
+               root / 'src/platform/epd_resource_runtime.c', root / 'src/platform/epd_memheap.c',
+               root / 'src/platform/epd_thread_context.c', root / 'src/ui/platform/app_memory.c',
+               *(sdk / 'src' / name for name in ('thread.c', 'idle.c'))]
     env = {**os.environ, 'ASAN_OPTIONS': 'detect_leaks=1:abort_on_error=1',
            'UBSAN_OPTIONS': 'halt_on_error=1:print_stacktrace=1'}
     report = {'inputs': before_hashes, 'extracted_observer_sha256': digest(extracted),
@@ -73,7 +75,11 @@ def main():
 
     def compile_executable(path, source, rate, extra=()):
         command = [*common, f'-DRT_TICK_PER_SECOND={rate}', *extra, *map(str, sources),
-                   str(source), '-Wl,--gc-sections', '-o', str(path)]
+                   str(source),
+                   '-Wl,--wrap=rt_thread_init,--wrap=rt_thread_startup,--wrap=rt_thread_detach'
+                   ',--wrap=rt_thread_create,--wrap=rt_thread_delete,--wrap=rt_thread_exit'
+                   ',--wrap=rt_thread_control',
+                   '-Wl,--gc-sections', '-o', str(path)]
         result = subprocess.run(command, cwd=build, capture_output=True)
         (build / f'{path.name}-compile.log').write_bytes(result.stdout + result.stderr)
         if result.returncode:

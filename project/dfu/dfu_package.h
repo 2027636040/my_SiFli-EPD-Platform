@@ -4,7 +4,7 @@
 
 #include <stdint.h>
 
-#define DFU_PACKAGE_MAX_IMAGES 4u
+#define DFU_PACKAGE_MAX_IMAGES 6u
 #define DFU_PACKAGE_ERASE_SIZE 4096u
 #define DFU_PACKAGE_BOARD "sf32lb57-epd-gyd7n6"
 #define DFU_PACKAGE_LAYOUT "epd57-tf-dfu-font-v2"
@@ -12,10 +12,12 @@
 
 typedef enum
 {
-    DFU_TARGET_MAIN,
-    DFU_TARGET_RESOURCES,
-    DFU_TARGET_ACPU,
-    DFU_TARGET_WAVEFORM,
+    DFU_TARGET_MAIN = 0,
+    DFU_TARGET_RESOURCES = 1,
+    DFU_TARGET_ACPU = 2,
+    DFU_TARGET_WAVEFORM = 3,
+    DFU_TARGET_DFU = 4,
+    DFU_TARGET_FTAB = 5,
 } dfu_target_t;
 
 typedef enum
@@ -29,6 +31,7 @@ typedef enum
     DFU_PACKAGE_RANGE = -6,
     DFU_PACKAGE_CRC = -7,
     DFU_PACKAGE_NO_SPACE = -8,
+    DFU_PACKAGE_SIGNATURE = -9,
 } dfu_package_result_t;
 
 typedef struct
@@ -45,11 +48,16 @@ typedef struct
     uint32_t count;
     uint32_t total_size;
     uint32_t zip_size;
+    uint8_t signed_manifest;
+    uint8_t migrate_flash_config;
     dfu_package_image_t images[DFU_PACKAGE_MAX_IMAGES];
 } dfu_package_t;
 
 typedef void (*dfu_package_progress_t)(dfu_target_t target, uint32_t done,
                                        uint32_t total);
+
+/* Optional runtime override for Ed25519 verification key (used by host tests). */
+void dfu_package_set_pubkey(const uint8_t *pubkey_32);
 
 /*
  * Mount the TF card as FatFs drive 0 before calling. Pass an absolute UTF-8 path.

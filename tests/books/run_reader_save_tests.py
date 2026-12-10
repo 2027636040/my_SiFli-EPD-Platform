@@ -49,7 +49,7 @@ def main():
     ]
     groups = [
         (document_header, "document_history_version"),
-        (shelf, "history_find history_write ui_bookshelf_history_retry ui_bookshelf_worker_delay ui_bookshelf_save_failed ui_bookshelf_flush hash ui_bookshelf_save"),
+        (shelf, "history_defer_for_audio history_find history_write ui_bookshelf_history_retry ui_bookshelf_worker_delay ui_bookshelf_save_failed ui_bookshelf_flush hash ui_bookshelf_save"),
         (document, "position_compatible reopen_book save_book document_view_open document_view_close document_view_save_failed document_view_save"),
         (read("modules/common/reader/reader_view.c"), "epd_reader_save"),
         (pages, "reader_footer_render reader_save_position"),

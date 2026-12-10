@@ -39,7 +39,7 @@
 
   <rect x="50" y="238" width="588" height="98" rx="8" class="box"/>
   <text x="68" y="268" font-size="17" font-weight="700" class="ink">系统界面、应用框架与 Stage B 安装器</text>
-  <text x="68" y="294" font-size="14" class="muted">LVGL 9 原生 L8、触摸/按键输入、1,573 固件导出符号、ELF32 预检与原子提交</text>
+  <text x="68" y="294" font-size="14" class="muted">LVGL 9 原生 L8、触摸/按键输入、1,596 固件导出符号、ELF32 预检与原子提交</text>
   <text x="68" y="318" font-size="13.5" class="badge">阅读页 HCPU 本地光栅合成（epd/reader-render RR v5 / 注册 v4 · 热点行 -O2）</text>
 
   <rect x="50" y="354" width="588" height="122" rx="8" class="box"/>

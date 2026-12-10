@@ -35,5 +35,6 @@ typedef uint64_t rt_uint64_t;
 #define RT_USING_MEMHEAP_OWNER
 #endif
 #define RT_USING_THREAD_MEM_CONTEXT
+#define EPD_RT_CONTEXT_PORT_HOST
 #define TINY_TTF_CACHE_IN_APP_PSRAM
 #endif

@@ -37,6 +37,11 @@
 #include "ui/ui_control_center.h"
 #include "platform/epd_panel_init.h"
 #include "platform/epd_ui_schedule.h"
+#include "platform/epd_device_id.h"
+#include "platform/epd_crash_capture.h"
+#include "services/cloud/epd_eval.h"
+#include "services/cloud/epd_cloud.h"
+#include "services/cloud/epd_ota.h"
 #include "ui/platform/epd_render_profile.h"
 
 #include "board_service.h" /* 板级服务（TF 卡文件系统挂载） */
@@ -267,8 +272,11 @@ int main(void)
     /* 内部文件系统挂载到 /flash，TF 卡挂载到 /sdcard，并启动热插拔服务。 */
     board_start_filesystem();
 
+    epd_device_id_init();
     system_reset_init();
     if (!system_reset_blocks_apps()) app_installer_init();
+    epd_crash_capture_post_boot();
+    epd_eval_init();
     ret = network_init();
     if (ret != RT_EOK) LOG_W("network init failed: %d", ret);
     char device_name[DEVICE_IDENTITY_NAME_CAPACITY] = DEVICE_IDENTITY_DEFAULT_NAME;
@@ -282,6 +290,8 @@ int main(void)
     if (ret != RT_EOK && ret != -RT_ENOSYS) LOG_W("WLAN service init failed: %d", ret);
     ret = network_time_init();
     if (ret != RT_EOK) LOG_W("time init failed: %d", ret);
+    epd_cloud_init();
+    epd_ota_init();
 
     ret = ui_app_init();
     if (ret != RT_EOK)
@@ -304,6 +314,7 @@ int main(void)
         LOG_E("UI scheduling initialization failed: %d", ret);
         return ret;
     }
+    epd_crash_mirror_pending_to_sd();
     system_info_emit_boot_banner();
 
     while (1)
@@ -312,6 +323,7 @@ int main(void)
         rt_tick_t phase_started = rt_tick_get();
 #endif
         epd_power_process();
+        epd_crash_mirror_pending_to_sd();
 #if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
         phase_started = ui_duration_record(0, phase_started);
 #endif
@@ -336,6 +348,7 @@ int main(void)
         phase_started = ui_duration_record(3, phase_started);
 #endif
         epd_power_process();
+        epd_crash_mirror_pending_to_sd();
 #if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
         ui_duration_record(4, phase_started);
         ui_inspection_process();

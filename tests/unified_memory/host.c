@@ -6,6 +6,7 @@
 #include "app_memory.h"
 #include "src/draw/lv_draw_buf_private.h"
 #include <rtthread.h>
+#include "epd_rt_context_port.h"
 #include <rthw.h>
 #include <assert.h>
 #include <stdio.h>
@@ -100,6 +101,8 @@ void epd_json_init(void) {}
 
 static struct rt_memheap_item *header(void *p)
 { return (struct rt_memheap_item *)((unsigned char *)p - H); }
+static rt_uint32_t block_owner(void *p)
+{ return epd_memheap_item_owner_get(header(p)); }
 static size_t physical(void *p)
 { return (unsigned char *)header(p)->next - (unsigned char *)header(p); }
 
@@ -258,7 +261,7 @@ static void audit(void)
             size_t span = (unsigned char *)item->next - (unsigned char *)item;
             if (item->magic & 1) {
                 epd_memory_owner_snapshot_t owner;
-                assert(epd_memory_owner_get(item->owner, &owner));
+                assert(epd_memory_owner_get(epd_memheap_item_owner_get(item), &owner));
                 occupied += span; sized += item->size; ++blocks;
             } else { free_bytes += span - H; ++headers; }
             item = item->next;
@@ -319,8 +322,8 @@ static void test_boot_metadata(void)
     epd_memory_poll(0);
     rt_thread_t saved_thread = rt_current_thread;
     rt_current_thread = NULL;
-    void *p = rt_malloc(120); assert(p && header(p)->owner == 0);
-    p = rt_realloc(p, 200); assert(p && header(p)->owner == 0);
+    void *p = rt_malloc(120); assert(p && block_owner(p) == 0);
+    p = rt_realloc(p, 200); assert(p && block_owner(p) == 0);
     rt_current_thread = saved_thread;
     void *q = rt_memheap_alloc(heaps[0], 128); assert(q);
     size_t before = account_bytes(0, backends[0]); assert(before);
@@ -369,7 +372,7 @@ static void test_early(void)
     rt_current_thread = saved_thread;
     epd_memory_backend_t id, again;
     epd_memory_backend_snapshot_t heap;
-    assert(p && header(p)->owner == 0);
+    assert(p && block_owner(p) == 0);
     assert(epd_memory_backend_find(header(p)->pool_ptr, &id));
     assert(epd_memory_backend_get(id, &heap));
     assert(heap.config.region == EPD_MEMORY_REGION_UNKNOWN);
@@ -425,7 +428,7 @@ static void test_region_policy(void)
     void *p = rt_memheap_alloc(heaps[0], 32); assert(p);
     epd_memory_owner_leave_trusted(prev);
     assert(!rt_memheap_realloc(heaps[1], p, 64));
-    assert(header(p)->owner == a && account_bytes(a, backends[0]) == physical(p));
+    assert(block_owner(p) == a && account_bytes(a, backends[0]) == physical(p));
     rt_memheap_free(p); epd_memory_owner_release_trusted(a); audit();
 }
 
@@ -521,7 +524,7 @@ static void test_credit(void)
     epd_memory_owner_t prev = epd_memory_owner_enter_trusted(c);
     epd_memory_credit_snapshot_t snap;
     void *p = rt_memheap_alloc(heaps[0], 300);
-    assert(p && header(p)->owner == c);
+    assert(p && block_owner(p) == c);
     assert(epd_memory_owner_current() == a && epd_memory_credit_current() == c);
     assert(epd_memory_credit_get(c, &snap));
     assert(snap.unused[backends[0]] + snap.physical[backends[0]] == 1200);
@@ -571,7 +574,7 @@ static void test_credit_expand(void)
     addition[backends[0]] = 700;
     assert(epd_memory_credit_expand(c, addition) == EPD_MEMORY_OK);
     unsigned char *q = rt_memheap_realloc(heaps[0], p, 600);
-    assert(q && q != p && header(q)->owner == c);
+    assert(q && q != p && block_owner(q) == c);
     for (unsigned i = 0; i < 256; ++i) assert(q[i] == 0x5a);
     assert(epd_memory_credit_get(c, &after));
     assert(after.unused[backends[0]] + after.physical[backends[0]] == 1300);
@@ -617,7 +620,7 @@ static void test_credit_replace(void)
     assert(epd_memory_credit_replace_prepare(old, a, &spec, &prepared) == EPD_MEMORY_OK);
     assert(epd_memory_credit_commit(prepared) == EPD_MEMORY_OK);
     epd_memory_owner_release_trusted(old); /* Existing block alone keeps old token valid. */
-    assert(header(p)->owner == old);
+    assert(block_owner(p) == old);
     rt_memheap_free(p);
     assert(!epd_memory_credit_get(old, &snap));
     assert(epd_memory_credit_get(prepared, &snap) && snap.unused[backends[0]] == 1000);
@@ -688,7 +691,7 @@ static void test_credit_share(void)
     epd_memory_owner_release_trusted(sources[0]); epd_memory_owner_release_trusted(sources[1]);
     epd_memory_owner_release_trusted(a); epd_memory_owner_release_trusted(b);
     previous = epd_memory_owner_enter_trusted(prepared);
-    p = rt_memheap_alloc(heaps[0], 1000); assert(p && header(p)->owner == prepared);
+    p = rt_memheap_alloc(heaps[0], 1000); assert(p && block_owner(p) == prepared);
     epd_memory_owner_leave_trusted(previous); rt_memheap_free(p);
     epd_memory_credit_end(prepared); epd_memory_owner_release_trusted(prepared);
     epd_memory_owner_release_trusted(shared); audit();
@@ -991,9 +994,9 @@ static void test_rejection(void)
     epd_memory_credit_end(c); epd_memory_owner_release_trusted(c); epd_memory_owner_release_trusted(a);
     assert(epd_memory_rejection_start(2, 1000) == EPD_MEMORY_OK);
     /* Corrupt context models a stale SDK token before heap selection. */
-    actors[0].mem_context = INVALID;
+    epd_thread_mem_context_force_set_locked(&actors[0], INVALID);
     assert(!rt_memheap_alloc(heaps[0], 64));
-    actors[0].mem_context = 0;
+    epd_thread_mem_context_force_set_locked(&actors[0], 0);
     assert(epd_memory_rejection_read(&s) && s.reason == EPD_MEMORY_REJECT_CONTEXT);
     assert(s.token == INVALID && s.current_token == INVALID && s.backend == EPD_MEMORY_BACKEND_NONE);
     struct rt_memheap_owner_event invalid_event = {0};
@@ -1012,18 +1015,18 @@ static void test_rejection_realloc(void)
 {
     epd_memory_rejection_snapshot_t s;
     void *table = rt_malloc(32), *barrier = rt_malloc(32);
-    assert(table && barrier && header(table)->owner == 0);
+    assert(table && barrier && block_owner(table) == 0);
     epd_memory_owner_t a = epd_memory_owner_create("table-owner");
     epd_memory_credit_t c = request(a, 1024, 0, EPD_MEMORY_OK);
     epd_memory_owner_t previous = epd_memory_owner_enter_trusted(c);
     void *owned = rt_memheap_alloc(heaps[0], 32); assert(owned);
     assert(epd_memory_rejection_start(8, 1000) == EPD_MEMORY_OK);
     void *next = rt_realloc(table, 256);
-    assert(next && next != table && header(next)->owner == 0);
+    assert(next && next != table && block_owner(next) == 0);
     table = next;
     assert(epd_memory_rejection_read(&s) && !s.valid);
     epd_memory_credit_end(c);
-    next = rt_realloc(table, 512); assert(next && header(next)->owner == 0);
+    next = rt_realloc(table, 512); assert(next && block_owner(next) == 0);
     table = next;
     assert(epd_memory_rejection_read(&s) && !s.valid);
     epd_memory_owner_leave_trusted(previous);
@@ -1032,7 +1035,7 @@ static void test_rejection_realloc(void)
     assert(s.reason == EPD_MEMORY_REJECT_CLOSED_PATH && s.credit_state == EPD_MEMORY_CREDIT_ENDED && s.closed);
     assert(s.token == c && s.current_token == 0 && s.account == a);
     assert(s.kind == EPD_MEMORY_CHANGE_REALLOC_INPLACE && s.old_physical == physical(owned));
-    assert(s.delta == s.physical - s.old_physical && header(owned)->owner == c);
+    assert(s.delta == s.physical - s.old_physical && block_owner(owned) == c);
     rt_free(table); rt_free(barrier); rt_memheap_free(owned);
     epd_memory_owner_release_trusted(c); epd_memory_owner_release_trusted(a);
     /* Snapshot remains displayable after the descriptor is released. */
@@ -1127,7 +1130,7 @@ static void test_realloc_peak(void)
     for (unsigned i = 0; i < 256; ++i) assert(p[i] == 0x5a);
     assert(epd_memory_owner_set_limit(a, backends[0], old_total + 600 + H) == EPD_MEMORY_OK);
     unsigned char *q = rt_memheap_realloc(heaps[0], p, 600);
-    assert(q && q != p && header(q)->owner == a);
+    assert(q && q != p && block_owner(q) == a);
     epd_memory_account_snapshot_t snap;
     assert(epd_memory_account_snapshot(a, &snap));
     assert(snap.backend[backends[0]].peak_committed == old_total + physical(q));
@@ -1177,12 +1180,12 @@ static void test_public_transfer_account(void)
     for (unsigned i = 0; i < 3; ++i) {
         assert(epd_memory_block_transfer(p, targets[i]) == EPD_MEMORY_INVALID);
         assert(epd_memory_block_transfer_try(p, targets[i]) == EPD_MEMORY_INVALID);
-        assert(header(p)->owner == a && !rt_memheap_alloc(heaps[0], 1));
+        assert(block_owner(p) == a && !rt_memheap_alloc(heaps[0], 1));
     }
-    assert(epd_memory_block_transfer(p, page) == EPD_MEMORY_OK && header(p)->owner == page);
-    assert(epd_memory_block_transfer_try(p, a) == EPD_MEMORY_OK && header(p)->owner == a);
+    assert(epd_memory_block_transfer(p, page) == EPD_MEMORY_OK && block_owner(p) == page);
+    assert(epd_memory_block_transfer_try(p, a) == EPD_MEMORY_OK && block_owner(p) == a);
     epd_memory_owner_leave_trusted(old);
-    assert(epd_memory_block_transfer_try_trusted(p, b) == EPD_MEMORY_OK && header(p)->owner == b);
+    assert(epd_memory_block_transfer_try_trusted(p, b) == EPD_MEMORY_OK && block_owner(p) == b);
     rt_memheap_free(p);
     epd_memory_owner_release_trusted(page); epd_memory_owner_release_trusted(shared);
     epd_memory_owner_release_trusted(a); epd_memory_owner_release_trusted(b); audit();
@@ -1198,15 +1201,15 @@ static void test_shared_font_settlement(void)
         void *p = rt_memheap_alloc(heaps[0], 64); assert(p);
         size_t charge = physical(p), shared_before = account_bytes(0, backends[0]);
         assert(epd_resource_cache_adopt(&cache, p) == EPD_RESOURCE_INVALID);
-        assert(header(p)->owner == credit && epd_memory_credit_current() == credit);
+        assert(block_owner(p) == credit && epd_memory_credit_current() == credit);
         /* Platform settlement must still honor the destination's existing cap. */
         assert(epd_memory_owner_set_limit(cache.owner, backends[0], charge - 1) == EPD_MEMORY_OK);
         assert(ui_font_memory_cache_adopt(&cache, p) != EPD_RESOURCE_OK);
-        assert(header(p)->owner == credit && epd_memory_credit_current() == credit);
+        assert(block_owner(p) == credit && epd_memory_credit_current() == credit);
         assert(epd_memory_owner_set_limit(cache.owner, backends[0], SIZE_MAX) == EPD_MEMORY_OK);
         epd_memory_credit_end(credit);
         assert(ui_font_memory_cache_adopt(&cache, p) == EPD_RESOURCE_OK);
-        assert(header(p)->owner == cache.owner && epd_memory_credit_current() == credit);
+        assert(block_owner(p) == cache.owner && epd_memory_credit_current() == credit);
         assert(account_bytes(0, backends[0]) == shared_before + charge);
         assert(!account_bytes(app, backends[0]));
         assert(epd_resource_cache_adopt(&cache, p) == EPD_RESOURCE_INVALID);
@@ -1231,9 +1234,9 @@ static void test_transfer(void)
     epd_memory_credit_end(c);
     epd_memory_owner_release_trusted(c);
     assert(epd_memory_owner_set_limit(b, backends[0], 1) == EPD_MEMORY_OK);
-    assert(host_transfer(p, b) != EPD_MEMORY_OK && header(p)->owner == c);
+    assert(host_transfer(p, b) != EPD_MEMORY_OK && block_owner(p) == c);
     assert(epd_memory_owner_set_limit(b, backends[0], 1000) == EPD_MEMORY_OK);
-    assert(host_transfer(p, b) == EPD_MEMORY_OK && header(p)->owner == b);
+    assert(host_transfer(p, b) == EPD_MEMORY_OK && block_owner(p) == b);
     epd_memory_owner_snapshot_t gone;
     assert(!epd_memory_owner_get(c, &gone));
     assert(!account_bytes(a, backends[0]) && account_bytes(b, backends[0]) == physical(p));
@@ -1275,7 +1278,7 @@ static void test_transfer_try(void)
     assert(epd_memory_account_snapshot(a, &after) && !memcmp(&before, &after, sizeof(before)));
     assert(epd_memory_owner_set_limit(b, backends[0], 1000) == EPD_MEMORY_OK);
     assert(host_transfer_try(p, b) == EPD_MEMORY_OK);
-    assert(last_heap_timeout == 0 && header(p)->owner == b);
+    assert(last_heap_timeout == 0 && block_owner(p) == b);
     assert(epd_memory_credit_get(credit, &credit_after) &&
            credit_after.unused[backends[0]] == credit_before.unused[backends[0]]);
     assert(!account_bytes(a, backends[0]) && account_bytes(b, backends[0]) == physical(p));
@@ -1284,7 +1287,7 @@ static void test_transfer_try(void)
     epd_memory_owner_t pending = epd_memory_scope_create_trusted(b, EPD_MEMORY_SCOPE_TASK);
     assert(pending != INVALID);
     epd_memory_owner_close_trusted(b);
-    assert(host_transfer_try(p, pending) == EPD_MEMORY_OK && header(p)->owner == pending);
+    assert(host_transfer_try(p, pending) == EPD_MEMORY_OK && block_owner(p) == pending);
     assert(last_heap_timeout == 0 && account_bytes(b, backends[0]) == physical(p));
     rt_memheap_free(p);
     epd_memory_credit_end(credit); epd_memory_owner_release_trusted(credit);
@@ -1304,12 +1307,12 @@ static void test_closed_transfer(void)
     epd_memory_owner_close_trusted(a); epd_memory_owner_close_trusted(other);
     epd_memory_credit_snapshot_t snapshot;
     assert(epd_memory_credit_get(credit, &snapshot) && !snapshot.unused[backends[0]]);
-    assert(host_transfer(p, other) != EPD_MEMORY_OK && header(p)->owner == credit);
+    assert(host_transfer(p, other) != EPD_MEMORY_OK && block_owner(p) == credit);
     assert(epd_memory_owner_set_limit(pending, backends[0], charged - 1) == EPD_MEMORY_OK);
-    assert(host_transfer(p, pending) != EPD_MEMORY_OK && header(p)->owner == credit);
+    assert(host_transfer(p, pending) != EPD_MEMORY_OK && block_owner(p) == credit);
     assert(epd_memory_owner_set_limit(pending, backends[0], charged) == EPD_MEMORY_OK);
     assert(epd_memory_owner_set_class(pending, EPD_MEMORY_PENDING_FREE) == EPD_MEMORY_OK);
-    assert(host_transfer(p, pending) == EPD_MEMORY_OK && header(p)->owner == pending);
+    assert(host_transfer(p, pending) == EPD_MEMORY_OK && block_owner(p) == pending);
     assert(account_bytes(a, backends[0]) == charged);
     epd_memory_account_snapshot_t account;
     assert(epd_memory_account_snapshot(a, &account) &&
@@ -1643,11 +1646,12 @@ static void test_scope_refs(void)
 static void noop(void *arg) { (void)arg; }
 static void cleanup(rt_thread_t thread)
 {
-    assert(thread->mem_context != 0);
-    assert(epd_memory_owner_current() == thread->mem_context);
+    rt_uint32_t ctx = rt_thread_mem_context_get(thread);
+    assert(ctx != 0);
+    assert(epd_memory_owner_current() == ctx);
     /* The SDK invokes cleanup with its outer IRQ guard held. Check admission
      * without taking a heap lock from this callback. */
-    assert(request(thread->mem_context, 16, 0, EPD_MEMORY_CLOSED) == INVALID);
+    assert(request(ctx, 16, 0, EPD_MEMORY_CLOSED) == INVALID);
     ++cleanup_calls;
 }
 static void test_thread_lifecycle(void)
@@ -1775,7 +1779,7 @@ static void test_suspend_buffers(void)
     epd_memory_owner_release_trusted(g);
     assert(epd_memory_credit_get(c, &s) && s.state == EPD_MEMORY_CREDIT_LIVE);
     assert(s.unused[backends[0]] == 1024 && s.unused[backends[1]] == 256);
-    p = rt_memheap_realloc(heaps[0], p, 512); assert(p && header(p)->owner == c);
+    p = rt_memheap_realloc(heaps[0], p, 512); assert(p && block_owner(p) == c);
     for (unsigned i = 0; i < 128; ++i) assert(p[i] == 0x5a);
     rt_memheap_free(p);
     epd_memory_credit_end(c); epd_memory_owner_release_trusted(c); epd_memory_owner_release_trusted(a); audit();
@@ -1901,7 +1905,7 @@ static void test_suspend_cancel_timeout(void)
     assert(epd_memory_credit_resume_commit(c, g) == EPD_MEMORY_CLOSED);
     epd_memory_owner_release_trusted(g);
     assert(epd_memory_credit_get(c, &s) && s.state == EPD_MEMORY_CREDIT_SUSPENDED);
-    assert(header(p)->owner == c);
+    assert(block_owner(p) == c);
     epd_memory_owner_close_trusted(a);
     assert(epd_memory_credit_get(c, &s) && s.state == EPD_MEMORY_CREDIT_CANCELLED);
     assert(epd_memory_credit_resume_commit(c, EPD_MEMORY_CREDIT_NO_GRANT) == EPD_MEMORY_CLOSED);
@@ -1926,7 +1930,7 @@ static void test_suspend_zero_lifetime(void)
     epd_memory_metadata_snapshot(&after);
     assert(before.descriptors_used == after.descriptors_used && before.fixed_bytes == after.fixed_bytes);
     assert(epd_memory_credit_get(c, &s) && s.state == EPD_MEMORY_CREDIT_LIVE && !s.unused[backends[0]]);
-    assert(header(p)->owner == c && !rt_memheap_realloc(heaps[0], p, 128));
+    assert(block_owner(p) == c && !rt_memheap_realloc(heaps[0], p, 128));
     assert(epd_memory_credit_suspend(c) == EPD_MEMORY_OK);
     epd_memory_owner_release_trusted(c);
     assert(epd_memory_credit_get(c, &s) && s.state == EPD_MEMORY_CREDIT_CANCELLED);
@@ -1958,7 +1962,7 @@ static void test_system_account(void)
         epd_memory_owner_t previous = epd_memory_owner_enter_trusted(owners[i]);
         for (unsigned n = 0; n < 2; ++n) {
             blocks[i][n] = rt_memheap_alloc(heaps[n], 32 + i * 64 + n * 4);
-            assert(blocks[i][n] && header(blocks[i][n])->owner == owners[i]);
+            assert(blocks[i][n] && block_owner(blocks[i][n]) == owners[i]);
         }
         epd_memory_owner_leave_trusted(previous);
     }

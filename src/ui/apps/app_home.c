@@ -14,6 +14,7 @@
 #include "platform/epd_power.h"
 #include "platform/epd_refresh.h"
 #include "ui_internal.h"
+#include "services/cloud/epd_ota.h"
 #include "ui_home_model.h"
 #include "ui_control_center.h"
 #include "platform/app_catalog.h"
@@ -3319,6 +3320,17 @@ void home_process(void)
         home_update_clock_widget(home);
         epd_refresh_status_end();
     }
+    /* L3 mandatory-only OTA Home prompt (throttled to at most once per 24h). */
+    if (!current->popup && pending_page == NAV_IDLE)
+    {
+        epd_ota_offer_t mand;
+        if (epd_ota_consume_mandatory_prompt(&mand))
+        {
+            char msg[160];
+            EPD_FMT_ota_mandatory_prompt(msg, sizeof(msg), mand.version_name);
+            popup_confirm(msg, mand.changelog[0] ? mand.changelog : NULL, UI_PAGE_FIRMWARE_UPDATE);
+        }
+    }
 
     /* Background idle pre-warming of off-screen pages (hidden, 0 invalidation)
      * so even the very first swipe after boot/resume switches in < 1 ms CPU. */
@@ -3368,6 +3380,13 @@ bool home_action(int target)
             return true;
         }
         return false;
+    }
+
+    if (target == UI_PAGE_FIRMWARE_UPDATE)
+    {
+        if (current->popup) popup_close();
+        ui_navigation_run_page("settings", UI_PAGE_FIRMWARE_UPDATE);
+        return true;
     }
 
     if (target == HOME_ACT_PREV_PAGE || target == HOME_ACT_NEXT_PAGE)

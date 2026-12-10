@@ -979,13 +979,13 @@ async function loadServiceConfig(kind) {
     if (!current(epoch) || generation !== service.generation) return;
     if (typeof result.initialized !== 'boolean' || !Array.isArray(result[kind === 'ai' ? 'profiles' : 'providers'])) throw new Error('服务配置响应无效，请刷新后重试。');
     service.data = kind === 'ai' ? {
-      initialized: result.initialized, busy: result.busy, default_id: result.default_id,
+      initialized: result.initialized, busy: result.busy, managed: !!result.managed, default_id: result.default_id,
       profiles: result.profiles.map(profile => ({ ...publicAiProfile(profile), has_secret: !!profile.has_secret })),
       grants: (result.grants || []).map(grant => ({ app: grant.app, profile: grant.profile }))
     } : {
-      initialized: result.initialized, busy: result.busy, asr: result.asr, tts: result.tts,
+      initialized: result.initialized, busy: result.busy, managed: !!result.managed, asr: result.asr, tts: result.tts,
       providers: result.providers.filter(provider => Object.hasOwn(speechCredentials, provider.id)).map(provider => ({
-        id: provider.id, name: provider.name, configured: provider.configured, enabled: provider.enabled,
+        id: provider.id, name: provider.name, available: provider.available !== false, configured: provider.configured, enabled: provider.enabled,
         voice: provider.voice, rate: provider.rate, asr: provider.asr, tts: provider.tts,
         voices: (provider.voices || []).map(voice => ({ id: voice.id, name: voice.name }))
       }))
@@ -1038,10 +1038,15 @@ async function changeService(kind, payload, success, editor = null) {
   try {
     const result = await api(kind + '/config', request);
     if (!current(epoch)) return;
-    if (!Number.isSafeInteger(result.ticket) || result.ticket <= 0) throw new Error('设备未返回有效任务编号，操作结果尚未确认。');
-    service.job = { ticket: result.ticket, success, editor };
-    serviceMessage(kind, '请求已受理，等待设备保存…');
-    await pollServiceJob(kind, epoch);
+    if (result.state === 'done') {
+      if (editor && service.editor === editor) closeServiceEditor(kind);
+      serviceMessage(kind, success);
+    } else {
+      if (!Number.isSafeInteger(result.ticket) || result.ticket <= 0) throw new Error('设备未返回有效任务编号，操作结果尚未确认。');
+      service.job = { ticket: result.ticket, success, editor };
+      serviceMessage(kind, '请求已受理，等待设备保存…');
+      await pollServiceJob(kind, epoch);
+    }
   } catch (error) { if (current(epoch)) serviceMessage(kind, error.message + (service.job ? ' 操作结果尚未确认，请刷新设置继续查询。' : '')); }
   finally { if (current(epoch)) { service.sending = false; syncServiceBusy(kind); } }
   if (current(epoch) && !service.job) await loadServiceConfig(kind);
@@ -1055,14 +1060,22 @@ async function removeService(kind, id, name) {
 }
 function aiPreset(preset) {
   const presets = {
-    openai: ['OpenAI', 'https://api.openai.com/v1/responses', 0, 0, 1],
-    deepseek: ['DeepSeek', 'https://api.deepseek.com/responses', 0, 0, 2],
-    anthropic: ['Anthropic', 'https://api.anthropic.com/v1/messages', 2, 1, 0],
-    custom: ['自定义 AI', 'https://', 0, 0, 0]
+    deepseek: ['DeepSeek', 'https://api.deepseek.com/responses', 0, 0, 2, ['deepseek-v4-pro', 'deepseek-flash']],
+    qwen: ['通义千问 (Qwen)', 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions', 1, 0, 0, ['qwen-plus', 'qwen-turbo', 'qwen-max']],
+    doubao: ['豆包 (Doubao)', 'https://ark.cn-beijing.volces.com/api/v3/chat/completions', 1, 0, 0, ['doubao-1-5-pro-32k-250115', 'doubao-1-5-lite-32k-250115']],
+    kimi: ['Kimi', 'https://api.moonshot.cn/v1/chat/completions', 1, 0, 0, ['moonshot-v1-8k', 'moonshot-v1-32k']],
+    zhipu: ['智谱 GLM', 'https://open.bigmodel.cn/api/paas/v4/chat/completions', 1, 0, 0, ['glm-4-flash', 'glm-4-plus']],
+    openai: ['OpenAI', 'https://api.openai.com/v1/responses', 0, 0, 1, ['gpt-4o-mini', 'gpt-4o']],
+    custom: ['自定义 AI', 'https://', 1, 0, 0, ['gpt-4o-mini']]
   };
-  const [name, endpoint, protocol, auth, features] = presets[preset] || presets.custom;
+  const [name, endpoint, protocol, auth, features, defaultModels] = presets[preset] || presets.custom;
   let index = 1; while (serviceConfigs.ai.data?.profiles.some(profile => profile.id === preset + '-' + index)) ++index;
-  return { id: preset + '-' + index, name, endpoint, protocol, auth, features, enabled: true, is_default: false, models: [],
+  return { id: preset + '-' + index, name, endpoint, protocol, auth, features, enabled: true, is_default: false,
+    models: defaultModels.map(id => {
+      const canSearch = !aiSearchConfigError(protocol, features, id);
+      const baseCaps = protocol === 2 ? 55 : 63;
+      return { id, capabilities: canSearch ? (baseCaps | 64) : baseCaps, max_output_tokens: 4096, token_field: 0 };
+    }),
     headers: protocol === 2 ? [{ name: 'anthropic-version', value: '2023-06-01' }] : [], ...Object.fromEntries(aiTimeouts.map(([key, , value]) => [key, value])) };
 }
 function aiSearchConfigError(protocol, features, model) {
@@ -1076,11 +1089,34 @@ function aiSearchConfigError(protocol, features, model) {
 function drawAiConfig() {
   const data = serviceConfigs.ai.data, root = $('#ai-list'), oldPreset = root.querySelector('select')?.value;
   const oldGrants = captureServiceGrants(); root.replaceChildren();
+  if (data.managed) {
+    root.append(el('p', '当前 AI 服务由系统统一配置，可自由切换默认服务与首选模型。', 'service-help'));
+    for (const profile of data.profiles) {
+      const row = el('div', undefined, 'service-row'), name = el('div', undefined, 'service-name'), actions = el('div', undefined, 'service-actions');
+      const isDefault = data.default_id === profile.id;
+      const curModel = profile.models[0]?.id || '';
+      name.append(el('strong', profile.name), el('span', (isDefault ? '默认 · ' : '') + (curModel || '已配置'), 'service-help'));
+      if (profile.models.length > 1) {
+        const modelSel = el('select');
+        modelSel.setAttribute('aria-label', profile.name + ' 模型');
+        for (const m of profile.models) { const opt = el('option', m.id); opt.value = m.id; modelSel.append(opt); }
+        modelSel.value = curModel;
+        modelSel.onchange = () => changeService('ai', { operation: 'select_model', profile_id: profile.id, model_id: modelSel.value }, profile.name + ' 首选模型已更新。');
+        actions.append(modelSel);
+      }
+      const use = actionButton(isDefault ? '默认服务' : '设为默认', () => changeService('ai', { operation: 'default', profile_id: profile.id }, '默认 AI 服务已更新。')); use.disabled = isDefault;
+      actions.append(use);
+      row.append(name, actions); root.append(row);
+    }
+    return;
+  }
   const bar = el('div', undefined, 'service-toolbar');
-  const preset = serviceField(bar, '新增服务预设', 'ai-preset', oldPreset || 'openai', { choices: [['openai', 'OpenAI'], ['deepseek', 'DeepSeek'], ['anthropic', 'Anthropic'], ['custom', '自定义']] });
+  const preset = serviceField(bar, '第一步：选择厂商预设', 'ai-preset', oldPreset || 'deepseek', {
+    choices: [['deepseek', 'DeepSeek'], ['qwen', '通义千问 (Qwen)'], ['doubao', '豆包 (Doubao)'], ['kimi', 'Kimi'], ['zhipu', '智谱 GLM'], ['openai', 'OpenAI'], ['custom', '自定义']]
+  });
   const add = actionButton('新增 AI 服务', () => openAiEditor(null, preset.value)); add.disabled = data.profiles.length >= 8;
   bar.append(add, el('span', data.profiles.length + ' / 8 项', 'service-help')); root.append(bar);
-  if (!data.profiles.length) root.append(el('p', '尚未添加 AI 服务。', 'service-help'));
+  if (!data.profiles.length) root.append(el('p', '尚未添加 AI 服务。选择预设并填入 API Key 即可开始使用。', 'service-help'));
   for (const profile of data.profiles) {
     const row = el('div', undefined, 'service-row'), name = el('div', undefined, 'service-name'), actions = el('div', undefined, 'service-actions');
     const isDefault = data.default_id === profile.id;
@@ -1113,23 +1149,26 @@ function drawServiceGrants(previous = captureServiceGrants()) {
   }
   syncServiceBusy('ai');
 }
-async function openAiEditor(existing, preset = 'openai') {
+async function openAiEditor(existing, preset = 'deepseek') {
+  if (serviceConfigs.ai.data?.managed) return;
   if (!existing && (serviceConfigs.ai.data?.profiles.length || 0) >= 8 || !await replaceServiceEditor('ai')) return;
   const profile = existing ? publicAiProfile(existing) : aiPreset(preset), editor = serviceForm('ai', existing ? '编辑 AI 服务' : '新增 AI 服务');
   editor.identity = existing?.id;
   const form = editor.form, fields = el('div', undefined, 'service-fields'); form.append(fields);
   const name = serviceField(fields, '服务名称', 'name', profile.name, { maxLength: 63 });
   const enabled = serviceField(fields, '启用服务', 'enabled', profile.enabled, { type: 'checkbox' });
-  const endpoint = serviceField(fields, '接口地址', 'endpoint', profile.endpoint, { maxLength: 511 });
-  const secret = serviceField(fields, 'API 密钥', 'secret', '', { type: 'password', maxLength: 1023, placeholder: existing ? '留空保留已存密钥' : '输入 API 密钥' });
-  const models = el('div', undefined, 'service-models'); form.append(el('h4', '模型'), models);
+  const secret = serviceField(fields, '第二步：粘贴 API 密钥', 'secret', '', { type: 'password', maxLength: 1023, placeholder: existing ? '留空保留已存密钥' : '输入 API 密钥' });
+  const isCustom = !existing && preset === 'custom';
+  let endpoint = null;
+  if (isCustom) endpoint = serviceField(fields, '接口地址 (Base URL)', 'endpoint', profile.endpoint, { maxLength: 511 });
+  const models = el('div', undefined, 'service-models'); form.append(el('h4', '第三步：选择或编辑模型'), models);
   const modelRows = [];
-  const addModel = actionButton('添加模型', () => { appendModel({ id: '', capabilities: 3, max_output_tokens: 1024, token_field: 0 }); editor.dirty = true; });
+  const addModel = actionButton('添加模型', () => { appendModel({ id: '', capabilities: 3, max_output_tokens: 4096, token_field: 0 }); editor.dirty = true; });
   function appendModel(model) {
     if (modelRows.length >= 8) return;
     const row = el('div', undefined, 'service-model'), common = el('div', undefined, 'service-toolbar'); row.append(common);
     const id = serviceField(common, '模型 ID', 'model-id', model.id, { maxLength: 127 });
-    const advanced = serviceDetails(row, '模型能力与输出限制');
+    const advanced = serviceDetails(row, '高级能力与输出限制');
     const tokens = serviceField(advanced, '最大输出 token 数', 'max_output_tokens', model.max_output_tokens, { type: 'number', min: 1, max: 4294967295, step: 1 });
     const tokenField = serviceField(advanced, 'Chat 输出限制字段', 'token_field', model.token_field, { choices: [[0, 'max_tokens'], [1, 'max_completion_tokens']] });
     const capabilities = serviceBits(advanced, '支持的模型能力', 'capabilities', model.capabilities, [[1, '文本'], [2, '流式输出'], [4, '工具调用'], [8, 'JSON'], [16, 'JSON Schema'], [32, '原生续接'], [64, '联网搜索']], [[64, 32]]);
@@ -1137,9 +1176,10 @@ async function openAiEditor(existing, preset = 'openai') {
     common.append(actionButton('移除模型', () => { modelRows.splice(modelRows.indexOf(entry), 1); row.remove(); addModel.disabled = false; editor.dirty = true; }));
     models.append(row); addModel.disabled = modelRows.length >= 8;
   }
-  profile.models.forEach(appendModel); if (!modelRows.length) appendModel({ id: '', capabilities: 3, max_output_tokens: 1024, token_field: 0 });
+  profile.models.forEach(appendModel); if (!modelRows.length) appendModel({ id: '', capabilities: 3, max_output_tokens: 4096, token_field: 0 });
   form.append(addModel);
-  const advanced = serviceDetails(form, '扩展参数'), extra = el('div', undefined, 'service-fields'); advanced.append(extra);
+  const advanced = serviceDetails(form, '高级选项（地址、协议、请求头与超时）'), extra = el('div', undefined, 'service-fields'); advanced.append(extra);
+  if (!endpoint) endpoint = serviceField(extra, '接口地址', 'endpoint', profile.endpoint, { maxLength: 511 });
   const id = serviceField(extra, '配置 ID', 'id', profile.id, { maxLength: 31, readOnly: !!existing });
   const protocol = serviceField(extra, '接口协议', 'protocol', profile.protocol, { choices: [[0, 'OpenAI Responses'], [1, 'Chat Completions'], [2, 'Anthropic Messages']] });
   const auth = serviceField(extra, '认证方式', 'auth', profile.auth, { choices: [[0, 'Bearer'], [1, 'x-api-key']] });
@@ -1198,10 +1238,11 @@ function drawSpeechConfig() {
   const data = serviceConfigs.speech.data, root = $('#speech-list');
   const pending = Object.fromEntries([...root.querySelectorAll('select')].filter(input => input.value !== input.dataset.saved).map(input => [input.name, input.value]));
   root.replaceChildren();
+  if (data.managed) root.append(el('p', '当前语音服务由系统统一配置，可切换默认服务、音色与语速。', 'service-help'));
   const defaults = el('div', undefined, 'service-defaults'); root.append(defaults);
   for (const [kind, label] of [['asr', '语音转文字（ASR）'], ['tts', '文字转语音（TTS）']]) {
     const row = el('div', undefined, 'service-toolbar'); defaults.append(row);
-    const choices = [['none', '不使用'], ...data.providers.filter(provider => provider[kind] && provider.configured && provider.enabled && (kind !== 'tts' || provider.voice)).map(provider => [provider.id, provider.name])];
+    const choices = [['none', '不使用'], ...data.providers.filter(provider => provider.available && provider[kind] && provider.configured && provider.enabled && (kind !== 'tts' || provider.voice)).map(provider => [provider.id, provider.name])];
     if (data[kind] !== 'none' && !choices.some(([id]) => id === data[kind])) choices.push([data[kind], (data.providers.find(provider => provider.id === data[kind])?.name || data[kind]) + '（当前不可用）']);
     const selection = pending['default-' + kind];
     const select = serviceField(row, label, 'default-' + kind, choices.some(([id]) => id === selection) ? selection : data[kind], { choices });
@@ -1210,33 +1251,47 @@ function drawSpeechConfig() {
   }
   for (const provider of data.providers) {
     const row = el('div', undefined, 'service-row'), name = el('div', undefined, 'service-name'), actions = el('div', undefined, 'service-actions');
-    name.append(el('strong', provider.name), el('span', (provider.configured ? '已配置' : '未配置') + ' · ' + (provider.enabled ? '已启用' : '已停用') + ' · ' + [provider.asr ? 'ASR' : '', provider.tts ? 'TTS' : ''].filter(Boolean).join(' / '), 'service-help'));
-    const remove = actionButton('删除', () => removeService('speech', provider.id, provider.name)); remove.disabled = !provider.configured;
-    actions.append(actionButton('配置', () => openSpeechEditor(provider)), remove); row.append(name, actions); root.append(row);
+    if (data.managed) {
+      name.append(el('strong', provider.name), el('span', (provider.available ? '已配置' : '暂未提供') + ' · ' + [provider.asr ? 'ASR' : '', provider.tts ? 'TTS' : ''].filter(Boolean).join(' / '), 'service-help'));
+      const btn = actionButton(provider.available ? '音色与语速' : '不可用', () => openSpeechEditor(provider));
+      btn.disabled = !provider.available;
+      actions.append(btn);
+    } else {
+      name.append(el('strong', provider.name), el('span', (provider.configured ? '已配置' : '未配置') + ' · ' + (provider.enabled ? '已启用' : '已停用') + ' · ' + [provider.asr ? 'ASR' : '', provider.tts ? 'TTS' : ''].filter(Boolean).join(' / '), 'service-help'));
+      const remove = actionButton('删除', () => removeService('speech', provider.id, provider.name)); remove.disabled = !provider.configured;
+      actions.append(actionButton('配置', () => openSpeechEditor(provider)), remove);
+    }
+    row.append(name, actions); root.append(row);
   }
 }
 async function openSpeechEditor(provider) {
-  if (!Object.hasOwn(speechCredentials, provider.id) || !await replaceServiceEditor('speech')) return;
-  const editor = serviceForm('speech', '配置 ' + provider.name), form = editor.form; editor.identity = provider.id;
+  const managed = !!serviceConfigs.speech.data?.managed;
+  if (!Object.hasOwn(speechCredentials, provider.id) || (managed && !provider.available) || !await replaceServiceEditor('speech')) return;
+  const editor = serviceForm('speech', (managed ? '调整 ' : '配置 ') + provider.name), form = editor.form; editor.identity = provider.id;
   const fields = el('div', undefined, 'service-fields'); form.append(fields);
-  const enabled = serviceField(fields, '启用服务', 'enabled', provider.configured ? provider.enabled : true, { type: 'checkbox' });
-  const credentials = speechCredentials[provider.id].map(([key, label, size]) => [key, label, size, serviceField(fields, key === 'workspace' ? label + '（可选）' : label, key, '', { type: 'password', maxLength: size - 1, placeholder: provider.configured ? '留空保留已存凭据' : key === 'workspace' ? '留空使用默认服务' : '请输入' + label })]);
-  if (provider.configured) form.append(el('p', '凭据已配置，未填写的凭据将继续保留。', 'service-help'));
-  const voice = serviceField(fields, '朗读音色', 'voice', provider.voice || '', { choices: [['', '未设置'], ...provider.voices.map(item => [item.id, item.name])] });
+  let enabled = null, credentials = [];
+  if (!managed) {
+    enabled = serviceField(fields, '启用服务', 'enabled', provider.configured ? provider.enabled : true, { type: 'checkbox' });
+    credentials = speechCredentials[provider.id].map(([key, label, size]) => [key, label, size, serviceField(fields, key === 'workspace' ? label + '（可选）' : label, key, '', { type: 'password', maxLength: size - 1, placeholder: provider.configured ? '留空保留已存凭据' : key === 'workspace' ? '留空使用默认服务' : '请输入' + label })]);
+    if (provider.configured) form.append(el('p', '凭据已配置，未填写的凭据将继续保留。', 'service-help'));
+  }
+  const voice = serviceField(fields, '朗读音色', 'voice', provider.voice || '', { choices: [...(managed ? [] : [['', '未设置']]), ...provider.voices.map(item => [item.id, item.name])] });
   const minimum = provider.id === 'tencent' ? 0.6 : 0.5;
   const rate = serviceField(fields, '朗读语速（' + minimum + '–2）', 'rate', provider.rate || 1, { type: 'number', min: minimum, max: 2, step: 0.05 });
   const showRate = () => { rate.parentElement.hidden = !voice.value; };
   voice.addEventListener('change', showRate); showRate();
   serviceFormActions('speech', editor, () => {
-    const value = { operation: 'save', provider: provider.id, enabled: enabled.checked, voice: voice.value, rate: voice.value ? serviceNumber(rate, '语速', minimum, 2, false) : 0, keep_credentials: !!provider.configured };
+    const value = { operation: 'save', provider: provider.id, enabled: managed ? true : enabled.checked, voice: voice.value, rate: voice.value ? serviceNumber(rate, '语速', minimum, 2, false) : 0, keep_credentials: managed ? true : !!provider.configured };
     if (value.voice && !provider.voices.some(item => item.id === value.voice)) throw new Error('请选择服务提供的音色。');
-    for (const [key, label, size, input] of credentials) {
-      if (input.value || !provider.configured) value[key] = serviceText(input.value, label, size, key === 'workspace');
+    if (!managed) {
+      for (const [key, label, size, input] of credentials) {
+        if (input.value || !provider.configured) value[key] = serviceText(input.value, label, size, key === 'workspace');
+      }
+      if (value.app_id && !/^\d+$/.test(value.app_id)) throw new Error('腾讯 AppID 只能包含数字。');
     }
-    if (value.app_id && !/^\d+$/.test(value.app_id)) throw new Error('腾讯 AppID 只能包含数字。');
     return value;
   });
-  syncServiceBusy('speech'); enabled.focus();
+  syncServiceBusy('speech'); (managed ? voice : enabled).focus();
 }
 
 function advanced(control) {

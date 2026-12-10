@@ -27,6 +27,11 @@
 #include "system_reset.h"
 #include "epd_dfu_request.h"
 #include "boards/board_service.h"
+#include "platform/epd_device_id.h"
+#include "services/cloud/epd_cloud.h"
+#include "services/cloud/epd_eval.h"
+#include "services/cloud/epd_ota.h"
+#include "network.h"
 
 #define LOAD_CARD_APPS (-198)
 #define LANGUAGE_CHINESE (-220)
@@ -55,6 +60,9 @@
 #define DFU_CONFIRM_MANUAL (-7304)
 #define AI_HUB_OPEN (-7310)
 #define AI_HUB_OPTION ((ui_setting_id_t)(UI_SETTING_COUNT + 1))
+#define PRIVACY_TELEMETRY (-7320)
+#define ABOUT_VERSION_TAP (-7321)
+#define EVAL_ACTION_CONFIRM (-7322)
 
 enum { HERO_ROW_COUNT = 8 };
 
@@ -87,8 +95,14 @@ typedef struct
     char *dfu_path;
     uint32_t dfu_card_session, dfu_popup_serial;
     int dfu_confirmation;
+    uint8_t ver_tap_count;
+    uint32_t ver_tap_tick;
+    int eval_pending_op; /* 1=request, 2=sync, 3=exit */
+    uint32_t eval_popup_serial;
+    bool eval_waiting;
 } settings_page_t;
 static ui_setting_id_t option_to_open;
+static bool settings_open_update_pending;
 static void device_name_layout(settings_page_t *view);
 static void device_name_edit(settings_page_t *view, bool open);
 static void hero_settings_layout(settings_page_t *view);
@@ -242,7 +256,7 @@ static void hero_settings_create(settings_page_t *view)
     static const int targets[HERO_ROW_COUNT] = {
         UI_PAGE_NETWORK_SETTINGS, UI_PAGE_DISPLAY_SETTINGS, UI_PAGE_LOCK_OPTIONS, UI_PAGE_SOUND,
         AI_HUB_OPEN, UI_PAGE_APP_MANAGEMENT,
-        UI_PAGE_MORE_SETTINGS, DFU_OPEN
+        UI_PAGE_MORE_SETTINGS, UI_PAGE_FIRMWARE_UPDATE
     };
     const lv_image_dsc_t *icons[HERO_ROW_COUNT] = {
         &ui_icon_wifi_entry, &ui_icon_settings_display, &ui_icon_settings_lock, &ui_icon_volume,
@@ -457,6 +471,11 @@ static void hero_settings_update(settings_page_t *view)
     system_info_identity(&info);
 
     const char *lang_val = strcmp(epd_locale_get(), "en_us") == 0 ? "English" : "简体中文";
+    bool ota_ready = false;
+    bool ota_badge = epd_ota_has_badge(&ota_ready);
+    const char *upd_val = ota_badge
+                          ? (ota_ready ? epd_get_str(ota_badge_ready) : epd_get_str(ota_badge_available))
+                          : info.ui_version;
 
     const char *titles[HERO_ROW_COUNT] = {
         epd_get_str(settings_wireless),
@@ -471,13 +490,16 @@ static void hero_settings_update(settings_page_t *view)
     const char *vals[HERO_ROW_COUNT] = {
         net_val, fl_val, lock_val, snd_val,
         "", free_str,
-        lang_val, info.ui_version
+        lang_val, upd_val
     };
     for (unsigned i = 0; i < HERO_ROW_COUNT; ++i)
     {
         text_update(view->hero_rows[i].title, titles[i]);
         text_update(view->hero_rows[i].value, vals[i]);
     }
+    /* Highlight L2 Firmware Update badge cleanly in ink black when update is waiting */
+    lv_obj_set_style_text_color(view->hero_rows[7].value,
+                                ota_badge ? BLOOM_COLOR_INK : BLOOM_COLOR_INK_SUB, 0);
 }
 
 static void list_selected(int key, void *context)
@@ -1055,7 +1077,9 @@ static void information_rows(settings_page_t *view)
         ui_settings_list_row_t rows[] = {
             INFO(-1, epd_get_str(settings_product), info.product),
             INFO(-2, epd_get_str(settings_model), info.model),
-            INFO(-3, epd_get_str(settings_ui_version), info.ui_version),
+            {.key=ABOUT_VERSION_TAP, .kind=UI_SETTINGS_ROW_LINK,
+             .title=epd_get_str(settings_ui_version), .value=info.ui_version,
+             .enabled=true, .no_chevron=true, .no_separator=true},
             INFO(-4, epd_get_str(settings_rtos_version), rtos),
             INFO(-5, epd_get_str(settings_sdk_version), info.sdk[0] ? info.sdk : "--"),
             INFO(-6, epd_get_str(settings_build_date), info.build_date),
@@ -1215,6 +1239,7 @@ void settings_resume(void)
             LINK(UI_PAGE_MEMORY, epd_get_str(platform_title_memory), NULL),
             LINK(UI_PAGE_TIME_SETTINGS, epd_get_str(settings_time), NULL),
             LINK(UI_PAGE_STORAGE, epd_get_str(platform_title_storage), NULL),
+            SWITCH_ROW(PRIVACY_TELEMETRY, epd_get_str(settings_privacy_telemetry), epd_cloud_telemetry_enabled()),
             LINK(UI_PAGE_RESET_SETTINGS, epd_get_str(settings_reset), NULL)
         };
         SHOW(rows); break;
@@ -1296,15 +1321,103 @@ bool settings_action(int *request)
     if (current->id == UI_PAGE_RESET_SETTINGS) return reset_action(settings_page(), target);
     settings_page_t *view = settings_page();
     if (firmware_update_page(view)) return firmware_update_action(view, target);
-    if (current->popup) return false;
+    if (current->popup)
+    {
+        if (current->id == UI_PAGE_ABOUT && view && view->eval_pending_op &&
+            current->popup_serial == view->eval_popup_serial)
+        {
+            if (target == POPUP_CLOSE || target == NAV_BACK)
+            {
+                view->eval_pending_op = 0;
+                popup_close();
+                return true;
+            }
+            if (target == EVAL_ACTION_CONFIRM)
+            {
+                int op = view->eval_pending_op;
+                view->eval_pending_op = 0;
+                popup_close();
+                if (op == 1) epd_cloud_request_eval_async();
+                else if (op == 2) epd_cloud_sync_eval_async();
+                else if (op == 3) epd_cloud_exit_eval_async();
+                view->eval_waiting = true;
+                popup_open_i18n(op == 3 ? LV_EXT_STR_ID(eval_modal_exited) : LV_EXT_STR_ID(eval_modal_submitted),
+                                epd_device_id_short());
+                return true;
+            }
+        }
+        return false;
+    }
     if (current->id == UI_PAGE_SETTINGS && (target == DFU_OPEN || target == AI_HUB_OPEN))
     {
-        option_to_open = target == DFU_OPEN ? UI_SETTING_COUNT : AI_HUB_OPTION;
+        if (target == DFU_OPEN) { *request = UI_PAGE_FIRMWARE_UPDATE; return false; }
+        option_to_open = AI_HUB_OPTION;
         *request = UI_PAGE_SETTING_OPTIONS;
         return false;
     }
+    if (current->id == UI_PAGE_MORE_SETTINGS && target == PRIVACY_TELEMETRY)
+    {
+        bool ok_p = epd_cloud_set_telemetry_enabled(!epd_cloud_telemetry_enabled());
+        settings_resume();
+        if (!ok_p) popup_open_i18n(LV_EXT_STR_ID(platform_setting_failed), NULL);
+        return true;
+    }
     if (current->id == UI_PAGE_ABOUT)
     {
+        if (target == ABOUT_VERSION_TAP)
+        {
+            uint32_t now = lv_tick_get();
+            if (view->ver_tap_count > 0 && lv_tick_elaps(view->ver_tap_tick) > 3000u)
+                view->ver_tap_count = 0;
+            view->ver_tap_tick = now;
+            if (++view->ver_tap_count >= 5u)
+            {
+                view->ver_tap_count = 0;
+                const char *sid = epd_device_id_short();
+                char msg[256];
+                epd_eval_snapshot_t ev;
+                epd_eval_get_snapshot(&ev);
+                if (ev.active)
+                {
+                    EPD_FMT_eval_modal_active(msg, sizeof(msg), (unsigned)ev.config_version, sid);
+                    popup_confirm(msg, epd_device_id_get(), EVAL_ACTION_CONFIRM);
+                    view->eval_pending_op = 3;
+                    view->eval_popup_serial = current->popup_serial;
+                }
+                else if (!epd_cloud_is_configured())
+                {
+                    EPD_FMT_eval_modal_unconfigured(msg, sizeof(msg), sid);
+                    popup_open(msg, epd_device_id_get());
+                }
+                else if (!network_ready())
+                {
+                    EPD_FMT_eval_modal_offline(msg, sizeof(msg), sid);
+                    popup_open(msg, epd_device_id_get());
+                }
+                else if (ev.status == EPD_EVAL_PENDING)
+                {
+                    EPD_FMT_eval_modal_pending(msg, sizeof(msg), sid);
+                    popup_confirm(msg, epd_device_id_get(), EVAL_ACTION_CONFIRM);
+                    view->eval_pending_op = 2;
+                    view->eval_popup_serial = current->popup_serial;
+                }
+                else if (ev.status == EPD_EVAL_REJECTED)
+                {
+                    EPD_FMT_eval_modal_rejected(msg, sizeof(msg), sid);
+                    popup_confirm(msg, epd_device_id_get(), EVAL_ACTION_CONFIRM);
+                    view->eval_pending_op = 1;
+                    view->eval_popup_serial = current->popup_serial;
+                }
+                else
+                {
+                    EPD_FMT_eval_modal_apply(msg, sizeof(msg), sid);
+                    popup_confirm(msg, epd_device_id_get(), EVAL_ACTION_CONFIRM);
+                    view->eval_pending_op = 1;
+                    view->eval_popup_serial = current->popup_serial;
+                }
+            }
+            return true;
+        }
         if (target == DEVICE_RENAME) { device_name_edit(view, true); return true; }
         if (view->name_editor)
         {
@@ -1399,6 +1512,13 @@ void settings_process(void)
     frontlight_page_process();
     sound_page_process();
     scale_page_process();
+    ui_firmware_update_process();
+    if (current->id == UI_PAGE_SETTINGS && settings_open_update_pending && !current->popup && pending_page == NAV_IDLE)
+    {
+        settings_open_update_pending = false;
+        pending_page = UI_PAGE_FIRMWARE_UPDATE;
+        return;
+    }
     settings_page_t *view = settings_page();
     if (!view || current->popup) return;
     if (view->hero_card)
@@ -1481,7 +1601,8 @@ void settings_restore_focus(void)
 
 static int app_main(intent_t intent)
 {
-    (void)intent;
+    const char *page = intent ? intent_get_string(intent, "page") : NULL;
+    settings_open_update_pending = (page && strcmp(page, "update") == 0);
     return ui_navigation_start("settings", UI_PAGE_SETTINGS);
 }
 BUILTIN_APP_EXPORT(LV_EXT_STR_ID(platform_app_settings), &ui_icon_settings_app, "settings", app_main, 1);

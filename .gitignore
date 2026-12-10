@@ -83,3 +83,6 @@ ai-services.json
 .env
 .env.*
 !.env.example
+project/release.env
+*.pem
+!src/services/weather/certs/*.pem

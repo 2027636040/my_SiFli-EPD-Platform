@@ -26,7 +26,11 @@ def main():
     exe = build / "lock-profile"
     subprocess.run(["gcc", *flags, "-no-pie", str(HERE/"lock_profile.c"), str(core),
                     str(ROOT/"src/platform/epd_memory_sdk.c"), str(ROOT/"src/ui/platform/app_memory.c"),
-                    *[str(sdk/"src"/p) for p in ("memheap.c","thread.c","idle.c")],
+                    str(ROOT/"src/platform/epd_memheap.c"), str(ROOT/"src/platform/epd_thread_context.c"),
+                    *[str(sdk/"src"/p) for p in ("thread.c","idle.c")],
+                    "-Wl,--wrap=rt_thread_init,--wrap=rt_thread_startup,--wrap=rt_thread_detach"
+                    ",--wrap=rt_thread_create,--wrap=rt_thread_delete,--wrap=rt_thread_exit"
+                    ",--wrap=rt_thread_control",
                     "-Wl,--gc-sections", "-lasan", "-o", str(exe)],check=True)
     results = []
     for name in ("heap0", "heap16", "heap111", "close111", "poll111", "share64", "share64association", "share62accounts"):

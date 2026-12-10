@@ -41,19 +41,24 @@ def main():
                         defs += ['-DEPD_MEMORY_TEST_OWNER_DISABLED']
                     if not hooks:
                         defs += ['-DEPD_MEMORY_TEST_HOOK_DISABLED']
-                    sources = [HERE / 'exact_fit.c', SDK / 'src/memheap.c']
+                    sources = [HERE / 'exact_fit.c', ROOT / 'src/platform/epd_memheap.c']
+                    link_flags = ['-Wl,--gc-sections']
                     if owner:
                         defs += ['-DRT_USING_MUTEX']
                         sources += [ROOT / 'src/platform/epd_memory_manager.c', ROOT / 'src/platform/epd_memory_sdk.c',
                                     ROOT / 'src/platform/epd_resource_runtime.c',
+                                    ROOT / 'src/platform/epd_thread_context.c',
                                     ROOT / 'src/ui/platform/app_memory.c', SDK / 'src/thread.c', SDK / 'src/idle.c']
+                        link_flags.insert(0, '-Wl,--wrap=rt_thread_init,--wrap=rt_thread_startup,--wrap=rt_thread_detach'
+                                          ',--wrap=rt_thread_create,--wrap=rt_thread_delete,--wrap=rt_thread_exit'
+                                          ',--wrap=rt_thread_control')
                     output = build / f'exact-fit-{rate}-owner{int(owner)}-hook{int(hooks)}'
                     subprocess.run(['gcc', '-std=c11', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
                                     '-fno-pie', '-no-pie', '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined',
                                     '-fno-sanitize=alignment', '-fno-omit-frame-pointer',
                                     '-Wno-pointer-to-int-cast', '-Wno-int-to-pointer-cast',
                                     *defs, *['-I' + str(p) for p in includes], *map(str, sources),
-                                    '-Wl,--gc-sections', '-o', str(output)], check=True)
+                                    *link_flags, '-o', str(output)], check=True)
                     cases = ['whole', 'unsplit', 'fragmented']
                     if owner:
                         cases += ['credit_enough', 'credit_short', 'credit_unsplit_enough', 'credit_unsplit_short']

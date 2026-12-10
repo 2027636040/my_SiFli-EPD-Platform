@@ -2,6 +2,10 @@
 #ifndef EPD_PANEL_PM_H
 #define EPD_PANEL_PM_H
 #include <stdbool.h>
+#include <stdint.h>
+
+/* Passive cumulative panel refresh statistics (zero overhead). */
+void epd_panel_get_stats(uint32_t *full_count, uint32_t *partial_count, uint32_t *error_count);
 
 /* Nonblocking read-only snapshot; false while the power mutex is owned,
  * a refresh is active, power-up is pending, or panel rails remain powered.
