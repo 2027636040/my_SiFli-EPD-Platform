@@ -88,6 +88,16 @@ COMMIT_LOG_RE = re.compile(
 FONT_ITEM_RE = re.compile(
     r"font id=(\d+) available=(\d+) selected=(\d+) preferred=(\d+) volume=(\S+) size=(\d+) signature=(\d+) name=([^\r\n]+)"
 )
+FONT_STATUS_RE = re.compile(
+    r"font status ready=(\d+) busy=(\d+) phase=(\S+) ticket=(\d+) error=(-?\d+) "
+    r"completed=(\d+) total=(\d+) result_id=(\d+) selected=(\d+) preferred=(\d+) revision=(\d+)"
+)
+SYS_FONT_RE = re.compile(
+    r"global_font\s+active=(\d+)\s+reading=(\d+)\s+system_pending=(\d+)\s+"
+    r"ready=(\d+)\s+busy=(\d+)\s+phase=(\d+)\s+error=(-?\d+)"
+)
+SD_FONT_FILE_RE = re.compile(r"^\s*([^\s/\\]+\.(?:ttf|otf))\s+(\d+)\s*$", re.I)
+FONT_IO_RE = re.compile(r"reader font-io: calls=(\d+) requested=(\d+) errors=(\d+)")
 HTTP_CONN_RE = re.compile(r"http_conn ok=(\d+)\s+phase=(\d+).*?total_ms=(\d+)\s+last_ret=(-?\d+)\s+detail=(-?\d+)")
 
 CRITICAL_UART_PATTERNS = [
@@ -427,6 +437,32 @@ def find_label_rect(text: str, *names: str, exact: bool = True) -> tuple[int, in
     return None
 
 
+def find_font_row(text: str, target_name: str, skip_delete_subtitle: bool = False) -> tuple[int, int, str] | None:
+    """Locate a reading font button/row without hitting the title bar or a '删除字体' subtitle."""
+    lbls = parse_labels(text)
+    delete_ys = [
+        (y1 + y2) // 2 for _, y1, _, y2, t in lbls
+        if t in ("删除字体", "Delete font")
+    ] if skip_delete_subtitle else []
+    prefix = target_name[:min(8, len(target_name))]
+    ordered = sorted(lbls, key=lambda r: (r[1] + r[3]) // 2)
+    for exact in (True, False):
+        for x1, y1, x2, y2, t in ordered:
+            cy = (y1 + y2) // 2
+            if cy < 160:
+                continue
+            if any(20 <= (cy - dy) <= 80 for dy in delete_ys):
+                continue
+            if exact:
+                if t == target_name:
+                    return (x1 + x2) // 2, cy, t
+            else:
+                stripped = t.rstrip(".…")
+                if prefix and len(stripped) >= 4 and (t.startswith(prefix) or target_name.startswith(stripped)):
+                    return (x1 + x2) // 2, cy, t
+    return None
+
+
 def parse_mem_state(text: str) -> dict:
     out: dict = {"heaps": {}, "owners": [], "backgrounds": {}, "resources": {}}
     m = MEM_STATE_RE.search(text)
@@ -585,6 +621,16 @@ class WholeDeviceSoak:
         self.audio_bg_drops = 0
         self.audio_bg_stalls = 0
         self.font_switches = 0
+        self.reading_font_switches_ui_quick = 0
+        self.reading_font_switches_ui_manage = 0
+        self.reading_font_switches_svc = 0
+        self.reading_font_to_remote = 0
+        self.reading_font_to_builtin = 0
+        self.reading_font_install_browses = 0
+        self.reading_font_global_isolation_checks = 0
+        self.reading_font_global_isolation_violations = 0
+        self.reading_font_io_calls = 0
+        self.reading_font_io_errors = 0
         self.books_turns = 0
         self.gallery_views = 0
         self.gallery_rotations = 0
@@ -618,6 +664,12 @@ class WholeDeviceSoak:
         self.cal_title_cursor = 0
         self.gallery_tile_cursor = 0
         self.font_ids: list[int] = [0]
+        self.fonts_by_id: dict[int, dict] = {
+            0: {"id": 0, "name": "MiSans", "volume": "builtin", "size": 0}
+        }
+        self.current_font_id: int = 0
+        self.font_switch_cursor: int = 0
+        self.global_font_active_baseline: int = 0
         self.book_count = 0
         self.closed_owner_strikes: dict[int, int] = {}
         self.stop_reason = "running"
@@ -1368,24 +1420,245 @@ class WholeDeviceSoak:
 
         self.poll_health("launcher_shell_end")
 
-    # ---- Scenario 4: Reading Font + Books Typography & Heavy Reader Torture ----
+    # ---- Scenario 4: Reading Font Lifecycle (Distinct from Global System Font) & Books Reader Torture ----
+
+    def _refresh_reading_fonts(self) -> list[int]:
+        fl = self.console.cmd("svc font list", expected=r"font list ", timeout=4.0, settle=0.15, require_match=False)
+        found: dict[int, dict] = {}
+        selected_id = self.current_font_id
+        for m in FONT_ITEM_RE.finditer(fl):
+            fid, avail, sel = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            vol, size, name = m.group(5), int(m.group(6)), m.group(8).strip()
+            if avail == 1 and (fid == 0 or size >= 100_000):
+                found[fid] = {"id": fid, "name": name, "volume": vol, "size": size}
+                if sel == 1:
+                    selected_id = fid
+        if found:
+            self.fonts_by_id = found
+            self.font_ids = sorted(found.keys())
+            self.current_font_id = selected_id if selected_id in found else self.font_ids[0]
+        return self.font_ids
+
+    def ensure_reading_fonts(self):
+        """Ensure >=2 reading fonts (builtin + external SD TTF) without altering global system font."""
+        self._refresh_reading_fonts()
+        if len(self.font_ids) < 2:
+            candidates: list[tuple[int, int, str]] = []
+            for d in ("/sdcard/Download", "/sdcard/fonts", "/sdcard/Fonts"):
+                out = self.console.cmd(f"ls {d}", timeout=4.0, settle=0.15, require_match=False)
+                if "No such directory" in out:
+                    continue
+                for line in out.splitlines():
+                    m = SD_FONT_FILE_RE.match(line)
+                    if not m:
+                        continue
+                    fname, fsize = m.group(1), int(m.group(2))
+                    if 100_000 <= fsize <= 32_000_000:
+                        prio = 0 if "lxgw" in fname.lower() else (1 if "noto" in fname.lower() or "source" in fname.lower() else 2)
+                        candidates.append((prio, -fsize, f"{d}/{fname}"))
+            candidates.sort()
+            imported = 0
+            for _, _, fpath in candidates:
+                if imported >= 2:
+                    break
+                print(f"[{self.port}] Auto-importing reading font from TF card: {fpath}", flush=True)
+                imp = self.console.cmd(f"svc font import {fpath}", expected=r"font import ", timeout=8.0, settle=0.15, require_match=False)
+                if "accepted" not in imp:
+                    continue
+                wait_end = monotonic() + 120.0
+                while monotonic() < wait_end:
+                    st = self.console.cmd("svc font status", expected=r"font status ", timeout=4.0, settle=0.08, require_match=False)
+                    sm = FONT_STATUS_RE.search(st)
+                    if sm and int(sm.group(2)) == 0:
+                        if sm.group(3) == "done" and int(sm.group(5)) == 0:
+                            imported += 1
+                            print(f"[{self.port}] Imported reading font id={sm.group(8)} OK", flush=True)
+                        else:
+                            print(f"[{self.port}] Skipped font {fpath}: phase={sm.group(3)} err={sm.group(5)}", flush=True)
+                        break
+                    sleep(1.5)
+                self._refresh_reading_fonts()
+                if len(self.font_ids) >= 3:
+                    break
+
+        sf = self.console.cmd("sys_font", expected=r"global_font ", timeout=4.0, settle=0.1, require_match=False)
+        gm = SYS_FONT_RE.search(sf)
+        if gm:
+            self.global_font_active_baseline = int(gm.group(1))
+            self.current_font_id = int(gm.group(2))
+            if int(gm.group(3)) != 0:
+                self.record_anomaly("warning", "global_font_pending_at_boot", sf.strip()[:180])
+        if len(self.font_ids) < 2:
+            self.record_anomaly("warning", "no_external_reading_font", f"Only {self.font_ids} available; reading font switch skipped")
+
+    def _verify_reading_font_applied(self, target_id: int, via: str) -> bool:
+        applied = False
+        last_st = ""
+        for _ in range(45):
+            st = self.console.cmd("svc font status", expected=r"font status ", timeout=4.0, settle=0.06, require_match=False)
+            last_st = st.strip()[:180]
+            sm = FONT_STATUS_RE.search(st)
+            if sm and int(sm.group(2)) == 0:
+                phase, err, sel = sm.group(3), int(sm.group(5)), int(sm.group(9))
+                if phase == "failed" or err != 0:
+                    self.record_anomaly("error", "reading_font_select_failed", f"via={via} target={target_id}: {last_st}")
+                    return False
+                if sel == target_id:
+                    applied = True
+                break
+            sleep(0.35)
+        if not applied:
+            self.record_anomaly("error", "reading_font_select_mismatch", f"via={via} target={target_id}: {last_st}")
+            return False
+
+        # Strict isolation check: global system font (active + system_pending) MUST remain completely untouched!
+        sf = self.console.cmd("sys_font", expected=r"global_font ", timeout=4.0, settle=0.06, require_match=False)
+        gm = SYS_FONT_RE.search(sf)
+        self.reading_font_global_isolation_checks += 1
+        if gm:
+            g_active, g_reading, g_pending = int(gm.group(1)), int(gm.group(2)), int(gm.group(3))
+            if g_reading != target_id or g_active != self.global_font_active_baseline or g_pending != 0:
+                self.reading_font_global_isolation_violations += 1
+                self.record_anomaly(
+                    "error",
+                    "reading_font_global_isolation_violation",
+                    f"via={via} target={target_id} global_active={g_active} reading={g_reading} system_pending={g_pending}",
+                )
+        self.current_font_id = target_id
+        self.font_switches += 1
+        if target_id > 0:
+            self.reading_font_to_remote += 1
+        else:
+            self.reading_font_to_builtin += 1
+        self.log_event(
+            "reading_font_switched",
+            via=via,
+            font_id=target_id,
+            font_name=self.fonts_by_id.get(target_id, {}).get("name", ""),
+        )
+        return True
+
+    def _open_reader_fonts_tab(self) -> str | None:
+        self.tap(342, 608, wait=0.9)
+        mtree = self.ui_tree()
+        if "排版" not in mtree or "目录" not in mtree:
+            self.tap(342, 608, wait=0.9)
+            mtree = self.ui_tree()
+        if "排版" not in mtree:
+            return None
+        if not self.tap_label(mtree, "排版", "Type", exact=True, wait=0.9):
+            self.tap(342, 240, wait=0.7)
+            return None
+        ttree = self.ui_tree()
+        if not self.tap_label(ttree, "阅读字体:", "字体:", "Font:", exact=False, wait=0.9):
+            self.tap(342, 240, wait=0.7)
+            return None
+        return self.ui_tree()
+
+    def _dismiss_reader_menu(self):
+        self.tap(342, 240, wait=0.8)
+        after = self.ui_tree()
+        if "排版" in after and "目录" in after:
+            self.tap(342, 170, wait=0.8)
+
+    def _switch_reading_font_in_reader(self, browse_install: bool = False):
+        """Simulate real-user mid-book reading font switching (distinct from global system font)."""
+        if len(self.font_ids) <= 1:
+            return
+        others = [fid for fid in self.font_ids if fid != self.current_font_id]
+        if not others:
+            return
+        target_id = others[self.font_switch_cursor % len(others)]
+        self.font_switch_cursor += 1
+        target_name = self.fonts_by_id.get(target_id, {}).get("name", "")
+        use_manage = (self.font_switch_cursor % 2 == 0)
+
+        ftree = self._open_reader_fonts_tab()
+        if ftree and target_name:
+            # Optionally browse "安装字体" -> "Download" -> Back to verify reading-scope file browser without duplicating copies
+            if browse_install and self.tap_label(ftree, "安装字体", "Install font", exact=True, wait=1.1):
+                btree = self.ui_tree()
+                self.check_ui_popups(btree, "reading_font_install_browser")
+                if "重启并安装" in btree or "设为系统字体" in btree:
+                    self.record_anomaly("error", "reading_font_scope_mismatch", "Books 安装字体 showed system-font prompt")
+                if self.tap_label(btree, "Download", exact=True, wait=1.0):
+                    self.ui_tree()
+                    self.tap(48, 102, wait=0.8)
+                # Back out of browser to reader
+                for _ in range(4):
+                    ct = self.ui_tree()
+                    if "从 TF 卡选择字体" not in ct and "刷新" not in ct and "上一级" not in ct and "/sdcard" not in ct:
+                        break
+                    self.tap(48, 102, wait=0.9)
+                self.reading_font_install_browses += 1
+                ftree = self._open_reader_fonts_tab()
+
+        if ftree and target_name:
+            if not use_manage:
+                hit = find_font_row(ftree, target_name, skip_delete_subtitle=False)
+                if hit:
+                    self.tap(hit[0], hit[1], wait=0.9)
+                    ok = self._verify_reading_font_applied(target_id, "ui_quick")
+                    self._dismiss_reader_menu()
+                    sleep(1.8)
+                    self.check_ui_popups(self.ui_tree(), "reading_font_quick_after")
+                    if ok:
+                        self.reading_font_switches_ui_quick += 1
+                        return
+                self._dismiss_reader_menu()
+            else:
+                if self.tap_label(ftree, "字体管理", "Manage fonts", exact=True, wait=1.3):
+                    mtree = self.ui_tree()
+                    self.check_ui_popups(mtree, "reading_font_manage_list")
+                    if "设为系统字体" in mtree or "重启并安装" in mtree:
+                        self.record_anomaly("error", "reading_font_scope_mismatch", "Books 字体管理 showed system-font action")
+                    hit = find_font_row(mtree, target_name, skip_delete_subtitle=True)
+                    ok = False
+                    if hit:
+                        self.tap(hit[0], hit[1], wait=1.8)
+                        ptree = self.ui_tree()
+                        self.check_ui_popups(ptree, "reading_font_preview")
+                        if "设为系统字体" in ptree or "重启并安装" in ptree:
+                            self.record_anomaly("error", "reading_font_scope_mismatch", "Books 字体预览 showed system-font action")
+                        if self.tap_label(ptree, "设为阅读字体", "Use for reading", exact=True, wait=1.2):
+                            ok = self._verify_reading_font_applied(target_id, "ui_manage")
+                            sleep(0.9)
+                    for _ in range(5):
+                        ct = self.ui_tree()
+                        in_font_page = ("字体预览" in ct or "Font preview" in ct or ("任务状态" in ct and "排版" not in ct))
+                        if not in_font_page:
+                            break
+                        self.tap(48, 102, wait=0.9)
+                    if "排版" in self.ui_tree() and "目录" in self.ui_tree():
+                        self._dismiss_reader_menu()
+                    sleep(1.8)
+                    self.check_ui_popups(self.ui_tree(), "reading_font_manage_after")
+                    if ok:
+                        self.reading_font_switches_ui_manage += 1
+                        return
+                else:
+                    self._dismiss_reader_menu()
+
+        # Fallback via svc font select
+        out = self.console.cmd(f"svc font select {target_id}", timeout=4.0, settle=0.08, require_match=False)
+        self.log_event("reading_font_select_svc", font_id=target_id, reply=out.strip()[:160])
+        if self._verify_reading_font_applied(target_id, "svc"):
+            self.reading_font_switches_svc += 1
+        sleep(1.2)
+
+    def _wait_book_open_ready(self, timeout_s: float = 35.0) -> str:
+        end = monotonic() + timeout_s
+        tree = ""
+        while monotonic() < end:
+            tree = self.ui_tree()
+            self.check_ui_popups(tree, "books_loading")
+            if "正在准备文档" not in tree and "正在加载" not in tree and "书架" not in tree:
+                return tree
+            sleep(1.2)
+        return tree
 
     def scenario_books_and_fonts(self):
         self.scenario_counts["books_fonts"] = self.scenario_counts.get("books_fonts", 0) + 1
-        # Switch reading font BEFORE entering books (tests async font activation + reader relayout!)
-        if len(self.font_ids) > 1:
-            fid = self.rng.choice(self.font_ids)
-            out = self.console.cmd(f"svc font select {fid}", timeout=4.0, settle=0.08, require_match=False)
-            self.font_switches += 1
-            self.log_event("font_select", font_id=fid, reply=out.strip()[:160])
-            for _ in range(30):
-                st = self.console.cmd("svc font status", expected=r"font status ", timeout=4.0, settle=0.05)
-                if "busy=0" in st:
-                    if "phase=failed" in st:
-                        self.record_anomaly("error", "font_select_failed", f"svc font select {fid} failed: {st.strip()}")
-                    break
-                sleep(0.3)
-
         self.nav_app("books")
         sleep(0.7)
         tree = self.ui_tree()
@@ -1399,48 +1672,73 @@ class WholeDeviceSoak:
             if self.tap_label(tree, "<", exact=True, wait=0.7):
                 tree = self.ui_tree()
 
-        # Open 2 different books (mix of EPUB, TXT, large books) and do harsh 500ms turns + TOC + font menu
+        # Open 2 different books: Book 1 exercises realistic mid-read reading-font switch + usage + typography;
+        # Book 2 verifies persistence of the newly selected reading font across books + rapid turns!
         candidates = list(range(min(self.book_count or 10, 20)))
-        for b_idx in self.rng.sample(candidates, min(2, len(candidates))):
+        picks = self.rng.sample(candidates, min(2, len(candidates)))
+        for idx_pos, b_idx in enumerate(picks):
             if monotonic() >= self.deadline:
                 break
             out = self.console.cmd(f"svc books bookshelf open {b_idx}", timeout=4.0, settle=0.1, require_match=False)
             if "rejected" in out:
                 sleep(1.0)
                 self.console.cmd(f"svc books bookshelf open {b_idx}", timeout=4.0, settle=0.1, require_match=False)
-            sleep(2.2)
-            tree = self.ui_tree()
+            tree = self._wait_book_open_ready(35.0)
             self.check_ui_popups(tree, f"books_open_{b_idx}")
 
-            # Harsh 500ms forward & backward rapid turn burst
-            for i in range(14):
-                if monotonic() >= self.deadline:
-                    break
-                if i % 5 == 4:
-                    self.tap(100, 620, wait=0.48)  # prev page
-                else:
-                    self.tap(580, 620, wait=0.48)  # next page
-                self.books_turns += 1
+            if idx_pos == 0:
+                # Step 1: Realistic initial reading in current reading font (6 pages)
+                for i in range(6):
+                    if monotonic() >= self.deadline:
+                        break
+                    self.tap(100 if i == 4 else 580, 620, wait=0.85)
+                    self.books_turns += 1
 
-            # Open reader center menu -> tweak font size or TOC -> close
-            self.tap(340, 600, wait=0.8)
-            mtree = self.ui_tree()
-            if self.tap_label(mtree, "排版", "字体", "设置", exact=False, wait=0.7):
-                ptree = self.ui_tree()
-                self.tap_label(ptree, "A+", "A-", exact=True, wait=0.9)
-            # Dismiss menu (tap upper content area)
-            self.tap(340, 300, wait=0.6)
+                # Step 2: Mid-read Reading Font Switch via real Books UI (Quick Picker / 字体管理->预览->设为阅读字体)
+                self._switch_reading_font_in_reader(
+                    browse_install=(self.scenario_counts["books_fonts"] % 3 == 1)
+                )
+
+                # Step 3: Immediately read 10 pages in the newly switched reading font (normal + 500ms burst)
+                for i in range(10):
+                    if monotonic() >= self.deadline:
+                        break
+                    wait_s = 0.85 if i < 4 else 0.48
+                    self.tap(100 if i % 5 == 4 else 580, 620, wait=wait_s)
+                    self.books_turns += 1
+
+                # Step 4: Typography reflow (size + spacing) in the newly switched reading font
+                self.tap(342, 608, wait=0.85)
+                mtree = self.ui_tree()
+                if self.tap_label(mtree, "排版", "Type", exact=True, wait=0.8):
+                    ptree = self.ui_tree()
+                    self.tap_label(ptree, self.rng.choice(["紧凑", "适中", "宽松"]), exact=True, wait=1.0)
+                self._dismiss_reader_menu()
+            else:
+                # Book 2: Verify newly switched reading font persists across book reopen & handles 500ms burst!
+                for i in range(12):
+                    if monotonic() >= self.deadline:
+                        break
+                    self.tap(100 if i % 5 == 4 else 580, 620, wait=0.48)
+                    self.books_turns += 1
+
+            # Inspect reader font-io & remote-font health
+            rdiag = self.console.cmd("svc books reader diagnostic", expected=r"reader font-io:", timeout=5.0, settle=0.1, require_match=False)
+            fm = FONT_IO_RE.search(rdiag)
+            if fm:
+                self.reading_font_io_calls = max(self.reading_font_io_calls, int(fm.group(1)))
+                self.reading_font_io_errors = max(self.reading_font_io_errors, int(fm.group(3)))
+                if int(fm.group(3)) > 0:
+                    self.record_anomaly("error", "reading_font_io_error", f"book={b_idx} font_io_errors={fm.group(3)}")
 
             # Query reader state & exit back to bookshelf
             rstate = self.console.cmd("svc books reader state", timeout=4.0, settle=0.1, require_match=False)
-            self.log_event("books_reader_state", book_idx=b_idx, reply=rstate.strip()[:220])
-            self.console.cmd("svc books reader back", timeout=4.0, settle=0.1, require_match=False)
-            sleep(0.9)
-
-        # Also query sys_font health (without rebooting)
-        sf = self.console.cmd("sys_font", timeout=4.0, settle=0.05, require_match=False)
-        if "error=0" not in sf and "global_font" in sf:
-            self.record_anomaly("warning", "sys_font_error", sf.strip()[:200])
+            self.log_event("books_reader_state", book_idx=b_idx, font_id=self.current_font_id, reply=rstate.strip()[:220])
+            for _ in range(3):
+                self.console.cmd("svc books reader back", timeout=4.0, settle=0.1, require_match=False)
+                sleep(1.0)
+                if "书架" in self.ui_tree() or "Books" in self.ui_tree():
+                    break
 
         self.poll_health("books_fonts_end")
 
@@ -1894,14 +2192,8 @@ class WholeDeviceSoak:
         # Connect Wi-Fi & sync NTP when credentials are provided (enables real online AI & QWeather)
         wifi_ok = self.ensure_wifi(sync_ntp=True)
 
-        # Discover installed real fonts (> 100 KB, skipping tiny dummy 1.7 KB test font)
-        fl = self.console.cmd("svc font list", expected=r"font list ", timeout=4.0, settle=0.1)
-        fids = []
-        for m in FONT_ITEM_RE.finditer(fl):
-            fid, avail, size = int(m.group(1)), int(m.group(2)), int(m.group(6))
-            if avail == 1 and size >= 100_000:
-                fids.append(fid)
-        self.font_ids = fids or [0]
+        # Discover/import installed reading fonts (distinct from global system font replacement)
+        self.ensure_reading_fonts()
 
         # Discover bookshelf count (retry once if display busy during initial shelf cover render)
         self.nav_app("books")
@@ -1980,6 +2272,16 @@ class WholeDeviceSoak:
                 "gallery_views": self.gallery_views,
                 "gallery_rotations": self.gallery_rotations,
                 "font_switches": self.font_switches,
+                "reading_font_switches_ui_quick": self.reading_font_switches_ui_quick,
+                "reading_font_switches_ui_manage": self.reading_font_switches_ui_manage,
+                "reading_font_switches_svc": self.reading_font_switches_svc,
+                "reading_font_to_remote": self.reading_font_to_remote,
+                "reading_font_to_builtin": self.reading_font_to_builtin,
+                "reading_font_install_browses": self.reading_font_install_browses,
+                "reading_font_global_isolation_checks": self.reading_font_global_isolation_checks,
+                "reading_font_global_isolation_violations": self.reading_font_global_isolation_violations,
+                "reading_font_io_calls": self.reading_font_io_calls,
+                "reading_font_io_errors": self.reading_font_io_errors,
                 "ai_messages_sent": self.ai_messages_sent,
                 "ai_replies_ok": self.ai_replies_ok,
                 "ai_web_search_sent": self.ai_web_search_sent,
@@ -2009,6 +2311,12 @@ class WholeDeviceSoak:
                 "pressure_reclaims": self.pressure_reclaims,
                 "epd_frames_total": self.epd_frames_total,
                 "screenshots_taken": self.screenshots_taken,
+            },
+            "reading_fonts": {
+                "installed": [self.fonts_by_id[fid] for fid in self.font_ids if fid in self.fonts_by_id],
+                "current_id": self.current_font_id,
+                "current_name": self.fonts_by_id.get(self.current_font_id, {}).get("name", ""),
+                "global_system_active_baseline": self.global_font_active_baseline,
             },
             "app_switch_ms": self._app_switch_stats(),
             "memory_trend": mem_delta,
@@ -2079,9 +2387,9 @@ class WholeDeviceSoak:
                 ]
             else:
                 weighted = [
-                    self.scenario_six_apps_deep,
                     self.scenario_bg_music_torture,
                     self.scenario_books_and_fonts,
+                    self.scenario_six_apps_deep,
                     self.scenario_app_switch_and_reclaim,
                     self.scenario_launcher_and_shell,
                     self.scenario_interrupt_chaos,
