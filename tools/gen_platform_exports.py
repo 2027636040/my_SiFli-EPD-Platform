@@ -9,7 +9,9 @@ Every symbol emitted into src/ui/platform/app_runtime_exports.c is verified to:
 
 import argparse
 import re
+import struct
 import subprocess
+import sys
 from collections import Counter
 from pathlib import Path
 
@@ -114,26 +116,100 @@ LVGL_ALLOWED_PREFIXES = (
     'lv_win_',
 )
 
+# LVGL APIs intercepted via EPD_RTM_EXPORT_ALIAS in src/ui/platform/app_lv_proxy.c.
+# app_runtime_exports.c must NEVER emit raw RTM_EXPORT() entries for these, and
+# --verify-elf checks that RTMSymTab points each symbol to its epd_lv_proxy_* impl.
+LVGL_PROXIED = {
+    'lv_layer_top': 'epd_lv_proxy_layer_top',
+    'lv_display_get_layer_top': 'epd_lv_proxy_display_get_layer_top',
+    'lv_screen_active': 'epd_lv_proxy_screen_active',
+    'lv_display_get_screen_active': 'epd_lv_proxy_display_get_screen_active',
+    'lv_obj_create': 'epd_lv_proxy_obj_create',
+    'lv_obj_set_parent': 'epd_lv_proxy_obj_set_parent',
+    'lv_obj_add_event_cb': 'epd_lv_proxy_obj_add_event_cb',
+    'lv_obj_remove_event_cb': 'epd_lv_proxy_obj_remove_event_cb',
+    'lv_obj_remove_event_cb_with_user_data': 'epd_lv_proxy_obj_remove_event_cb_with_user_data',
+    'lv_obj_remove_event': 'epd_lv_proxy_obj_remove_event',
+    'lv_obj_remove_event_dsc': 'epd_lv_proxy_obj_remove_event_dsc',
+    'lv_event_get_user_data': 'epd_lv_proxy_event_get_user_data',
+    'lv_display_add_event_cb': 'epd_lv_proxy_display_add_event_cb',
+    'lv_display_remove_event_cb_with_user_data': 'epd_lv_proxy_display_remove_event_cb_with_user_data',
+    'lv_timer_create': 'epd_lv_proxy_timer_create',
+    'lv_timer_delete': 'epd_lv_proxy_timer_delete',
+    'lv_timer_set_cb': 'epd_lv_proxy_timer_set_cb',
+    'lv_timer_get_user_data': 'epd_lv_proxy_timer_get_user_data',
+    'lv_timer_set_repeat_count': 'epd_lv_proxy_timer_set_repeat_count',
+    'lv_async_call': 'epd_lv_proxy_async_call',
+    'lv_async_call_cancel': 'epd_lv_proxy_async_call_cancel',
+    'lv_anim_start': 'epd_lv_proxy_anim_start',
+    'lv_anim_delete': 'epd_lv_proxy_anim_delete',
+    'lv_anim_get': 'epd_lv_proxy_anim_get',
+    'lv_anim_set_user_data': 'epd_lv_proxy_anim_set_user_data',
+    'lv_anim_get_user_data': 'epd_lv_proxy_anim_get_user_data',
+    'lv_anim_timeline_create': 'epd_lv_proxy_anim_timeline_create',
+    'lv_anim_timeline_delete': 'epd_lv_proxy_anim_timeline_delete',
+    'lv_anim_timeline_add': 'epd_lv_proxy_anim_timeline_add',
+    'lv_group_create': 'epd_lv_proxy_group_create',
+    'lv_group_delete': 'epd_lv_proxy_group_delete',
+    'lv_group_set_focus_cb': 'epd_lv_proxy_group_set_focus_cb',
+    'lv_group_set_edge_cb': 'epd_lv_proxy_group_set_edge_cb',
+}
+
 # Explicit exclusions even if matching an allowed prefix above.
 LVGL_BLOCKED = {
     'lv_obj_allocate_spec_attr',
+    'lv_obj_class_create_obj',
+    'lv_obj_class_init_obj',
     'lv_obj_del_anim_ready_cb',
+    'lv_obj_delete_async',
+    'lv_obj_delete_delayed',
     'lv_obj_destruct',
+    'lv_obj_event_base',
     'lv_obj_free_id',
+    'lv_obj_get_event_count',
+    'lv_obj_get_event_dsc',
+    'lv_obj_send_event',
+    'lv_obj_set_layout',
+    'lv_obj_tree_walk',
+    'lv_layout_register',
+    'lv_layer_sys',
+    'lv_layer_bottom',
+    'lv_screen_load',
+    'lv_screen_load_anim',
+    'lv_display_load_screen',
+    'lv_display_get_layer_sys',
+    'lv_display_get_layer_bottom',
+    'lv_display_get_screen_prev',
     'lv_display_get_driver_data',
     'lv_display_get_event_dsc',
     'lv_display_get_event_count',
+    'lv_display_delete_event',
+    'lv_display_send_event',
+    'lv_display_register_vsync_event',
+    'lv_display_unregister_vsync_event',
+    'lv_display_send_vsync_event',
     'lv_display_get_refr_timer',
     'lv_display_get_next',
+    'lv_indev_get_active_obj',
+    'lv_indev_get_display',
     'lv_indev_get_driver_data',
+    'lv_indev_get_group',
+    'lv_indev_get_next',
     'lv_indev_get_read_cb',
     'lv_indev_get_read_timer',
-    'lv_indev_get_next',
+    'lv_indev_get_scroll_obj',
+    'lv_indev_reset',
+    'lv_indev_set_group',
+    'lv_indev_set_read_cb',
     'lv_event_add',
     'lv_event_dsc_get_cb',
     'lv_event_dsc_get_user_data',
     'lv_event_get_count',
     'lv_event_get_dsc',
+    'lv_event_remove',
+    'lv_event_remove_all',
+    'lv_event_remove_dsc',
+    'lv_event_send',
     'lv_draw_buf_dup',
     'lv_draw_buf_invalidate_cache',
     'lv_draw_mask_rect',
@@ -142,9 +218,20 @@ LVGL_BLOCKED = {
     'lv_indev_scroll_throw_handler',
     'lv_indev_scroll_throw_predict',
     'lv_timer_get_next',
+    'lv_timer_handler',
+    'lv_timer_handler_set_resume_cb',
+    'lv_timer_set_user_data',
+    'lv_anim_custom_delete',
+    'lv_anim_custom_get',
+    'lv_anim_delete_all',
+    'lv_anim_get_timer',
+    'lv_anim_timeline_merge',
     'lv_font_get_glyph_dsc_fmt_txt',
     'lv_font_get_bitmap_fmt_txt',
+    'lv_group_by_index',
+    'lv_group_get_count',
     'lv_group_get_default',
+    'lv_group_set_default',
 }
 
 LVGL_BLOCKED_SUBSTRINGS = (
@@ -161,6 +248,7 @@ LVGL_BLOCKED_SUBSTRINGS = (
     '_zalloc',
     '_mem_',
     '_dup',
+    'execution_context',
 )
 
 # Already-linked cJSON public APIs (never cJSON_InitHooks!).
@@ -265,14 +353,17 @@ def scan_elf(elf_path, nm_bin='arm-none-eabi-nm'):
 
 
 def scan_existing_source_exports(exclude_file):
-    """Find RTM_EXPORT(sym) in other source files so regenerating is idempotent."""
+    """Find RTM_EXPORT(sym) and EPD_RTM_EXPORT_ALIAS(fn, sym) in other source files."""
     existing = set()
     pat = re.compile(r'\bRTM_EXPORT\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)')
+    alias_pat = re.compile(r'\bEPD_RTM_EXPORT_ALIAS\s*\(\s*[A-Za-z_][A-Za-z0-9_]*\s*,\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)')
     exclude_resolved = exclude_file.resolve()
     for path in (ROOT / 'src').rglob('*.c'):
         if path.resolve() == exclude_resolved:
             continue
-        existing.update(pat.findall(path.read_text(encoding='utf-8', errors='replace')))
+        text = path.read_text(encoding='utf-8', errors='replace')
+        existing.update(pat.findall(text))
+        existing.update(alias_pat.findall(text))
     return existing
 
 
@@ -307,7 +398,7 @@ def scan_lvgl_public_declarations():
 
 
 def lvgl_symbol_allowed(sym):
-    if sym in LVGL_BLOCKED:
+    if sym in LVGL_BLOCKED or sym in LVGL_PROXIED:
         return False
     if any(sub in sym for sub in LVGL_BLOCKED_SUBSTRINGS):
         return False
@@ -389,13 +480,172 @@ def generate(elf_path, out_path, nm_bin='arm-none-eabi-nm', dry_run=False):
         print(f'Wrote {out_path}')
 
 
+def _read_rtmsymtab_from_elf(elf_path, tab_vaddr_range=None):
+    """Parse 32-bit little-endian ELF sections and decode every RTMSymTab (addr, name) entry."""
+    data = Path(elf_path).read_bytes()
+    if data[:4] != b'\x7fELF' or data[4] != 1 or data[5] != 1:
+        raise ValueError(f'Expected 32-bit little-endian ELF: {elf_path}')
+    e_shoff = struct.unpack_from('<I', data, 32)[0]
+    e_shentsize, e_shnum, e_shstrndx = struct.unpack_from('<HHH', data, 46)
+    sections = []
+    for i in range(e_shnum):
+        off = e_shoff + i * e_shentsize
+        sh_name, sh_type, sh_flags, sh_addr, sh_offset, sh_size = struct.unpack_from('<IIIIII', data, off)
+        sections.append((sh_name, sh_type, sh_flags, sh_addr, sh_offset, sh_size))
+    shstr_off = sections[e_shstrndx][4]
+
+    def section_name(idx):
+        end = data.index(b'\x00', shstr_off + idx)
+        return data[shstr_off + idx:end].decode('ascii', errors='replace')
+
+    alloc_sections = []
+    symtab_sec = None
+    for sh_name, sh_type, sh_flags, sh_addr, sh_offset, sh_size in sections:
+        name = section_name(sh_name)
+        if name == 'RTMSymTab':
+            symtab_sec = (sh_addr, sh_offset, sh_size)
+        if (sh_flags & 0x2) and sh_type != 8 and sh_size > 0:  # SHF_ALLOC and not SHT_NOBITS
+            alloc_sections.append((sh_addr, sh_offset, sh_size))
+
+    if symtab_sec is None and tab_vaddr_range is not None:
+        start_va, end_va = tab_vaddr_range
+        size = end_va - start_va
+        for sh_addr, sh_offset, sh_size in alloc_sections:
+            if sh_addr <= start_va and end_va <= sh_addr + sh_size:
+                symtab_sec = (start_va, sh_offset + (start_va - sh_addr), size)
+                break
+
+    if symtab_sec is None:
+        raise ValueError(f'RTMSymTab section or __rtmsymtab_start..end range not found in {elf_path}')
+
+    def read_cstr(vaddr):
+        for sh_addr, sh_offset, sh_size in alloc_sections:
+            if sh_addr <= vaddr < sh_addr + sh_size:
+                file_off = sh_offset + (vaddr - sh_addr)
+                end = data.index(b'\x00', file_off)
+                return data[file_off:end].decode('ascii', errors='replace')
+        raise ValueError(f'RTMSymTab string address 0x{vaddr:08x} not in any SHF_ALLOC section')
+
+    entries = []
+    _, tab_off, tab_size = symtab_sec
+    for pos in range(tab_off, tab_off + tab_size, 8):
+        addr, name_ptr = struct.unpack_from('<II', data, pos)
+        if addr == 0 and name_ptr == 0:
+            continue
+        entries.append((addr, read_cstr(name_ptr)))
+    return entries
+
+
+def verify_elf(elf_path, nm_bin='arm-none-eabi-nm'):
+    """Enforce build-time isolation invariants on RTMSymTab in main.elf."""
+    out = subprocess.check_output([nm_bin, '--defined-only', str(elf_path)], text=True)
+    addr_to_names = {}
+    name_to_addr = {}
+    exec_ctx_syms = []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) != 3:
+            continue
+        addr_s, stype, name = parts
+        addr = int(addr_s, 16) & ~1
+        if 'lv_execution_context' in name:
+            exec_ctx_syms.append(name)
+        if stype in ('T', 't', 'W', 'w', 'R', 'r', 'D', 'd', 'G', 'B'):
+            addr_to_names.setdefault(addr, set()).add(name)
+            if name not in name_to_addr or stype in ('T', 'R', 'D'):
+                name_to_addr[name] = addr
+
+    tab_range = None
+    if '__rtmsymtab_start' in name_to_addr and '__rtmsymtab_end' in name_to_addr:
+        tab_range = (name_to_addr['__rtmsymtab_start'], name_to_addr['__rtmsymtab_end'])
+    entries = _read_rtmsymtab_from_elf(elf_path, tab_vaddr_range=tab_range)
+    errors = []
+
+    if exec_ctx_syms:
+        errors.append(f'Forbidden lv_execution_context symbols still linked: {sorted(exec_ctx_syms)[:8]}')
+
+    seen = {}
+    explicit_lv_mem_exports = {'lv_malloc', 'lv_malloc_zeroed', 'lv_realloc', 'lv_free'}
+    for addr, name in entries:
+        if name in seen:
+            errors.append(f'Duplicate RTMSymTab export: {name}')
+        seen[name] = addr
+        if name in LVGL_BLOCKED:
+            errors.append(f'Blocked LVGL symbol exported in RTMSymTab: {name}')
+        if (name.startswith('lv_') and name not in explicit_lv_mem_exports and
+                any(sub in name for sub in LVGL_BLOCKED_SUBSTRINGS)):
+            errors.append(f'Blocked LVGL substring symbol exported in RTMSymTab: {name}')
+
+    for exported_name, expected_impl in sorted(LVGL_PROXIED.items()):
+        if exported_name not in seen:
+            errors.append(f'Missing required proxied export in RTMSymTab: {exported_name} -> {expected_impl}')
+            continue
+        actual_addr = seen[exported_name] & ~1
+        resolved = addr_to_names.get(actual_addr, set())
+        if expected_impl not in resolved:
+            errors.append(
+                f'Proxied export {exported_name} points to 0x{actual_addr:08x} ({sorted(resolved)}), '
+                f'expected {expected_impl}'
+            )
+
+    # Driver-private firmware hooks whose callers live strictly inside resident
+    # SDK/driver code (LCD, SDIO bridge, WLAN shutdown) and are not part of the
+    # dynamic .sap isolation boundary.
+    wrap_firmware_only_exempt = {
+        'rt_device_set_tx_complete',
+        'rt_mb_init',
+        'rt_mb_recv',
+        'rt_mb_send',
+        'rt_thread_suspend',
+    }
+    wrap_table_path = ROOT / 'src/platform/epd_symbol_wrap.c'
+    wrapped_in_elf = sorted(
+        n[len('__wrap_'):] for n in name_to_addr if n.startswith('__wrap_')
+    )
+    wrapped_exported = [
+        s for s in wrapped_in_elf
+        if s in seen and s != 'dlmodule_symbol_find' and s not in wrap_firmware_only_exempt
+    ]
+    if wrapped_exported:
+        if '__wrap_dlmodule_symbol_find' not in name_to_addr:
+            errors.append('Wrapped RTMSymTab symbols exist without __wrap_dlmodule_symbol_find')
+        wrap_src = wrap_table_path.read_text(encoding='utf-8') if wrap_table_path.is_file() else ''
+        registered_wraps = set(re.findall(r'\{\s*"([^"]+)"\s*,', wrap_src))
+        for sym in wrapped_exported:
+            actual_addr = seen[sym] & ~1
+            resolved = addr_to_names.get(actual_addr, set())
+            if f'__wrap_{sym}' not in resolved and sym not in registered_wraps:
+                errors.append(
+                    f'RTMSymTab export {sym} has --wrap={sym} in main.elf but is not intercepted '
+                    f'in src/platform/epd_symbol_wrap.c'
+                )
+
+    if errors:
+        print('RTMSymTab ELF verification FAILED:', file=sys.stderr)
+        for err in errors:
+            print(f'  - {err}', file=sys.stderr)
+        return False
+
+    print(
+        f'RTMSymTab ELF verification OK: {len(entries)} unique exports, '
+        f'{len(LVGL_PROXIED)}/{len(LVGL_PROXIED)} LVGL proxies verified, '
+        f'{len(wrapped_exported)} wrapped RTMSymTab exports verified, '
+        f'0 blocked symbols, 0 lv_execution_context symbols.'
+    )
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--elf', type=Path, default=DEFAULT_ELF)
     parser.add_argument('--output', type=Path, default=DEFAULT_OUT)
     parser.add_argument('--nm', default='arm-none-eabi-nm')
     parser.add_argument('--dry-run', action='store_true')
+    parser.add_argument('--verify-elf', action='store_true',
+                        help='Verify RTMSymTab proxy bindings and blocked symbols in --elf')
     args = parser.parse_args()
+    if args.verify_elf:
+        sys.exit(0 if verify_elf(args.elf, nm_bin=args.nm) else 1)
     generate(args.elf, args.output, nm_bin=args.nm, dry_run=args.dry_run)
 
 

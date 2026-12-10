@@ -305,6 +305,8 @@
       "timeout_s": 300,
       "risks": ["UI-01", "MEM-01"],
       "covers": [
+        "src/ui/platform/app_lv_proxy.c",
+        "src/ui/platform/app_lv_proxy.h",
         "src/ui/platform/epd_input.c",
         "tests/unified_lv_context/"
       ]
@@ -576,6 +578,8 @@
       "timeout_s": 600,
       "risks": ["UI-01", "MEM-01"],
       "covers": [
+        "src/ui/platform/app_lv_proxy.c",
+        "src/ui/platform/app_lv_proxy.h",
         "src/ui/platform/epd_input.c",
         "tests/unified_lv_context/"
       ]

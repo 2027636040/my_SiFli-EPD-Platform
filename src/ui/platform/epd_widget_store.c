@@ -4,6 +4,9 @@
 #include "storage_internal.h"
 #include "epd_memory.h"
 #include <rtthread.h>
+#ifdef AUDIO_USING_MANAGER
+#include "platform/epd_pcm_output.h"
+#endif
 #include <rthw.h>
 #include <dfs_posix.h>
 #include <stdio.h>
@@ -86,6 +89,9 @@ bool epd_widget_publish(const char *app_id, const char *widget_id,
     if (storage_record_load(path, WIDGET_SNAP_MAGIC, WIDGET_SNAP_VERSION, &existing, sizeof(existing)) &&
         memcmp(&existing, &clean, sizeof(clean)) == 0)
         return true;
+#ifdef AUDIO_USING_MANAGER
+    if (epd_audio_is_active()) return false;
+#endif
     if (!storage_record_save(path, WIDGET_SNAP_MAGIC, WIDGET_SNAP_VERSION, &clean, sizeof(clean)))
         return false;
     widget_bump_revision();
@@ -140,6 +146,13 @@ bool epd_widget_publish_canvas(const char *app_id, const char *widget_id,
             storage_unlock();
             return true;
         }
+#ifdef AUDIO_USING_MANAGER
+        if (epd_audio_is_active())
+        {
+            storage_unlock();
+            return false;
+        }
+#endif
         mkdir(STORAGE_FLASH_ROOT "/system", 0777);
         mkdir(WIDGET_DIR, 0777);
         int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0);

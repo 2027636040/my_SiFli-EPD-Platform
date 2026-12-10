@@ -3,6 +3,7 @@
 #include "epd_refresh.h"
 #include "epd_pinyin.h"
 #include "epd_app.h"
+#include "app_lv_proxy.h"
 #include "epd_i18n.h"
 #include "ui_voice_input.h"
 #include "src/core/lv_obj_private.h"
@@ -901,6 +902,11 @@ static void root_event(lv_event_t *event)
 
 lv_obj_t *epd_keyboard_create(lv_obj_t *parent, lv_obj_t *textarea, const epd_keyboard_config_t *config)
 {
+    epd_memory_owner_t caller = epd_memory_owner_current();
+    if (caller != EPD_MEMORY_OWNER_SYSTEM &&
+        (!parent || !app_lv_owner_is_open(caller) || !app_lv_caller_owns_obj(caller, parent) ||
+         (textarea && !app_lv_caller_owns_obj(caller, textarea))))
+        return NULL;
     lv_obj_t *root = lv_obj_class_create_obj(&keyboard_class, parent);
     if (!root) return NULL;
     lv_obj_class_init_obj(root);
@@ -955,6 +961,10 @@ void epd_keyboard_set_textarea(lv_obj_t *root, lv_obj_t *textarea)
 {
     keyboard_t *kb = instance(root);
     if (!kb || kb->target == textarea) return;
+    epd_memory_owner_t caller = epd_memory_owner_current();
+    if (caller != EPD_MEMORY_OWNER_SYSTEM &&
+        (!app_lv_caller_owns_obj(caller, root) ||
+         (textarea && !app_lv_caller_owns_obj(caller, textarea)))) return;
     if (textarea && !lv_obj_check_type(textarea, &lv_textarea_class)) return;
     feedback_target_detach(kb);
     if (kb->target) lv_obj_remove_event_cb_with_user_data(kb->target, target_event, kb);
@@ -976,6 +986,10 @@ void epd_keyboard_set_feedback_target(lv_obj_t *root, lv_obj_t *viewport)
 {
     keyboard_t *kb = instance(root);
     if (!kb || kb->feedback_target == viewport) return;
+    epd_memory_owner_t caller = epd_memory_owner_current();
+    if (caller != EPD_MEMORY_OWNER_SYSTEM &&
+        (!app_lv_caller_owns_obj(caller, root) ||
+         (viewport && !app_lv_caller_owns_obj(caller, viewport)))) return;
     feedback_target_detach(kb);
     kb->feedback_target = viewport;
     if (viewport && !lv_obj_add_event_cb(viewport, feedback_target_event, LV_EVENT_DELETE, kb))

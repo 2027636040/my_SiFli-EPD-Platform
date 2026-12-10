@@ -26,6 +26,8 @@ static bool calculator_ready;
 #define BATTERY_STATUS_FALLBACK_MS 1000
 #define BATTERY_USB_VOLTAGE_PERIOD_MS 10000
 #define BATTERY_IDLE_VOLTAGE_PERIOD_MS 30000
+#define BATTERY_HEALTHY_VOLTAGE_PERIOD_MS 60000
+#define BATTERY_HEALTHY_MV 3600u
 #define BATTERY_LOW_RECHECK_MS 2000
 #define BATTERY_LOW_RECOVER_MV 3480u
 #define BATTERY_LOW_FAST_MV 3350u
@@ -388,8 +390,10 @@ static void battery_worker(void *parameter)
         if (refresh) first_sample = true;
         battery_snapshot_t previous;
         battery_get_snapshot(&previous);
+        uint32_t idle_period_ms = (previous.voltage_valid && previous.voltage_mv > BATTERY_HEALTHY_MV) ?
+            BATTERY_HEALTHY_VOLTAGE_PERIOD_MS : BATTERY_IDLE_VOLTAGE_PERIOD_MS;
         rt_tick_t voltage_period = rt_tick_from_millisecond(previous.usb_present ?
-            BATTERY_USB_VOLTAGE_PERIOD_MS : BATTERY_IDLE_VOLTAGE_PERIOD_MS);
+            BATTERY_USB_VOLTAGE_PERIOD_MS : idle_period_ms);
         {
             rt_base_t slevel = rt_hw_interrupt_disable();
             bool fast_recheck = low_voltage_streak > 0u && !low_shutdown_req && !previous.usb_present;

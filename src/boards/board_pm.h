@@ -31,6 +31,20 @@ bool board_pm_exit_sleep_for_shutdown(void);
 /* Select DEEP only for the current foreground event wait. Does not park the
  * UI or peripherals; the caller restores the active policy after the wait. */
 bool board_pm_set_foreground_standby(bool enabled);
+/* Select DEEP during foreground idle while touch stays powered in polling mode. */
+bool board_pm_set_touch_poll_standby(bool enabled);
+/* True when periodic DEEP touch-poll standby is enabled for this build/mode. */
+bool board_pm_touch_poll_standby_enabled(void);
+/* Snapshot of non-AON hot-plug pins (USB/TF detect) for periodic DEEP polling. */
+uint32_t board_pm_non_aon_snapshot(void);
+/* Drop panel PMIC from hot standby to cold sleep when display is idle. */
+void board_pm_panel_sleep(void);
+/* True while an active EPD scan owns lowered HCLK (do not bump mid-scan). */
+bool board_pm_panel_clock_owned(void);
+/* Ensure the SDMMC2 TF clock is running before an explicit host/card access. */
+void board_pm_tf_clock_ensure_running(void);
+/* Clear parked-clock state when the TF slot is powered down. */
+void board_pm_tf_clock_reset(void);
 /* UI thread: resume error clears only after verified active touch, including
  * framework close/reopen recovery. A failed touch does not block services. */
 rt_err_t board_pm_touch_resume_result(void);
@@ -42,6 +56,8 @@ bool board_pm_display_idle(void);
  * and observing board_pm_display_idle() == true. */
 bool board_pm_display_succeeded(void);
 bool board_pm_key_pressed(void);
+/* Tick captured at the PA34 physical rising edge before debounce/ADC latency. */
+bool board_pm_key_press_tick(rt_tick_t *tick);
 
 #ifdef __cplusplus
 }

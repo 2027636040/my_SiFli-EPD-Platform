@@ -91,6 +91,14 @@ void epd_memory_owner_leave(epd_memory_owner_t owner) { fixture_owner = owner; }
 epd_memory_owner_t epd_memory_owner_enter_trusted(epd_memory_owner_t owner)
 { epd_memory_owner_t old = fixture_owner; fixture_owner = owner; return old; }
 void epd_memory_owner_leave_trusted(epd_memory_owner_t owner) { fixture_owner = owner; }
+bool epd_memory_owner_retain_trusted(epd_memory_owner_t owner) { return owner != EPD_MEMORY_OWNER_INVALID; }
+void epd_memory_owner_release_trusted(epd_memory_owner_t owner) { (void)owner; }
+bool epd_memory_owner_get(epd_memory_owner_t owner, epd_memory_owner_snapshot_t *out)
+{
+    if (owner == EPD_MEMORY_OWNER_INVALID) return false;
+    if (out) { memset(out, 0, sizeof(*out)); out->owner = owner; out->account = owner; }
+    return true;
+}
 #endif
 static __declspec(thread) size_t admission_busy;
 bool epd_memory_app_backend(epd_memory_region_t region, epd_memory_backend_t *backend)

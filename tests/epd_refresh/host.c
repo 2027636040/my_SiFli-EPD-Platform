@@ -93,7 +93,7 @@ bool epd_display_can_direct(void) { return prepare_enabled && !panel_busy && !pi
 bool epd_display_prepared_in_flight(void) { return false; }
 void epd_display_set_rail_keepalive_ms(uint32_t ms)
 {
-    CHECK(ms == 0 || ms == 250 || ms == 1250);
+    CHECK(ms == 0 || ms == 250 || ms == 400 || ms == 1250);
     last_rail_keepalive = ms;
 }
 void epd_display_set_vcom_keepalive_ms(uint32_t ms)

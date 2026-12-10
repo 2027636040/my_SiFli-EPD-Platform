@@ -505,8 +505,10 @@ static bool plain_fallback(chat_markdown_t *view, const char *text, size_t lengt
     rendered_block_t *block = allocate(NULL, sizeof(*block));
     if (!source || !block) { release(NULL, source); release(NULL, block); return false; }
     memcpy(source, text, length + 1);
-    lv_obj_t *staging = container(NULL);
+    lv_obj_t *host = lv_obj_get_screen(view->root);
+    lv_obj_t *staging = container(host ? host : view->root);
     if (!staging) { release(NULL, source); release(NULL, block); return false; }
+    lv_obj_add_flag(staging, LV_OBJ_FLAG_HIDDEN | LV_OBJ_FLAG_IGNORE_LAYOUT);
     lv_obj_t *label = epd_app_label(staging, text, 0, 0, width, epd_app_font_role(EPD_FONT_BODY));
     if (!label) { lv_obj_delete(staging); release(NULL, source); release(NULL, block); return false; }
     lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
@@ -565,12 +567,14 @@ bool chat_markdown_update(chat_markdown_t *view, const char *text, size_t length
         release(NULL, source); release(NULL, blocks); md_document_free(&next); return false;
     }
     memcpy(source, text, length + 1);
-    /* An inactive screen allows measurement without invalidating the visible
-     * message. New blocks enter the active tree only at their final positions. */
-    lv_obj_t *staging = container(NULL);
+    /* A hidden off-layout container on this page's screen allows measurement
+     * without invalidating visible blocks or creating an unmanaged raw screen. */
+    lv_obj_t *host = lv_obj_get_screen(view->root);
+    lv_obj_t *staging = container(host ? host : view->root);
     if (!staging) {
         release(NULL, source); release(NULL, blocks); md_document_free(&next); return false;
     }
+    lv_obj_add_flag(staging, LV_OBJ_FLAG_HIDDEN | LV_OBJ_FLAG_IGNORE_LAYOUT);
 #if CHAT_PLAIN_LABEL
     uint32_t build_at = measure_restore ? lv_tick_get() : 0;
 #endif

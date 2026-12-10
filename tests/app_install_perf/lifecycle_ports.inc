@@ -74,7 +74,7 @@ bool epd_resource_runtime_owner_busy(epd_memory_owner_t owner)
 int epd_resource_runtime_task_state(epd_memory_owner_t owner, uint64_t generation, bool active)
 { (void)owner; (void)generation; (void)active; return EPD_RESOURCE_OK; }
 #endif
-void lv_execution_context_cancel(uintptr_t owner) { (void)owner; ++host_lv_cancel; }
+void app_lv_proxy_cancel_owner(epd_memory_owner_t owner) { (void)owner; ++host_lv_cancel; }
 static epd_memory_owner_t host_input_pin;
 static unsigned host_input_cleanups;
 void epd_input_cleanup_closed(void)

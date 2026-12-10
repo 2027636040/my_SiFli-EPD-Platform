@@ -490,8 +490,8 @@ static void snapshot_free(shelf_snapshot_t *snapshot)
 /* One latest record per path, with room for the shelf and two external books.
  * No save-time allocation and no UI-owned pointer crosses into the worker. */
 #define HISTORY_PENDING_MAX 34u
-#define HISTORY_COALESCE_MS 2000u
-#define HISTORY_MAX_DEFER_MS 15000u
+#define HISTORY_COALESCE_MS 60000u
+#define HISTORY_MAX_DEFER_MS 180000u
 typedef struct {
     history_t record;
     char path[64];
@@ -653,8 +653,9 @@ bool ui_bookshelf_flush(void)
             wake = true;
         }
     if (done) writer.flushing = false;
-    if (wake) epd_service_wake(scan.service);
+    epd_service_t *svc = wake ? scan.service : NULL;
     rt_hw_interrupt_enable(level);
+    if (svc) epd_service_wake(svc);
     return done;
 }
 

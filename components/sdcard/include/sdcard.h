@@ -150,6 +150,9 @@ rt_err_t sdcard_start(const sdcard_config_t *config);
 void sdcard_get_snapshot(sdcard_snapshot_t *snapshot);
 /* True only during config.mounted() when resuming the same card parked for sleep. */
 rt_bool_t sdcard_is_sleep_resume(void);
+/* True while the card is parked for system sleep (or actively remounting from
+ * sleep) with this session still intact and no removal, export, or fault. */
+rt_bool_t sdcard_sleep_session_intact(uint32_t session);
 
 /* Park an idle card and restore it on resume. Poll from thread context.
  * EBUSY means the worker has not applied the request yet. A card with open

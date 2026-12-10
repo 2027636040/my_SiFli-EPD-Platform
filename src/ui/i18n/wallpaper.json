@@ -14,7 +14,7 @@
     "wallpaper_failed": {"zh_cn": "未能更换墙纸，请重试", "en_us": "Could not change wallpaper. Try again."},
     "wallpaper_cover_source": {"zh_cn": "休眠封面来源", "en_us": "Sleep cover source"},
     "wallpaper_cover_system": {"zh_cn": "系统壁纸", "en_us": "System wallpaper"},
-    "wallpaper_cover_app_hint": {"zh_cn": "由应用自动推送休眠封面", "en_us": "Updated automatically by app"},
+    "wallpaper_cover_app_hint": {"zh_cn": "在应用内手动设为休眠封面", "en_us": "Set manually from app"},
     "wallpaper_system_section": {"zh_cn": "系统壁纸设置", "en_us": "System wallpaper settings"}
   }
 }

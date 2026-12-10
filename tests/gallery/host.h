@@ -75,7 +75,9 @@ static bool storage_path_pin(const char*p){(void)p;return true;}
 static void storage_path_unpin(const char*p){(void)p;}
 static unsigned storage_file_writers(const char*p);
 static bool storage_path_available(const char*p){return !strncmp(p,"/flash",6)||present;}
+static bool sleep_parked;
 static bool storage_session_valid(int v,uint32_t s){return v==STORAGE_FLASH || (present&&s==card);}
+static bool storage_session_preserved(int v,uint32_t s){return v==STORAGE_FLASH || ((present||sleep_parked)&&s==card);}
 static bool storage_available(storage_volume_t v){return v==STORAGE_FLASH || present;}
 typedef struct { uint64_t total,used; } storage_info_t;
 static bool storage_info(storage_volume_t v,storage_info_t *info)

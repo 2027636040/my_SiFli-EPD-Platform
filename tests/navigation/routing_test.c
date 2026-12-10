@@ -9,7 +9,7 @@ enum { NAV_IDLE=-1, POPUP_CLOSE=-2 };
 static struct {
     int action;
     bool power, recent, nav_visible, nav_error;
-    unsigned selected_recent;
+    unsigned selected_recent, recent_count;
     unsigned navigation_scope;
     uint32_t navigation_popup;
     char opened_ids[2][GUI_APP_ID_MAX_LEN];
@@ -78,6 +78,9 @@ int main(void)
     reset();shell.power=true;run(UI_NAV_HOME);CHECK(shell.power);unchanged();
     reset();shell.power=true;run(UI_NAV_RECENT);CHECK(shell.power);unchanged();
     reset();shell.action=ACTION_POWER;navigation_gesture(UI_NAV_HOME);action_process();CHECK(shell.power);unchanged();
+    reset();locked=true;shell.action=ACTION_POWER;action_process();CHECK(shell.power);unchanged();
+    reset();locked=true;shell.power=true;shell.action=ACTION_CLOSE_POWER;action_process();CHECK(!shell.power);unchanged();
+    reset();shell.nav_error=true;shell.action=ACTION_POWER;action_process();CHECK(shell.power&&!shell.nav_error);unchanged();
     reset();scope_id=1;run(UI_NAV_BACK);unchanged();
     reset();popup_serial=1;run(UI_NAV_BACK);unchanged();
     reset();gestures_enabled=false;run(UI_NAV_HOME);unchanged();

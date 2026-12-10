@@ -356,7 +356,7 @@ static void update_row(const note_t *n)
     }
     catalog_changed(); unlock();
 }
-typedef struct { bool started; notes_error_t error; } scan_context_t;
+typedef struct { bool started; bool quiet; notes_error_t error; } scan_context_t;
 static bool scan_row(void *user, const notes_row_t *row)
 {
     scan_context_t *scan = user;
@@ -369,17 +369,24 @@ static bool scan_row(void *user, const notes_row_t *row)
         note_free(state->rows); state->rows = next; state->row_capacity = cap;
     }
     if (!scan->started) { state->row_count = 0; scan->started = true; }
-    state->rows[state->row_count++] = *row; catalog_changed(); unlock(); return true;
+    state->rows[state->row_count++] = *row;
+    if (!scan->quiet) catalog_changed();
+    unlock(); return true;
 }
 static notes_error_t scan_catalog(void)
 {
-    scan_context_t scan = {0};
+    scan_context_t scan = {.quiet = true};
     notes_error_t error = notes_store_scan(&state->store, scan_row, &scan);
     if (scan.error) error = scan.error;
     /* Keep the old list if scanning failed before producing a valid row.
-     * An empty successful scan must still remove obsolete rows. */
-    if (!error && !scan.started) {
-        lock(); state->row_count = 0; catalog_changed(); unlock();
+     * An empty successful scan must still remove obsolete rows. Publish one
+     * catalog update when the scan completes instead of triggering a full UI
+     * rebuild and EPD refresh on every row. */
+    if (scan.started || !error) {
+        lock();
+        if (!error && !scan.started) state->row_count = 0;
+        catalog_changed();
+        unlock();
     }
     return error;
 }

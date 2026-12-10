@@ -28,6 +28,7 @@ struct music_decoder {
     FLAC__StreamDecoder *decoder;
     int file_fd;
     bool file_eof;
+    bool io_eof;
     uint64_t file_bytes;
     uint8_t *io_buf;
     size_t io_cap;
@@ -208,6 +209,11 @@ static FLAC__StreamDecoderReadStatus flac_read(const FLAC__StreamDecoder *decode
             continue;
         }
         if (copied > 0) break;
+        if (b->io_eof) {
+            b->file_eof = true;
+            *bytes = 0;
+            return FLAC__STREAM_DECODER_READ_STATUS_END_OF_STREAM;
+        }
         b->io_offset += (uint64_t)b->io_len;
         b->io_pos = b->io_len = 0;
         size_t req = b->io_cap > FLAC_IO_READ_CHUNK ? FLAC_IO_READ_CHUNK : b->io_cap;
@@ -217,6 +223,7 @@ static FLAC__StreamDecoderReadStatus flac_read(const FLAC__StreamDecoder *decode
             return FLAC__STREAM_DECODER_READ_STATUS_ABORT;
         }
         if (count == 0) {
+            b->io_eof = true;
             b->file_eof = true;
             *bytes = 0;
             return FLAC__STREAM_DECODER_READ_STATUS_END_OF_STREAM;
@@ -227,6 +234,27 @@ static FLAC__StreamDecoderReadStatus flac_read(const FLAC__StreamDecoder *decode
     *bytes = copied;
     b->file_eof = false;
     return FLAC__STREAM_DECODER_READ_STATUS_CONTINUE;
+}
+
+/* Opportunistically fill the already-allocated 128 KB PSRAM read-ahead buffer
+ * while the audio output ring buffer is full, insulating playback from brief
+ * TF card FTL/contention stalls without adding PSRAM footprint. */
+static void flac_prefetch(music_decoder_t *b)
+{
+    if (!b || !b->io_buf || b->io_eof || b->eof || cancelled(b)) return;
+    size_t avail = b->io_len - b->io_pos;
+    if (b->io_cap < FLAC_IO_READ_CHUNK || avail > b->io_cap - FLAC_IO_READ_CHUNK) return;
+    if (b->io_pos > 0) {
+        if (avail > 0) memmove(b->io_buf, b->io_buf + b->io_pos, avail);
+        b->io_offset += (uint64_t)b->io_pos;
+        b->io_pos = 0;
+        b->io_len = avail;
+    }
+    size_t room = b->io_cap - b->io_len;
+    size_t req = room > FLAC_IO_READ_CHUNK ? FLAC_IO_READ_CHUNK : room;
+    ssize_t count = read(b->file_fd, b->io_buf + b->io_len, req);
+    if (count > 0) b->io_len += (size_t)count;
+    else if (count == 0) b->io_eof = true;
 }
 
 static FLAC__StreamDecoderSeekStatus flac_file_seek(const FLAC__StreamDecoder *decoder,
@@ -251,6 +279,7 @@ static FLAC__StreamDecoderSeekStatus flac_file_seek(const FLAC__StreamDecoder *d
     }
     b->io_offset = offset;
     b->io_pos = b->io_len = 0;
+    b->io_eof = false;
     b->file_eof = false;
     return FLAC__STREAM_DECODER_SEEK_STATUS_OK;
 }
@@ -687,6 +716,7 @@ int music_decoder_pump(music_decoder_t *b)
         if (b->snapshot.submitted_samples > b->snapshot.decoded_samples)
             b->snapshot.submitted_samples = b->snapshot.decoded_samples;
         b->snapshot.pending_samples = b->snapshot.decoded_samples - b->snapshot.submitted_samples;
+        if (rc == 0) flac_prefetch(b);
         return rc ? 1 : 0;
     }
     if (b->eof) {

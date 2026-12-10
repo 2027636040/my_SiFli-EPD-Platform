@@ -3,6 +3,9 @@
 #define EPD_HTTP_INTERNAL_H
 #include "epd_http_stream.h"
 #include "epd_memory.h"
+#ifndef EPD_MEMORY_HOST
+#include "epd_rt_context_port.h"
+#endif
 #include "epd_activity_work.h"
 #include "network.h"
 #include <tls_client.h>

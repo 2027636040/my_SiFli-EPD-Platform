@@ -651,6 +651,8 @@ static bool service_process(epd_service_t *service, bool stopping)
         if (saved && !ui_bookshelf_history_failed() && books_ai_idle()) {
             idle_stopping = true;
             app_service_stop("books");
+        } else if (!saved) {
+            epd_service_ui_request(service, 50);
         }
         return false;
     }

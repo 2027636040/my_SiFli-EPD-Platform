@@ -7,6 +7,7 @@
 #include <rthw.h>
 #include <string.h>
 #ifndef EPD_MEMORY_HOST
+#include "epd_rt_context_port.h"
 #include "mem_section.h"
 #include "bf0_hal.h"
 #endif

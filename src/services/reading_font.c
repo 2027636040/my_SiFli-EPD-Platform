@@ -24,7 +24,8 @@
 #endif
 
 #define FONT_RECORD "/flash/system/reading-fonts.bin"
-#define FONT_RECORD_VERSION 3u
+#define FONT_RECORD_VERSION 4u
+#define FONT_RECORD_VERSION_V3 3u
 #define FONT_MAGIC 0x464e5431u
 #define FONT_SERVICE "rd_font"
 #define COPY_SIZE (32u * 1024u)
@@ -43,6 +44,11 @@ typedef struct
 typedef struct
 {
     uint32_t next_id, preferred, count;
+    font_record_item_t items[READING_FONT_LIMIT];
+} font_record_v3_t;
+typedef struct
+{
+    uint32_t next_id, preferred, system_pending, count;
     font_record_item_t items[READING_FONT_LIMIT];
 } font_record_t;
 typedef struct
@@ -70,7 +76,7 @@ typedef struct
     uint32_t id, session;
     storage_volume_t volume;
 } font_pin_t;
-typedef enum { JOB_BOOT, JOB_SCAN, JOB_IMPORT, JOB_UPLOAD, JOB_SELECT, JOB_DELETE } font_job_t;
+typedef enum { JOB_BOOT, JOB_SCAN, JOB_IMPORT, JOB_UPLOAD, JOB_SELECT, JOB_SELECT_SYSTEM, JOB_DELETE } font_job_t;
 typedef struct
 {
     uint32_t started, lock_ticks, read_ticks, write_ticks, sync_ticks, hash_ticks;
@@ -109,7 +115,7 @@ typedef struct
     reading_font_status_t status;
     reading_font_status_t results[RESULT_COUNT];
     unsigned next_result;
-    uint32_t render_revision, failed_id, next_ticket;
+    uint32_t render_revision, failed_id, next_ticket, system_pending;
     uint32_t volume_revisions[STORAGE_COUNT], scan_session;
     bool volume_available[STORAGE_COUNT];
     bool card_blocked, rescan, loaded, restore_pending;
@@ -438,6 +444,14 @@ size_t reading_font_list(reading_font_info_t *items, size_t capacity)
 
 uint32_t reading_font_selected(void) { return fonts ? fonts->status.selected : 0; }
 uint32_t reading_font_revision(void) { return fonts ? fonts->render_revision : 0; }
+uint32_t reading_font_system_pending(void)
+{
+    if (!fonts) return 0;
+    rt_base_t level = rt_hw_interrupt_disable();
+    uint32_t pending = fonts->system_pending;
+    rt_hw_interrupt_enable(level);
+    return pending;
+}
 
 bool reading_font_acquire(uint32_t id, reading_font_lease_t *lease)
 {
@@ -530,6 +544,7 @@ static bool record_valid(const font_record_t *record)
 {
     if (!record->next_id || record->count > READING_FONT_LIMIT) return false;
     bool preferred = !record->preferred;
+    bool system_pending = !record->system_pending;
     for (unsigned i = 0; i < record->count; ++i)
     {
         const font_record_item_t *item = &record->items[i];
@@ -538,8 +553,9 @@ static bool record_valid(const font_record_t *record)
             !memchr(item->name, 0, sizeof(item->name))) return false;
         for (unsigned j = 0; j < i; ++j) if (record->items[j].id == item->id) return false;
         if (record->preferred == item->id) preferred = true;
+        if (record->system_pending == item->id) system_pending = true;
     }
-    return preferred;
+    return preferred && system_pending;
 }
 
 typedef struct
@@ -560,17 +576,42 @@ static bool scan_stopped(void *context)
 static void scan_fonts(epd_service_t *owner)
 {
     font_job_state_t *job = &fonts->job;
+    bool changed = false;
     if (job->kind == JOB_BOOT)
     {
         if (!storage_available(STORAGE_FLASH)) { job->error = -RT_EIO; return; }
         if (!storage_record_load(FONT_RECORD, FONT_MAGIC, FONT_RECORD_VERSION, &job->result, sizeof(job->result)) ||
             !record_valid(&job->result))
         {
-            memset(&job->result, 0, sizeof(job->result));
-            job->result.next_id = 1;
+            font_record_v3_t *v3 = epd_app_alloc(sizeof(*v3), EPD_APP_PSRAM);
+            bool migrated = false;
+            if (v3)
+            {
+                if (storage_record_load(FONT_RECORD, FONT_MAGIC, FONT_RECORD_VERSION_V3, v3, sizeof(*v3)) &&
+                    v3->next_id && v3->count <= READING_FONT_LIMIT)
+                {
+                    memset(&job->result, 0, sizeof(job->result));
+                    job->result.next_id = v3->next_id;
+                    /* Do not carry over ambiguous v3 preferred into DFU system_pending. */
+                    job->result.preferred = 0;
+                    job->result.system_pending = 0;
+                    job->result.count = v3->count;
+                    memcpy(job->result.items, v3->items, v3->count * sizeof(v3->items[0]));
+                    if (record_valid(&job->result))
+                    {
+                        migrated = true;
+                        changed = true;
+                    }
+                }
+                epd_app_free(v3);
+            }
+            if (!migrated)
+            {
+                memset(&job->result, 0, sizeof(job->result));
+                job->result.next_id = 1;
+            }
         }
     }
-    bool changed = false;
     fonts->status.phase = READING_FONT_VALIDATING;
     fonts->status.total = job->result.count;
     for (unsigned i = 0; i < job->result.count; ++i)
@@ -937,7 +978,7 @@ static void install_staged(epd_service_t *owner)
         }
     }
     if (job->result.count == READING_FONT_LIMIT) { job->error = -RT_EFULL; return; }
-    estimate_staged(owner, &info, staged_revision);
+    if (job->volume == STORAGE_SD) estimate_staged(owner, &info, staged_revision);
     if (stopped(owner)) { job->error = -RT_EINTR; return; }
     struct stat st;
     bool chosen = false;
@@ -1001,6 +1042,7 @@ static void delete_font(void)
     content_path(path, sizeof(path), job->volume, job->id);
     if (storage_file_writers(path)) { job->error = -RT_EBUSY; return; }
     if (job->result.preferred == job->id) job->result.preferred = 0;
+    if (job->result.system_pending == job->id) job->result.system_pending = 0;
     for (unsigned i = index; i + 1 < job->result.count; ++i)
     {
         job->result.items[i] = job->result.items[i + 1];
@@ -1035,6 +1077,18 @@ static void select_font(epd_service_t *owner)
     reading_font_info_t selected;
     if (stopped(owner)) { job->error = -RT_EINTR; job->error_reason = "cancelled"; }
     else if (!reading_font_get(job->id, &selected) || !selected.available)
+    { job->error = -RT_EIO; job->error_reason = "unavailable"; }
+    else if (!persist(&job->result)) { job->error = -RT_EIO; job->error_reason = "persist"; }
+}
+
+static void select_system_font(epd_service_t *owner)
+{
+    font_job_state_t *job = &fonts->job;
+    job->result.system_pending = job->id;
+    reading_font_info_t selected;
+    if (stopped(owner)) { job->error = -RT_EINTR; job->error_reason = "cancelled"; }
+    else if (job->id && (!reading_font_get(job->id, &selected) || !selected.available ||
+                         selected.volume != STORAGE_SD))
     { job->error = -RT_EIO; job->error_reason = "unavailable"; }
     else if (!persist(&job->result)) { job->error = -RT_EIO; job->error_reason = "persist"; }
 }
@@ -1084,6 +1138,7 @@ static void worker(epd_service_t *owner)
             stage_remove();
         }
         else if (job->kind == JOB_SELECT) select_font(owner);
+        else if (job->kind == JOB_SELECT_SYSTEM) select_system_font(owner);
         else delete_font();
         job->finished = true;
         epd_service_ui_request(owner, 0);
@@ -1148,6 +1203,7 @@ static void publish(void)
             fonts->scan_session = job->session;
         }
         fonts->status.preferred = job->result.preferred;
+        fonts->system_pending = job->result.system_pending;
         if (job->kind == JOB_SELECT && !boot_latched)
         {
             fonts->status.selected = job->id;
@@ -1238,7 +1294,7 @@ void reading_font_process(void)
     else if (fonts->status.busy && !job->prepared && !job->running && !job->cancel &&
              fonts->status.phase == READING_FONT_QUEUED && epd_app_refresh_done())
     {
-        if (job->kind == JOB_SELECT)
+        if (job->kind == JOB_SELECT || job->kind == JOB_SELECT_SYSTEM)
         {
             if (!prepare_font(job->id))
             { job->error = -RT_EIO; job->error_reason = "prepare"; job->finished = true; }
@@ -1407,17 +1463,21 @@ static rt_err_t request_id(font_job_t kind, uint32_t id, uint32_t *ticket)
     rt_err_t error = RT_EOK;
     bool reused = false;
     rt_base_t level = rt_hw_interrupt_disable();
-    if (!reading_font_get(id, &info) || (kind == JOB_SELECT && !info.available)) error = -RT_EINVAL;
-    else if (kind == JOB_SELECT && service && fonts->status.ready &&
+    if (!reading_font_get(id, &info) ||
+        (kind == JOB_SELECT && !info.available) ||
+        (kind == JOB_SELECT_SYSTEM && id && (!info.available || info.volume != STORAGE_SD)))
+        error = -RT_EINVAL;
+    else if ((kind == JOB_SELECT || kind == JOB_SELECT_SYSTEM) && service && fonts->status.ready &&
         !system_reset_blocks_apps() && !storage_changing() && !storage_release_requested())
     {
         font_job_state_t *job = &fonts->job;
-        if (fonts->status.busy && job->kind == JOB_SELECT && job->id == id && !job->cancel)
+        if (fonts->status.busy && job->kind == kind && job->id == id && !job->cancel)
         {
             accepted_ticket = fonts->status.ticket;
             reused = true;
         }
-        else if (fonts->status.selected == id && fonts->status.preferred == id &&
+        else if (((kind == JOB_SELECT && fonts->status.selected == id && fonts->status.preferred == id) ||
+                  (kind == JOB_SELECT_SYSTEM && fonts->system_pending == id)) &&
             (!fonts->status.busy || (job->kind == JOB_SCAN && !job->cancel)))
         {
             /* A completed no-op owns its result, never a background scan's
@@ -1438,14 +1498,16 @@ static rt_err_t request_id(font_job_t kind, uint32_t id, uint32_t *ticket)
     if (error == RT_EOK && !reused) error = accept(kind, info.volume, id, &accepted_ticket);
     if (error == RT_EOK && ticket) *ticket = accepted_ticket;
     if (error == RT_EOK) epd_service_ui_request(service, 0);
-    if (kind == JOB_SELECT)
-        rt_kprintf("font select request id=%lu ticket=%lu result=%d\n", (unsigned long)id,
-            (unsigned long)(error == RT_EOK ? accepted_ticket : 0), (int)error);
+    if (kind == JOB_SELECT || kind == JOB_SELECT_SYSTEM)
+        rt_kprintf("font %s request id=%lu ticket=%lu result=%d\n",
+            kind == JOB_SELECT_SYSTEM ? "system-select" : "select",
+            (unsigned long)id, (unsigned long)(error == RT_EOK ? accepted_ticket : 0), (int)error);
     control_release();
     return error;
 }
 
 rt_err_t reading_font_select(uint32_t id, uint32_t *ticket) { return request_id(JOB_SELECT, id, ticket); }
+rt_err_t reading_font_select_system(uint32_t id, uint32_t *ticket) { return request_id(JOB_SELECT_SYSTEM, id, ticket); }
 bool reading_font_install_result(uint32_t *result)
 {
     uint32_t signature;
@@ -1456,24 +1518,25 @@ rt_err_t reading_font_install_pending(void)
 {
     reading_font_status_t status;
     reading_font_get_status(&status);
-    if (!status.ready || status.busy || !status.preferred) return -RT_EBUSY;
+    uint32_t pending = reading_font_system_pending();
+    if (!status.ready || status.busy || !pending) return -RT_EBUSY;
     reading_font_lease_t lease;
-    if (!reading_font_acquire(status.preferred,&lease)) return -RT_EIO;
+    if (!reading_font_acquire(pending,&lease)) return -RT_EIO;
     reading_font_info_t info;
     rt_err_t result=-RT_EINVAL;
-    if (lease.volume==STORAGE_SD && reading_font_get(status.preferred,&info)) {
+    if (lease.volume==STORAGE_SD && reading_font_get(pending,&info)) {
         rt_mutex_take(&control,RT_WAITING_FOREVER);
-        if (!fonts->status.busy && fonts->status.preferred==status.preferred) {
+        if (!fonts->status.busy && fonts->system_pending==pending) {
             /* Consume the pending choice before handing control to DFU.
              * DFU owns its durable request/recovery record from that point. */
-            fonts->record.preferred=0;
+            fonts->record.system_pending=0;
             if (persist(&fonts->record)) {
-                fonts->status.preferred=0;
+                fonts->system_pending=0;
                 result=epd_dfu_font_request(lease.path,lease.signature,info.name);
             } else result=-RT_EIO;
             /* A returned request did not reboot; allow the user to retry. */
-            fonts->record.preferred=status.preferred;
-            fonts->status.preferred=status.preferred;
+            fonts->record.system_pending=pending;
+            fonts->system_pending=pending;
             if (!persist(&fonts->record)) result=-RT_EIO;
         }
         control_release();
@@ -1706,15 +1769,16 @@ static int sys_font(int argc, char **argv)
         char *end;
         unsigned long id = strtoul(argv[2], &end, 10);
         if (!*argv[2] || *end || id > UINT32_MAX) return -RT_EINVAL;
-        result = reading_font_select((uint32_t)id, &ticket);
+        result = reading_font_select_system((uint32_t)id, &ticket);
     } else if (argc != 1) {
         rt_kprintf("sys_font [import /sdcard/path.ttf | select id | install]\n");
         return -RT_EINVAL;
     }
     reading_font_status_t status;
     reading_font_get_status(&status);
-    rt_kprintf("global_font active=%lu preferred=%lu ready=%u busy=%u phase=%u error=%d ticket=%lu request=%d\n",
-        (unsigned long)status.selected, (unsigned long)status.preferred, status.ready, status.busy,
+    rt_kprintf("global_font active=%lu reading=%lu system_pending=%lu ready=%u busy=%u phase=%u error=%d ticket=%lu request=%d\n",
+        (unsigned long)READING_FONT_BUILTIN, (unsigned long)status.selected,
+        (unsigned long)reading_font_system_pending(), status.ready, status.busy,
         status.phase, status.error, (unsigned long)ticket, result);
     reading_font_info_t *items = epd_app_alloc((READING_FONT_LIMIT+1)*sizeof(*items), EPD_APP_PSRAM);
     if (items) {

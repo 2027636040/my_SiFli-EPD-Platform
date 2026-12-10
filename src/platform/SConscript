@@ -1,11 +1,28 @@
 from building import *
 
 cwd = GetCurrentDir()
-src = Glob('*.c', exclude=['epd_svg.c'])
+src = Glob('*.c', exclude=['epd_svg.c', 'epd_audio_mp3ctrl.c'])
 group = DefineGroup('platform_memory', src, depend=['EPD_USE_LVGL'],
                     CPPPATH=[cwd],
-                    LINKFLAGS=['-Wl,--wrap=lv_thread_init'] +
+                    LINKFLAGS=['-Wl,--wrap=lv_thread_init'
+                               ',--wrap=rt_thread_init,--wrap=rt_thread_startup,--wrap=rt_thread_detach'
+                               ',--wrap=rt_thread_create,--wrap=rt_thread_delete,--wrap=rt_thread_exit'
+                               ',--wrap=rt_thread_control'
+                               ',--wrap=rt_object_init,--wrap=rt_object_allocate'] +
+                    (['-Wl,--wrap=rt_system_power_manager'] if GetDepend('RT_USING_PM') else []) +
                     (['-Wl,--wrap=lv_font_tiny_init'] if GetDepend('LV_USE_TINY_TTF') else []) +
+                    (['-Wl,--wrap=littlevgl2rtt_fps_init'] if GetDepend('LVGL_V9') else []) +
+                    (['-Wl,--wrap=dlmodule_symbol_find'] if GetDepend('RT_USING_MODULE') else []) +
+                    (['-Wl,--wrap=port_app_sche_task_create,--wrap=port_app_sche_task_del'
+                      ',--wrap=app_schedule_init'
+                      ',--wrap=gui_app_run,--wrap=gui_app_run_now,--wrap=gui_app_exit,--wrap=gui_app_run_by_intent'
+                      ',--wrap=gui_app_self_exit,--wrap=gui_app_cleanup,--wrap=gui_app_abort_trans_anim'
+                      ',--wrap=gui_app_cleanup_bg_apps,--wrap=gui_app_cleanup_now,--wrap=gui_app_exec_now'
+                      ',--wrap=gui_app_create_page_ext,--wrap=gui_app_create_page_for_app_ext'
+                      ',--wrap=gui_app_regist_msg_handler_ext,--wrap=gui_app_remove_page,--wrap=gui_app_refr_page'
+                      ',--wrap=gui_app_goback_to_page,--wrap=gui_app_goback,--wrap=gui_app_manual_goback_anim'
+                      ',--wrap=gui_app_fwk_suspend,--wrap=gui_app_fwk_resume']
+                     if GetDepend('GUI_APP_FRAMEWORK') else []) +
                     (['-Wl,--wrap=rt_sem_create,--wrap=rt_sem_delete,--wrap=rt_sem_take,--wrap=HAL_RCC_ReleaseACPU']
                      if GetDepend('EPD_COMPUTE_ACPU') else []))
 Return('group')

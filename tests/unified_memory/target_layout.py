@@ -29,7 +29,9 @@ def main():
                 ROOT / "src/platform"]
     flags = ["-std=c11", "-mcpu=cortex-m33", "-mthumb", "-mfpu=fpv5-sp-d16",
              "-mfloat-abi=hard", "-fshort-enums", "-ffunction-sections", "-fdata-sections",
-             "-Os", "-fstack-usage", "-DSOC_BF0_HCPU", "-DSF32LB57X", "-DHAVE_CCONFIG_H"]
+             "-Os", "-fstack-usage", "-DSOC_BF0_HCPU", "-DSF32LB57X", "-DHAVE_CCONFIG_H",
+             "-DRT_USING_MEMHEAP_OWNER=1", "-DRT_USING_THREAD_MEM_CONTEXT=1",
+             "-DRT_USING_MODULE_OBJECT_CONTEXT=1", "-DEPD_DEBUG_CONSOLE=1"]
     subprocess.run([str(args.cc), "-c", *flags, *["-I" + str(p) for p in includes],
                     str(ROOT / "src/platform/epd_memory_manager.c"), "-o", str(obj)], check=True)
     objdump = args.cc.with_name(args.cc.name.replace("gcc", "objdump"))
@@ -63,7 +65,7 @@ def main():
         source = build / ('memheap-arm-hooks-on.c' if hooks else 'memheap-arm-hooks-off.c')
         source.write_text('#include <rtconfig.h>\n' +
                           ('#undef RT_USING_HOOK\n' if not hooks else '') +
-                          '#include "' + (sdk / 'rtos/rtthread/src/memheap.c').as_posix() + '"\n')
+                          '#include "' + (ROOT / 'src/platform/epd_memheap.c').as_posix() + '"\n')
         heap_object = source.with_suffix('.o')
         subprocess.run([str(args.cc), '-c', *flags, *['-I'+str(p) for p in includes],
                         str(source), '-o', str(heap_object)], check=True)

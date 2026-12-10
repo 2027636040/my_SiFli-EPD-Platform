@@ -10,6 +10,7 @@
  *   - 单击、长按及页面分发由常驻输入层在 UI 线程处理。
  */
 #include "buttons.h"
+#include "boards/board_pm.h"
 
 #include "board.h"
 #include "button.h"
@@ -142,4 +143,12 @@ bool buttons_pressed(void)
 #else
     return false;
 #endif
+}
+
+bool buttons_press_tick(uint32_t *tick)
+{
+    rt_tick_t started = 0;
+    if (!tick || !board_pm_key_press_tick(&started)) return false;
+    *tick = (uint32_t)started;
+    return true;
 }

@@ -323,7 +323,7 @@ static void options_test(void)
     CHECK(ui_settings_index(UI_SETTING_TIMEOUT) == 2 && !writes && worker_count == 1);
     CHECK(!ui_settings_set(UI_SETTING_FONT_SIZE, 8));
     CHECK(!ui_settings_set(UI_SETTING_FULL_REFRESH, 9));
-    CHECK(ui_settings_index(UI_SETTING_FONT_SIZE) == 0);
+    CHECK(ui_settings_index(UI_SETTING_FONT_SIZE) == 1);
     for (unsigned i = 0; i < 8; ++i) {
         CHECK(ui_settings_set(UI_SETTING_FONT_SIZE, i)); settle(UI_SETTINGS_SAVE_OK);
         CHECK(stored(9) == 36 + i * 4);

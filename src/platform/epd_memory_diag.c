@@ -6,6 +6,7 @@
 #include "epd_resource.h"
 #include "app_background.h"
 #include "epd_input_test.h"
+#include "epd_rt_context_port.h"
 #include <rtthread.h>
 #include <string.h>
 
@@ -123,7 +124,7 @@ static const char *mem_block_batch(const void *key, uintptr_t *cursor,
                     sample->address = current + header;
                     sample->size = item->size;
                     sample->physical = (rt_uint32_t)(next - current);
-                    sample->owner = item->owner;
+                    sample->owner = epd_memheap_item_owner_get(item);
 #ifdef RT_USING_MEMTRACE
                     sample->ret_addr = item->ret_addr;
 #else

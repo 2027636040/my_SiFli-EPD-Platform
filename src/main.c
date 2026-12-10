@@ -230,6 +230,7 @@ int main(void)
     if (epd_power_init() != RT_EOK) return -RT_ERROR;
     board_pm_init();
     board_boot_low_battery_guard();
+    board_boot_power_key_guard();
     /* Allocate display buffers before starting the Bluetooth services. */
     rt_err_t ret = littlevgl2rtt_init("lcd");
     if (ret != RT_EOK)
@@ -321,6 +322,7 @@ int main(void)
         if (!epd_power_display_parked())
         {
             epd_refresh_update_orientation();
+            epd_ui_schedule_poll();
             lv_timer_handler();
         }
 #if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)

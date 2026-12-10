@@ -24,6 +24,10 @@ bool storage_card_io_available(void);
 /* A removed card invalidates its session before a replacement can be mounted. */
 uint32_t storage_card_session(void);
 bool storage_session_valid(storage_volume_t volume, uint32_t session);
+/* Like storage_session_valid(), but also true while an SD card is temporarily
+ * parked for system sleep (or resuming from sleep) with the same card intact.
+ * Never authorizes file I/O; use for session liveness checks only. */
+bool storage_session_preserved(storage_volume_t volume, uint32_t session);
 uint32_t storage_revision(void);
 bool storage_changing(void);
 /* Thread context. Pair lock/unlock on the same thread around raw filesystem

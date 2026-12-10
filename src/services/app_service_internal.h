@@ -42,6 +42,12 @@ void app_service_background_changed(epd_memory_owner_t owner);
  * Expired deadlines and unfinished batches return zero. Reading does not
  * consume a request or advance the batch cursor. */
 uint32_t app_service_ui_delay(uint32_t default_ms);
+/* Nonblocking snapshot: true when all registered background service workers
+ * are suspended without imminent timers or pending UI work. */
+bool app_service_workers_idle(void);
+/* One-shot notification when background service workers transition to idle.
+ * Returns true if still busy (callback armed), false if already idle. */
+bool app_service_arm_idle_notify(void (*cb)(void));
 bool app_service_flush(void);
 bool app_service_flush_for_tf_export(uint32_t release_id);
 bool app_service_stays_for_tf_export(const char *app_id, uint32_t release_id);

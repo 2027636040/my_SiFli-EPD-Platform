@@ -22,8 +22,68 @@
 #include <drivers/mmcsd_core.h>
 #include "sdcard_sdio_bridge.h"
 static struct rt_mmcsd_host *tf_host;
+static const struct rt_mmcsd_host_ops *sdk_tf_ops;
+static struct rt_mmcsd_host_ops board_tf_ops;
 static bool tf_clock_parked, tf_clock_eligible;
-static uint32_t tf_clock_parks;
+static uint32_t tf_clock_parks, tf_clock_resumes;
+
+static void board_tf_unpark_locked(bool *was_parked)
+{
+    bool parked = tf_clock_parked;
+    if (parked)
+    {
+        CLEAR_BIT(hwp_sdmmc2->CLKCR, SD_CLKCR_STOP_CLK);
+        tf_clock_parked = false;
+        ++tf_clock_resumes;
+    }
+    if (was_parked) *was_parked = parked;
+}
+
+void board_pm_tf_clock_ensure_running(void)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    bool was_parked = false;
+    board_tf_unpark_locked(&was_parked);
+    rt_hw_interrupt_enable(level);
+    /* Allow >= 8 SD clock cycles after un-gating before sending the next CMD. */
+    if (was_parked) HAL_Delay_us(20);
+}
+
+void board_pm_tf_clock_reset(void)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    tf_clock_parked = false;
+    rt_hw_interrupt_enable(level);
+}
+
+static void board_tf_request(struct rt_mmcsd_host *host, struct rt_mmcsd_req *req)
+{
+    board_pm_tf_clock_ensure_running();
+    sdk_tf_ops->request(host, req);
+}
+
+static void board_tf_set_iocfg(struct rt_mmcsd_host *host, struct rt_mmcsd_io_cfg *io_cfg)
+{
+    if (io_cfg && io_cfg->clock) board_pm_tf_clock_ensure_running();
+    else board_pm_tf_clock_reset();
+    sdk_tf_ops->set_iocfg(host, io_cfg);
+}
+
+static bool board_tf_attach_ops_locked(struct rt_mmcsd_host *host)
+{
+    if (!host || !host->ops || !host->ops->request || !host->ops->set_iocfg) return false;
+    if (host->ops == &board_tf_ops) return true;
+    if (sdk_tf_ops && sdk_tf_ops != host->ops) return false;
+    sdk_tf_ops = host->ops;
+    board_tf_ops = *sdk_tf_ops;
+    board_tf_ops.request = board_tf_request;
+    board_tf_ops.set_iocfg = board_tf_set_iocfg;
+    host->ops = &board_tf_ops;
+    return true;
+}
+#else
+void board_pm_tf_clock_ensure_running(void) {}
+void board_pm_tf_clock_reset(void) {}
 #endif
 
 /* low_power_init uses this weak SDK policy before board_pm_init runs.
@@ -42,9 +102,9 @@ static const pm_policy_t normal_policy[] = {{2, PM_SLEEP_MODE_LIGHT}};
 #endif
 static const pm_policy_t sleep_policy[] = {{30, PM_SLEEP_MODE_DEEP}};
 static bool initialized;
-static bool system_sleep, foreground_standby;
+static bool system_sleep, foreground_standby, touch_poll_standby;
 static bool deep_attempt;
-static uint32_t foreground_returns;
+static uint32_t foreground_returns, touch_poll_returns;
 static uint32_t deep_returns, timer_wakes, wake_bits;
 static uint32_t sd_clock_seen;
 static rt_tick_t sleep_started;
@@ -55,6 +115,24 @@ static struct rt_pin_ops board_pin_ops;
 static void (*key_irq_handler)(void *);
 static void *key_irq_args;
 static rt_uint32_t key_irq_mode;
+static volatile rt_tick_t key_press_tick;
+static volatile bool key_press_valid;
+
+static void record_key_edge(void)
+{
+    if (board_pm_key_pressed())
+    {
+        if (!key_press_valid)
+        {
+            key_press_tick = rt_tick_get();
+            key_press_valid = true;
+        }
+    }
+    else
+    {
+        key_press_valid = false;
+    }
+}
 
 static void board_key_irq(void *args)
 {
@@ -63,6 +141,7 @@ static void board_key_irq(void *args)
      * pulse must reach the coordinator before SDK debounce/ADC sampling.
      * Keep both edges: the coordinator consumes the whole wake gesture, and
      * the original handler still needs the release to finish its state. */
+    record_key_edge();
     (void)epd_power_key_wakeup();
     if (key_irq_handler) key_irq_handler(key_irq_args);
 }
@@ -103,7 +182,7 @@ static rt_err_t board_pin_detach_irq(struct rt_device *device, rt_int32_t pin)
         if (initialized)
         {
             rt_pm_policy_register(1, normal_policy);
-            system_sleep = foreground_standby = false;
+            system_sleep = foreground_standby = touch_poll_standby = false;
             /* Touch restoration can use I2C; defer it to the UI thread. */
             (void)epd_power_key_wakeup();
         }
@@ -115,14 +194,18 @@ static rt_err_t board_pin_detach_irq(struct rt_device *device, rt_int32_t pin)
 static void capture_key_wakeup(void)
 {
     if (initialized && (HAL_HPAON_GET_WSR() & key_wsr_mask))
+    {
+        record_key_edge();
         (void)epd_power_key_wakeup();
+    }
 }
 
 static void board_pm_notify(uint8_t event, uint8_t mode, void *data)
 {
     (void)data;
     bool entering = event == RT_PM_ENTER_SLEEP;
-    deep_attempt = entering && (system_sleep || foreground_standby) && mode == PM_SLEEP_MODE_DEEP;
+    deep_attempt = entering && (system_sleep || foreground_standby || touch_poll_standby) &&
+                   mode == PM_SLEEP_MODE_DEEP;
 #if defined(BSP_USING_SDMMC2) && defined(PKG_USING_EPD_SDCARD)
     tf_clock_eligible = entering && (mode == PM_SLEEP_MODE_LIGHT || mode == PM_SLEEP_MODE_DEEP);
 #endif
@@ -143,14 +226,19 @@ void BSP_PowerDownCustom(int coreid, bool is_deep_sleep)
     if (coreid != CORE_ID_HCPU) return;
 #if defined(BSP_USING_SDMMC2) && defined(PKG_USING_EPD_SDCARD)
     if (tf_clock_eligible && !tf_host) tf_host = sdcard_sdio_find(EPD_SDCARD_DEVICE_NAME);
-    /* Keep a mounted card powered. DAT0 low can mean internal programming
-     * even after the host is no longer transferring data. */
+    /* Keep a mounted card powered while parking SD2_CLK on demand. Only park
+     * after chaining host->ops so the next SD transaction restores SD2_CLK
+     * before issuing a command; waking the MCU without TF I/O keeps the clock
+     * stopped so the card stays in low-power sleep instead of burning ~7 mA.
+     * DAT0 low can mean internal programming even after host transfer ends. */
     if (tf_clock_eligible && tf_host && !tf_host->bus_lock.owner &&
+        tf_host->io_cfg.power_mode != MMCSD_POWER_OFF && tf_host->io_cfg.clock != 0 &&
         sdcard_sdio_state(tf_host) == SDCARD_SDIO_DONE &&
         tf_host->card && tf_host->card->card_type == CARD_TYPE_SD &&
         !(hwp_sdmmc2->SR & (SD_SR_CMD_BUSY | SD_SR_DATA_BUSY)) &&
         HAL_GPIO_ReadPin(hwp_gpio1, 49) == GPIO_PIN_SET &&
-        !(hwp_sdmmc2->CLKCR & SD_CLKCR_STOP_CLK))
+        !(hwp_sdmmc2->CLKCR & SD_CLKCR_STOP_CLK) &&
+        board_tf_attach_ops_locked(tf_host))
     {
         SET_BIT(hwp_sdmmc2->CLKCR, SD_CLKCR_STOP_CLK);
         tf_clock_parked = (hwp_sdmmc2->CLKCR & SD_CLKCR_STOP_CLK) != 0;
@@ -169,17 +257,13 @@ void BSP_PowerDownCustom(int coreid, bool is_deep_sleep)
 void BSP_PowerUpCustom(bool is_deep_sleep)
 {
     (void)is_deep_sleep;
-#if defined(BSP_USING_SDMMC2) && defined(PKG_USING_EPD_SDCARD)
-    if (tf_clock_parked)
-    {
-        CLEAR_BIT(hwp_sdmmc2->CLKCR, SD_CLKCR_STOP_CLK);
-        tf_clock_parked = false;
-    }
-#endif
+    /* SDMMC2 clock stays parked on MCU wake until an actual TF command runs
+     * via board_tf_request/board_tf_set_iocfg -> board_pm_tf_clock_ensure_running. */
     if (!deep_attempt) return;
-    if (foreground_standby)
+    if (foreground_standby || touch_poll_standby)
     {
-        ++foreground_returns;
+        if (touch_poll_standby) ++touch_poll_returns;
+        else ++foreground_returns;
         return;
     }
     uint32_t source = HAL_HPAON_GET_WSR();
@@ -237,11 +321,44 @@ bool board_pm_available(void)
     return initialized && key_irq_handler != RT_NULL;
 }
 
+bool board_pm_touch_poll_standby_enabled(void)
+{
+#ifdef EPD_TEST_DEBUG
+    return false;
+#else
+    return initialized;
+#endif
+}
+
+void board_pm_panel_sleep(void)
+{
+    epd_panel_sleep();
+}
+
+bool board_pm_panel_clock_owned(void)
+{
+    return epd_panel_clock_owned();
+}
+
+uint32_t board_pm_non_aon_snapshot(void)
+{
+    uint32_t bits = 0;
+#ifdef EPD_USB_DETECT_PIN
+    if (rt_pin_read(EPD_USB_DETECT_PIN) == PIN_HIGH) bits |= 1u;
+#else
+    if (rt_pin_read(6) == PIN_HIGH) bits |= 1u;
+#endif
+#ifdef EPD_SDCARD_DETECT_PIN
+    if (rt_pin_read(EPD_SDCARD_DETECT_PIN) == PIN_HIGH) bits |= 2u;
+#endif
+    return bits;
+}
+
 bool board_pm_set_foreground_standby(bool enabled)
 {
     if (!initialized) return false;
     rt_base_t level = rt_hw_interrupt_disable();
-    if (!system_sleep)
+    if (!system_sleep && !touch_poll_standby)
     {
         /* PA02 is not an AON wake pin. Do not select DEEP with live touch. */
         bool allowed = enabled && key_irq_handler && bsp_touch_disabled() &&
@@ -257,6 +374,31 @@ bool board_pm_set_foreground_standby(bool enabled)
         }
     }
     bool active = foreground_standby;
+    rt_hw_interrupt_enable(level);
+    return active;
+}
+
+bool board_pm_set_touch_poll_standby(bool enabled)
+{
+    if (!initialized) return false;
+    rt_base_t level = rt_hw_interrupt_disable();
+    if (!system_sleep && !foreground_standby)
+    {
+        bool allowed = enabled && key_irq_handler &&
+                       board_pm_touch_poll_standby_enabled() &&
+                       bsp_touch_ft5446_in_poll_standby() &&
+                       !board_pm_key_pressed() && !(HAL_HPAON_GET_WSR() & key_wsr_mask);
+#ifdef BSP_USING_SDMMC1
+        allowed = allowed && rt_pin_read(8) == PIN_LOW;
+#endif
+        if (touch_poll_standby != allowed)
+        {
+            touch_poll_standby = allowed;
+            if (allowed) epd_panel_sleep();
+            rt_pm_policy_register(1, allowed ? sleep_policy : normal_policy);
+        }
+    }
+    bool active = touch_poll_standby;
     rt_hw_interrupt_enable(level);
     return active;
 }
@@ -295,7 +437,7 @@ bool board_pm_exit_sleep_for_shutdown(void)
     if (!initialized) return false;
     rt_base_t level = rt_hw_interrupt_disable();
     rt_pm_policy_register(1, normal_policy);
-    system_sleep = foreground_standby = false;
+    system_sleep = foreground_standby = touch_poll_standby = false;
     rt_hw_interrupt_enable(level);
     return true;
 }
@@ -314,7 +456,7 @@ bool board_pm_set_system_sleep(bool enabled)
     {
         bool report = system_sleep;
         rt_pm_policy_register(1, normal_policy);
-        system_sleep = foreground_standby = false;
+        system_sleep = foreground_standby = touch_poll_standby = false;
         rt_hw_interrupt_enable(level);
         if (report)
             rt_kprintf("sleep: ticks=%u deep_returns=%u lptim1=%u wake_bits=0x%x sd_clk_seen=0x%x\n",
@@ -348,7 +490,7 @@ bool board_pm_set_system_sleep(bool enabled)
         epd_panel_sleep();
         deep_returns = timer_wakes = wake_bits = sd_clock_seen = 0;
         sleep_started = rt_tick_get();
-        foreground_standby = false;
+        foreground_standby = touch_poll_standby = false;
         system_sleep = true;
         rt_pm_policy_register(1, sleep_policy);
     }
@@ -362,9 +504,11 @@ static void epd_pm_stats(void)
 {
     rt_base_t level = rt_hw_interrupt_disable();
     uint32_t foreground = foreground_returns;
-    unsigned tf = 0, wifi_stop = 0;
+    uint32_t touch_poll = touch_poll_returns;
+    unsigned tf = 0, tf_res = 0, wifi_stop = 0;
 #if defined(BSP_USING_SDMMC2) && defined(PKG_USING_EPD_SDCARD)
     tf = tf_clock_parks;
+    tf_res = tf_clock_resumes;
 #endif
 #ifdef BSP_USING_SDMMC1
     wifi_stop = (hwp_sdmmc1->CLKCR & SD_CLKCR_STOP_CLK) != 0;
@@ -372,10 +516,11 @@ static void epd_pm_stats(void)
     unsigned touch_disabled = bsp_touch_disabled();
     unsigned touch_supply = rt_pin_read(5) == PIN_HIGH;
     rt_hw_interrupt_enable(level);
-    rt_kprintf("epd_pm %lu %u %u %u %u\n", (unsigned long)foreground,
-               tf, wifi_stop, touch_disabled, touch_supply);
+    rt_kprintf("epd_pm %lu %lu %u/%u %u %u %u\n",
+               (unsigned long)foreground, (unsigned long)touch_poll,
+               tf, tf_res, wifi_stop, touch_disabled, touch_supply);
 }
-MSH_CMD_EXPORT(epd_pm_stats, DEEP TF SD1 touch_disabled touch_rail);
+MSH_CMD_EXPORT(epd_pm_stats, DEEP touch_poll TF SD1 touch_disabled touch_rail);
 
 #ifdef EPD_TEST_DEBUG
 static void epd_touch_test(int argc, char **argv)
@@ -404,6 +549,13 @@ bool board_pm_available(void) { return false; }
 bool board_pm_set_system_sleep(bool enabled) { return !enabled; }
 bool board_pm_exit_sleep_for_shutdown(void) { return true; }
 bool board_pm_set_foreground_standby(bool enabled) { (void)enabled; return false; }
+bool board_pm_set_touch_poll_standby(bool enabled) { (void)enabled; return false; }
+bool board_pm_touch_poll_standby_enabled(void) { return false; }
+void board_pm_panel_sleep(void) {}
+bool board_pm_panel_clock_owned(void) { return false; }
+uint32_t board_pm_non_aon_snapshot(void) { return 0; }
+void board_pm_tf_clock_ensure_running(void) {}
+void board_pm_tf_clock_reset(void) {}
 rt_err_t board_pm_touch_resume_result(void) { return RT_EOK; }
 bool board_pm_display_idle(void) { return false; }
 bool board_pm_display_succeeded(void) { return false; }
@@ -414,6 +566,21 @@ bool board_pm_key_pressed(void)
 #ifdef BSP_KEY1_PIN
     return rt_pin_read(BSP_KEY1_PIN) != 0;
 #else
+    return false;
+#endif
+}
+
+bool board_pm_key_press_tick(rt_tick_t *tick)
+{
+#if defined(BSP_USING_PM) && defined(PM_DEEP_ENABLE)
+    if (!tick) return false;
+    rt_base_t level = rt_hw_interrupt_disable();
+    bool valid = key_press_valid;
+    if (valid) *tick = key_press_tick;
+    rt_hw_interrupt_enable(level);
+    return valid;
+#else
+    (void)tick;
     return false;
 #endif
 }

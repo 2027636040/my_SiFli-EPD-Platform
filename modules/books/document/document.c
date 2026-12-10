@@ -147,7 +147,7 @@ struct document {
 #endif
     bool nearby_requested, work_nearby;
     uint32_t work_revision;
-    bool work_deferred, work_foreground, foreground;
+    bool work_deferred, work_foreground, work_admitted, work_suspended, foreground;
     bookshelf_item_t file;
     document_source_t source;
     char app_id[64], directory[STORAGE_PATH_MAX], identity[BOOKSHELF_PATH_MAX];
@@ -186,7 +186,7 @@ struct document {
     uint32_t body_start, body_end, body_publication, nav_cursor, source_revision, source_volume_revision;
     unsigned nav_state;
     int nav_result;
-    bool body_first, first_body, nav_requested, nav_pausing, nav_deferred, target_required;
+    bool body_first, first_body, source_pinned, nav_requested, nav_pausing, nav_deferred, target_required;
     bool nav_admission_retried, body_admission_retried;
     uint32_t target_record, target_byte;
     unsigned owners;
@@ -518,6 +518,25 @@ static bool media_valid(const char *path, uint32_t generation)
         (strcmp(storage_path_root(path), STORAGE_SD_ROOT) ||
          (generation == storage_card_session() && !storage_changing()));
 }
+/* Session liveness across system sleep: a card parked for sleep retains its
+ * session while DFS is temporarily unmounted, so open documents must not be
+ * cancelled until the card is genuinely removed, swapped, exported, or faulted.
+ * Actual filesystem I/O still uses media_valid() / storage_path_available(). */
+static bool media_session_valid(const char *path, uint32_t generation)
+{
+    if (!path[0]) return true;
+    if (strcmp(storage_path_root(path), STORAGE_SD_ROOT))
+        return storage_path_available(path);
+    return storage_session_preserved(STORAGE_SD, generation) && !storage_changing();
+}
+static void document_source_unpin(document_t *d)
+{
+    if (d && d->source_pinned)
+    {
+        storage_path_unpin(d->file.path);
+        d->source_pinned = false;
+    }
+}
 /* A stable volume cannot have changed its source path. Keep media and user
  * cancellation checks live; only reuse the successful path-token comparison. */
 static bool source_unchanged(document_t *d)
@@ -542,11 +561,11 @@ static bool cancelled(void *user)
     if (d->cancelled || (worker_service && epd_service_cancelled(worker_service)) ||
         !source_unchanged(d) ||
         (d->source.cancelled && d->source.cancelled(d->source.user)) ||
-        !media_valid(d->file.path, d->generation) ||
-        (d->source.external && !media_valid(d->directory, d->cache_generation))) return true;
+        !media_session_valid(d->file.path, d->generation) ||
+        (d->source.external && !media_session_valid(d->directory, d->cache_generation))) return true;
     /* Read the cache path and its media session as one publication. */
     rt_base_t key = rt_hw_interrupt_disable();
-    bool valid = media_valid(d->cache, d->cache_generation);
+    bool valid = media_session_valid(d->cache, d->cache_generation);
     rt_hw_interrupt_enable(key);
     return !valid;
 }
@@ -650,7 +669,7 @@ static bool document_work_start(document_t *d, bool foreground)
     epd_activity_work_t *work = document_activity_new(foreground, peak);
     if (!work) return false;
     key = rt_hw_interrupt_disable();
-    if (!d->work) { d->work = work; d->work_foreground = foreground; d->work_nearby = false; work = NULL; }
+    if (!d->work) { d->work = work; d->work_foreground = foreground; d->work_nearby = false; d->work_admitted = false; d->work_suspended = false; work = NULL; }
     rt_hw_interrupt_enable(key);
     epd_activity_work_close(work);
     return true;
@@ -723,17 +742,28 @@ void document_nearby_request(document_t *d, uint64_t demand, uint64_t parent)
 }
 static void document_work_handoff(document_t *d, bool foreground, bool cleanup)
 {
+    epd_activity_work_t *probe = NULL;
     rt_base_t key = rt_hw_interrupt_disable();
+    if (d->work && (d->work_admitted || d->work_suspended) && epd_activity_work_retain(d->work))
+        probe = d->work;
+    rt_hw_interrupt_enable(key);
+    bool stale_dead = probe && epd_activity_work_ready(probe) < 0;
+    epd_activity_work_close(probe);
+
+    key = rt_hw_interrupt_disable();
     epd_activity_work_t *pending = d->nearby_pending; d->nearby_pending = NULL;
     epd_activity_work_t *old = NULL;
     bool nearby = !foreground && !cleanup && d->nearby_requested;
     if (d->work && ((foreground && !d->work_foreground) ||
-        (d->work_nearby && !nearby) || (nearby && pending))) {
+        (d->work_nearby && !nearby) || (nearby && pending) ||
+        (stale_dead && d->work == probe))) {
         old = d->work; d->work = NULL;
+        d->work_admitted = d->work_suspended = false;
     }
     if (nearby && pending) {
         d->work = pending; pending = NULL;
         d->work_foreground = false; d->work_nearby = true;
+        d->work_admitted = d->work_suspended = false;
     }
     rt_hw_interrupt_enable(key);
     if (old) document_input_close(d);
@@ -2749,6 +2779,11 @@ bool document_worker_step(epd_service_t *service)
             }
             if (admission > 0)
                 activity_entered = epd_activity_work_enter(activity, &activity_guard);
+            if (activity_entered) {
+                key = rt_hw_interrupt_disable();
+                if (d->work == activity) d->work_admitted = true;
+                rt_hw_interrupt_enable(key);
+            }
 #if defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED
             document_trace_restore(d, !admission ? DOC_RESTORE_WAIT :
                 activity_entered ? DOC_RESTORE_ENTER : DOC_RESTORE_REJECT,
@@ -2759,17 +2794,18 @@ bool document_worker_step(epd_service_t *service)
         if (!activity_entered) {
             key = rt_hw_interrupt_disable();
             epd_activity_work_t *failed = d->work; d->work = NULL;
+            d->work_admitted = d->work_suspended = false;
             bool superseded_request = d->work_revision != work_revision || document_work_required(d) != required;
             /* A visible prefix can finish converting under a new optional
              * activity if the original foreground admission is rejected. */
             bool rebind_optional = failed && d->work_foreground && !required && d->converting;
             rt_hw_interrupt_enable(key);
 #if defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED
-            if (!superseded_request && d->converting) {
+            if (!superseded_request && (d->converting || required)) {
                 epd_resource_activity_snapshot_t snapshot = {0};
                 int observed = epd_resource_activity_get(epd_activity_work_activity(failed), &snapshot);
-                rt_kprintf("[document] convert_admission_failed id=%lu required=%u rebind=%u started=%u admission=%d activity=%d state=%u reason=%d credit=%lu end=%lu\n",
-                    (unsigned long)d->serial, required, rebind_optional, started, admission, observed, (unsigned)snapshot.state,
+                rt_kprintf("[document] convert_admission_failed id=%lu conv=%u required=%u rebind=%u started=%u admission=%d activity=%d state=%u reason=%d credit=%lu end=%lu\n",
+                    (unsigned long)d->serial, (unsigned)d->converting, required, rebind_optional, started, admission, observed, (unsigned)snapshot.state,
                     snapshot.reason, (unsigned long)snapshot.credit, (unsigned long)d->status.end);
             }
 #endif
@@ -2866,6 +2902,7 @@ bool document_worker_step(epd_service_t *service)
     bool nearby_idle = d->stopped && nearby_live && activity_entered && !cancelled(d);
     if ((d->stopped && d->work_revision == work_revision && !nearby_live) || cancelled(d)) {
         finished = d->work; d->work = NULL;
+        d->work_admitted = d->work_suspended = false;
     }
     bool cleanup_done = d->cleanup_done;
     rt_hw_interrupt_enable(key);
@@ -2923,6 +2960,7 @@ void document_worker_shutdown(void)
         d->cache_touch = false;
         epd_activity_work_t *work = d->work, *index = d->index_work, *nearby = d->nearby_pending;
         d->work = d->index_work = d->nearby_pending = NULL;
+        d->work_admitted = d->work_suspended = false;
         d->nearby_requested = false;
         d->stopped = true;
         worker_document = NULL;
@@ -3137,7 +3175,11 @@ static document_t *document_open_at_internal(const bookshelf_item_t *file, const
     d->segmented = segmented; d->requested = wanted; d->full_source = full_source;
     d->body_first = file->format == BOOK_FORMAT_EPUB;
     d->first_body = d->body_first && !(anchor && anchor->unit == BOOK_DOCUMENT_SOURCE_BODY_UTF8);
-    if (d->body_first) { d->nav_state = DOCUMENT_NAV_PENDING; d->source_revision = storage_path_revision(file->path); }
+    if (d->body_first) {
+        d->nav_state = DOCUMENT_NAV_PENDING;
+        d->source_pinned = storage_path_pin(d->file.path);
+        d->source_revision = storage_path_revision(d->file.path);
+    }
     d->chapter = wanted.chapter; d->source_total = file->format == BOOK_FORMAT_TXT ? file->size : 0;
     d->format = (document_format_t)file->format;
     d->generation = storage_card_session();
@@ -3147,7 +3189,7 @@ static document_t *document_open_at_internal(const bookshelf_item_t *file, const
         key = rt_hw_interrupt_disable(); spare = toc_acquire_locked(d); rt_hw_interrupt_enable(key);
         if (!spare) {
             spare = allocate(sizeof(*spare));
-            if (!spare) { epd_app_free(d); open_error = READER_ERROR_SESSION_MEMORY;
+            if (!spare) { document_source_unpin(d); epd_app_free(d); open_error = READER_ERROR_SESSION_MEMORY;
                 snprintf(error, size, "目录上下文内存不足"); return NULL; }
             memset(spare, 0, sizeof(*spare)); spare->references = 1; spare->bytes = sizeof(*spare);
         }
@@ -3170,6 +3212,7 @@ static document_t *document_open_at_internal(const bookshelf_item_t *file, const
     toc_release(spare);
     if (existing || stopping)
     {
+        document_source_unpin(d);
         epd_app_free(d);
         if (stopping) { open_error = READER_ERROR_STOPPING; snprintf(error, size, "阅读服务正在停止"); }
         else wake_worker();
@@ -3197,7 +3240,7 @@ document_t *document_reopen_at(document_t *d, const document_anchor_t *anchor)
         /* Allow transparently reopening a chapter whose conversion was preempted
          * by navigation, provided storage and the service are still valid. */
         if (!d->preempted || (worker_service && epd_service_cancelled(worker_service)) ||
-            !source_unchanged(d) || !media_valid(d->file.path, d->generation))
+            !source_unchanged(d) || !media_session_valid(d->file.path, d->generation))
             return NULL;
     }
     char error[96];
@@ -3208,7 +3251,7 @@ bool document_preempted(document_t *d)
 {
     if (!d || d->source.external || !d->preempted) return false;
     if ((worker_service && epd_service_cancelled(worker_service)) ||
-        !source_unchanged(d) || !media_valid(d->file.path, d->generation))
+        !source_unchanged(d) || !media_session_valid(d->file.path, d->generation))
         return false;
     return true;
 }
@@ -3425,6 +3468,7 @@ void document_service_process(void)
             epd_app_free(d->cover.memory);
             epd_activity_work_close(d->work); epd_activity_work_close(d->index_work);
             epd_activity_work_close(d->nearby_pending);
+            document_source_unpin(d);
             epd_app_free(d);
         }
         d = next;
@@ -3462,6 +3506,7 @@ static void cleanup_work(document_t *d)
     while (d->locations) { document_location_t *n = d->locations; d->locations = n->next; epd_app_free(n); }
     while (d->parts) { document_part_t *n = d->parts; d->parts = n->next; epd_app_free(n); }
     toc_release(d->toc_context); d->toc_context = NULL;
+    document_source_unpin(d);
 #if !defined(BUILD_DLMODULE) || (defined(EPD_DEBUG_CONSOLE) && EPD_DEBUG_CONSOLE) || (defined(EPD_INPUT_TEST_ENABLED) && EPD_INPUT_TEST_ENABLED)
     rt_kprintf("[document] cleanup_done id=%lu elapsed_ms=%u\n",
                (unsigned long)d->serial, elapsed_ms(d->opened_at));
@@ -4053,6 +4098,7 @@ void document_prefetch_enable(document_t *d, bool enabled)
         d->prefetch_enabled = enabled;
         d->demand_controlled = true;
         d->suspend_seen = suspended;
+        if (suspended && d->work) d->work_suspended = true;
         d->adjacent_pending = enabled;
         d->stopped = false;
     }

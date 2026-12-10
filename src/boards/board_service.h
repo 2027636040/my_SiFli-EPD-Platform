@@ -28,6 +28,16 @@ void board_power_up(void);
 void board_boot_low_battery_guard(void);
 
 /**
+ * @brief Early boot 5-second power-key hold guard before EPD/LVGL init.
+ *
+ * When waking from Hibernate/Shutdown via the shared PA34 key line, verifies
+ * via ADC that KEY1 (Power) is held continuously for 5 seconds; accidental
+ * taps, early releases, or KEY2/KEY3 wakes return directly to Hibernate.
+ * Software restarts, DFU reboots, watchdog resets, and cold POR bypass it.
+ */
+void board_boot_power_key_guard(void);
+
+/**
  * @brief Mount internal Flash at /flash and start asynchronous SD card management.
  */
 void board_start_filesystem(void);

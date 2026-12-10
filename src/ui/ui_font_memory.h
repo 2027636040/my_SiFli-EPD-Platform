@@ -39,6 +39,46 @@ static inline bool ui_font_memory_begin(epd_memory_recovery_t *state, size_t phy
     return epd_memory_recovery_begin(state, backend, physical, false) == EPD_MEMORY_RECOVERY_READY;
 }
 
+static inline epd_memory_owner_t ui_font_owner_retain(void)
+{
+    epd_memory_owner_t caller = epd_memory_owner_current();
+    if (caller == EPD_MEMORY_OWNER_SYSTEM || caller == EPD_MEMORY_OWNER_INVALID)
+        return EPD_MEMORY_OWNER_SYSTEM;
+    epd_memory_owner_snapshot_t st;
+    epd_memory_owner_t target = caller;
+    if (epd_memory_owner_get(caller, &st) &&
+        st.account != EPD_MEMORY_OWNER_INVALID &&
+        st.account != EPD_MEMORY_OWNER_SYSTEM)
+        target = st.account;
+    return epd_memory_owner_retain_trusted(target) ? target : EPD_MEMORY_OWNER_SYSTEM;
+}
+
+static inline bool ui_font_owner_is_open(epd_memory_owner_t owner)
+{
+    if (owner == EPD_MEMORY_OWNER_SYSTEM || owner == EPD_MEMORY_OWNER_INVALID)
+        return true;
+    epd_memory_owner_snapshot_t st;
+    return epd_memory_owner_get(owner, &st) && !st.closed;
+}
+
+static inline bool ui_font_memory_begin_for(epd_memory_owner_t owner,
+                                            epd_memory_recovery_t *state, size_t physical)
+{
+    epd_memory_owner_t previous = EPD_MEMORY_OWNER_INVALID;
+    if (owner != EPD_MEMORY_OWNER_INVALID && owner != EPD_MEMORY_OWNER_SYSTEM &&
+        epd_memory_credit_current() == EPD_MEMORY_OWNER_INVALID &&
+        epd_memory_owner_current() == EPD_MEMORY_OWNER_SYSTEM)
+    {
+        if (!ui_font_owner_is_open(owner)) return false;
+        previous = epd_memory_owner_enter_trusted(owner);
+        if (previous == EPD_MEMORY_OWNER_INVALID) return false;
+    }
+    bool ready = ui_font_memory_begin(state, physical);
+    if (previous != EPD_MEMORY_OWNER_INVALID)
+        epd_memory_owner_leave_trusted(previous);
+    return ready;
+}
+
 static inline void ui_font_memory_result(epd_memory_recovery_t *state, bool allocated)
 {
     if (allocated) memset(state, 0, sizeof(*state));

@@ -5,6 +5,9 @@
 #include "epd_memory_manager.h"
 #include "app_memory_pressure.h"
 #include <rtthread.h>
+#ifndef EPD_MEMORY_HOST
+#include "epd_rt_context_port.h"
+#endif
 #include <rthw.h>
 #include <string.h>
 #include "mem_map.h"
@@ -222,12 +225,17 @@ epd_memory_result_t epd_memory_block_get(const void *ptr, epd_memory_block_snaps
     item = (const struct rt_memheap_item *)((const unsigned char *)ptr - header_size);
     heap = item->pool_ptr;
     if (rt_sem_take(&heap->lock, 0) != RT_EOK) return EPD_MEMORY_BUSY;
-    valid = epd_memory_backend_find(heap, &result.backend) && epd_memory_owner_get(item->owner, &owner);
-    if (valid) {
-        result.owner = item->owner;
-        result.account = owner.account;
-        result.size = item->size;
-        result.physical = (size_t)((const unsigned char *)item->next - (const unsigned char *)item);
+    {
+        rt_uint32_t item_owner = epd_memheap_item_owner_get(item);
+        valid = epd_memheap_item_is_used(item) &&
+                epd_memory_backend_find(heap, &result.backend) &&
+                epd_memory_owner_get(item_owner, &owner);
+        if (valid) {
+            result.owner = item_owner;
+            result.account = owner.account;
+            result.size = item->size;
+            result.physical = (size_t)((const unsigned char *)item->next - (const unsigned char *)item);
+        }
     }
     rt_sem_release(&heap->lock);
     if (!valid) return EPD_MEMORY_INVALID;
@@ -478,10 +486,10 @@ void rt_thread_mem_context_changed(rt_thread_t thread,
                                   rt_uint32_t old_context, rt_uint32_t new_context)
 {
     (void)reason;
-    /* SDK holds its interrupt guard. Acquire first: same-account switches and
+    /* Platform holds its interrupt guard. Acquire first: same-account switches and
      * inherited contexts must never expose a zero-reference reuse window. */
     if (!epd_memory_owner_retain_trusted(new_context) && thread)
-        thread->mem_context = EPD_MEMORY_OWNER_INVALID;
+        epd_thread_mem_context_force_set_locked(thread, EPD_MEMORY_OWNER_INVALID);
     if (old_context != EPD_MEMORY_OWNER_INVALID) epd_memory_owner_release_trusted(old_context);
 }
 #endif

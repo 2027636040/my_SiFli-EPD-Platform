@@ -1,12 +1,21 @@
 #include "app_memory.h"
 #include "gui_app_context.h"
 #include "epd_memory_manager.h"
+#ifndef EPD_MEMORY_HOST
+#include "epd_rt_context_port.h"
+#if !defined(RT_USING_MEMHEAP_OWNER) || !defined(RT_USING_THREAD_MEM_CONTEXT) || !defined(RT_USING_MODULE_OBJECT_CONTEXT)
+#error "Platform isolation requires RT_USING_MEMHEAP_OWNER, RT_USING_THREAD_MEM_CONTEXT, and RT_USING_MODULE_OBJECT_CONTEXT"
+#endif
+#endif
 #include "epd_json.h"
 #include "lvgl.h"
 #include "src/draw/lv_draw_buf_private.h"
 #include <mem_section.h>
 #include <rthw.h>
 #include <string.h>
+#if !defined(EPD_MEMORY_HOST) && defined(RT_USING_DFS)
+#include <dfs.h>
+#endif
 
 static app_memory_load_watch_t *load_watch;
 
@@ -89,6 +98,32 @@ epd_memory_result_t app_memory_init(void)
     if (result != EPD_MEMORY_OK) return result;
 #endif
     epd_json_init();
+#if !defined(EPD_MEMORY_HOST) && defined(RT_USING_DFS)
+    /* Pre-allocate the global DFS FD pointer table to DFS_FD_MAX under SYSTEM
+     * context so runtime open() inside dynamic apps never grows _fdtab.fds. */
+    {
+        struct dfs_fdtable *fdt = dfs_fdtable_get();
+        if (fdt && fdt->maxfd < DFS_FD_MAX)
+        {
+            epd_memory_owner_t prev = epd_memory_owner_enter_trusted(EPD_MEMORY_OWNER_SYSTEM);
+            dfs_lock();
+            if (fdt->maxfd < DFS_FD_MAX)
+            {
+                struct dfs_fd **fds = rt_realloc(fdt->fds, (size_t)DFS_FD_MAX * sizeof(struct dfs_fd *));
+                if (fds)
+                {
+                    memset(&fds[fdt->maxfd], 0,
+                           (size_t)(DFS_FD_MAX - fdt->maxfd) * sizeof(struct dfs_fd *));
+                    fdt->fds = fds;
+                    fdt->maxfd = DFS_FD_MAX;
+                }
+            }
+            dfs_unlock();
+            if (prev != EPD_MEMORY_OWNER_INVALID)
+                epd_memory_owner_leave_trusted(prev);
+        }
+    }
+#endif
 #ifdef TINY_TTF_CACHE_IN_APP_PSRAM
     /* Preserve the display port's alignment and cache writeback callbacks. */
     font_cache_handlers = *lv_draw_buf_get_font_handlers();

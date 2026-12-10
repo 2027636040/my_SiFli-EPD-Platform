@@ -24,6 +24,14 @@ void epd_memory_owner_leave(epd_memory_owner_t owner) { resource_owner = owner; 
 epd_memory_owner_t epd_memory_owner_enter_trusted(epd_memory_owner_t owner)
 { epd_memory_owner_t old = resource_owner; resource_owner = owner; return old; }
 void epd_memory_owner_leave_trusted(epd_memory_owner_t owner) { resource_owner = owner; }
+bool epd_memory_owner_retain_trusted(epd_memory_owner_t owner) { return owner != EPD_MEMORY_OWNER_INVALID; }
+void epd_memory_owner_release_trusted(epd_memory_owner_t owner) { (void)owner; }
+bool epd_memory_owner_get(epd_memory_owner_t owner, epd_memory_owner_snapshot_t *out)
+{
+    if (owner == EPD_MEMORY_OWNER_INVALID) return false;
+    if (out) { memset(out, 0, sizeof(*out)); out->owner = owner; out->account = owner; }
+    return true;
+}
 static epd_memory_owner_t manager_enter(void *ctx, epd_memory_owner_t owner)
 { (void)ctx; assert(!resource_lock_depth); return epd_memory_owner_enter_trusted(owner); }
 static void manager_leave(void *ctx, epd_memory_owner_t owner) { (void)ctx; epd_memory_owner_leave(owner); }

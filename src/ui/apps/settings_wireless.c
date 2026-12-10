@@ -486,6 +486,7 @@ void settings_wireless_resume(void)
 {
     wireless_page_t *view = wireless_page();
     if (!view || !view->list || current->popup) return;
+    if (!is_wifi()) btpan_set_discoverable(true);
     read_snapshot(view);
     rt_err_t scan_error;
     entry_scan(view, &scan_error);
@@ -845,11 +846,22 @@ ui_settings_list_t *settings_wireless_list(void)
     return view && !view->editing ? view->list : NULL;
 }
 
+void settings_wireless_pause(void)
+{
+    wireless_page_t *view = wireless_page();
+    if (!view) return;
+    if (!is_wifi()) btpan_set_discoverable(false);
+}
+
 void settings_wireless_stop(void)
 {
     wireless_page_t *view = wireless_page();
     if (!view) return;
-    if (!is_wifi() && view->bluetooth.scanning) btpan_cancel_scan();
+    if (!is_wifi())
+    {
+        btpan_set_discoverable(false);
+        if (view->bluetooth.scanning) btpan_cancel_scan();
+    }
     if (view->list) ui_settings_list_destroy(view->list);
     if (view->editor) lv_textarea_set_text(view->input, "");
     lv_obj_delete(view->root);

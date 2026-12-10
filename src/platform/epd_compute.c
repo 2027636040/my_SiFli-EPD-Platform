@@ -71,6 +71,25 @@ enum { DISPATCHER_STACK_SIZE = 2048 };
 static epd_compute_session_t active, queue_head, queue_tail, running;
 static epd_compute_wait_t admission_head, admission_tail;
 static bool ready, pending_notified;
+static void (*idle_notify_cb)(void);
+
+bool epd_compute_idle(void)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    bool idle = (running == RT_NULL && queue_head == RT_NULL && !pending_notified);
+    rt_hw_interrupt_enable(level);
+    return idle;
+}
+
+bool epd_compute_arm_idle_notify(void (*cb)(void))
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    bool busy = cb != RT_NULL &&
+                (running != RT_NULL || queue_head != RT_NULL || pending_notified);
+    idle_notify_cb = busy ? cb : RT_NULL;
+    rt_hw_interrupt_enable(level);
+    return busy;
+}
 
 #ifdef RT_USING_MEMHEAP_OWNER
 /* ACPU heaps are independent of HCPU request buffers. These are last confirmed
@@ -433,7 +452,14 @@ static void dispatch_entry(void *unused)
 #endif
         sleep_guard_release(&power);
         rt_sem_release(&s->done);
+        void (*notify)(void) = RT_NULL;
+        if (idle_notify_cb && running == RT_NULL && queue_head == RT_NULL && !pending_notified)
+        {
+            notify = idle_notify_cb;
+            idle_notify_cb = RT_NULL;
+        }
         rt_hw_interrupt_enable(level);
+        if (notify) notify();
     }
 }
 

@@ -13,8 +13,10 @@ enum { RT_EOK = 0, RT_ETIMEOUT = 5, RT_WAITING_FOREVER = -1,
        SDCARD_ERROR_NONE = 0, SDCARD_ERROR_RELEASE_WAIT = 1 };
 #define SDCARD_RELEASE_MS 35000
 static struct {
-    struct { bool export_requested, present; unsigned release_id; int state, error_stage, error; } view;
-    bool export_draining, acknowledged, release_posted, invalidated;
+    struct { bool export_requested, present; unsigned release_id; uint32_t session; int state, error_stage, error; } view;
+    bool export_draining, acknowledged, release_posted, invalidated, fatal;
+    bool sleep_requested, sleep_applied, sleep_transitioning;
+    uint32_t sleep_session, sleep_removals;
     unsigned next_release, edges, removals;
     int released;
 } s_card;
@@ -79,6 +81,26 @@ int main(int argc, char **argv)
     _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
 #endif
     assert(argc == 2); scenario = argv[1];
+    if (!strcmp(scenario, "sleep-session")) {
+        pin = s_card.view.present = true;
+        s_card.view.session = 7;
+        s_card.sleep_session = 7;
+        s_card.sleep_removals = s_card.removals;
+        s_card.sleep_requested = s_card.sleep_applied = true;
+        assert(sdcard_sleep_session_intact(7) == RT_TRUE);
+        assert(sdcard_sleep_session_intact(0) == RT_FALSE);
+        assert(sdcard_sleep_session_intact(6) == RT_FALSE);
+        /* Wake probing: sleep_requested cleared while worker remounts. */
+        s_card.sleep_requested = false;
+        s_card.sleep_transitioning = true;
+        assert(sdcard_sleep_session_intact(7) == RT_TRUE);
+        /* Physical removal IRQ while parked invalidates immediately. */
+        edge(false);
+        assert(sdcard_sleep_session_intact(7) == RT_FALSE);
+        assert(!irq);
+        printf("PASS %s\n", scenario);
+        return 0;
+    }
     bool exporting = !strcmp(scenario, "cancel");
     pin = s_card.view.present = exporting;
     s_card.view.export_requested = exporting;

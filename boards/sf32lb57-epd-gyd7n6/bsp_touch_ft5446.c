@@ -24,8 +24,13 @@
 #define FT_CONTACT_BYTES        (5) /* TD_STATUS through P1_XL in board coordinates. */
 #define FT_ID_G_CTRL            (0x86)
 #define FT_CTRL_AUTO_MONITOR    (0x01)
+#define FT_ID_G_TIMEENTERMONITOR (0x87)
 #define FT_ID_G_PERIODMONITOR   (0x89)
+#define FT_DEFAULT_TIMEENTERMONITOR (1)
+#define FT_DEFAULT_PERIODMONITOR    (80)
 #define FT_ID_G_MODE            (0xA4)
+#define FT_G_MODE_POLLING       (0x00)
+#define FT_G_MODE_TRIGGER       (0x01)
 #define FT_ID_G_PMODE           (0xA5)
 #define FT_PMODE_HIBERNATE       (0x03)
 #define FT_RESET_LOW_MS         (5)
@@ -49,6 +54,8 @@ static bool touch_sleeping;
 static bool touch_system_suspended;
 static bool touch_enabled = true;
 static bool touch_supply_suspended;
+static volatile bool touch_poll_standby;
+static volatile bool touch_poll_wake_track;
 static volatile bool touch_irq_allowed;
 static rt_thread_t volatile touch_power_owner;
 
@@ -77,9 +84,28 @@ bool bsp_touch_ft5446_active(void)
 {
     rt_base_t level = rt_hw_interrupt_disable();
     bool active = touch_state == TOUCH_ACTIVE && !touch_sleeping &&
-                  touch_irq_allowed && !touch_power_owner;
+                  (touch_irq_allowed || touch_poll_standby) && !touch_power_owner;
     rt_hw_interrupt_enable(level);
     return active;
+}
+
+bool bsp_touch_ft5446_in_poll_standby(void)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    bool in_poll = touch_poll_standby && touch_state == TOUCH_ACTIVE &&
+                   !touch_sleeping && touch_enabled && !touch_power_owner;
+    rt_hw_interrupt_enable(level);
+    return in_poll;
+}
+
+bool bsp_touch_ft5446_poll_contact(void)
+{
+    if (!touch_poll_standby) return false;
+#ifdef TOUCH_IRQ_PIN
+    return rt_pin_read(TOUCH_IRQ_PIN) == PIN_LOW;
+#else
+    return false;
+#endif
 }
 
 static rt_err_t touch_check_context(void)
@@ -191,30 +217,38 @@ static rt_err_t touch_reset_config_once_locked(void)
     BSP_TP_Reset(1);
     rt_thread_mdelay(FT_RESET_READY_MS);
 
-    err = write_reg(FT_ID_G_MODE, 1);
+    err = write_reg(FT_ID_G_MODE, FT_G_MODE_TRIGGER);
     if (err != RT_EOK) return err;
     err = read_regs(FT_ID_G_MODE, 1, &mode);
     if (err != RT_EOK) return err;
-    if (mode != 1) return -RT_ERROR;
+    if (mode != FT_G_MODE_TRIGGER) return -RT_ERROR;
     rt_uint8_t ctrl = 0;
     unsigned monitor = FT_CTRL_AUTO_MONITOR;
+    rt_uint8_t target_period = FT_DEFAULT_PERIODMONITOR;
 #ifdef RT_USING_FINSH
     err = read_regs(FT_ID_G_CTRL, sizeof(probe_default), probe_default);
     ctrl = probe_default[0];
     monitor = probe_policy;
+    if (probe_period) target_period = probe_period;
 #else
     err = read_regs(FT_ID_G_CTRL, 1, &ctrl);
 #endif
     if (err == RT_EOK && (ctrl & FT_CTRL_AUTO_MONITOR) != monitor)
         err = write_reg(FT_ID_G_CTRL, (ctrl & ~FT_CTRL_AUTO_MONITOR) | monitor);
+    if (err == RT_EOK && monitor == FT_CTRL_AUTO_MONITOR)
+    {
+        (void)write_reg(FT_ID_G_TIMEENTERMONITOR, FT_DEFAULT_TIMEENTERMONITOR);
+        if (target_period)
+            err = write_reg(FT_ID_G_PERIODMONITOR, target_period);
+    }
 #ifdef RT_USING_FINSH
-    if (err == RT_EOK && probe_period)
-        err = write_reg(FT_ID_G_PERIODMONITOR, probe_period);
     if (err == RT_EOK) err = read_regs(FT_ID_G_CTRL, 1, &probe_selected);
     if (err == RT_EOK && (probe_selected & FT_CTRL_AUTO_MONITOR) != monitor) err = -RT_EIO;
     if (err == RT_EOK) err = read_regs(FT_ID_G_PERIODMONITOR, 1, &probe_period_readback);
     probe_result = err;
 #endif
+    touch_poll_standby = false;
+    touch_poll_wake_track = false;
     /* Optional monitor configuration must not disable otherwise usable input. */
     return RT_EOK;
 }
@@ -260,6 +294,8 @@ static rt_err_t touch_sleep_locked(void)
     rt_err_t err;
     bool was_active = (touch_state == TOUCH_ACTIVE);
 
+    touch_poll_standby = false;
+    touch_poll_wake_track = false;
     touch_state = TOUCH_FAULT;
     err = was_active ? touch_mask_irq_locked() : touch_reset_config_locked();
     if (err != RT_EOK) return err;
@@ -338,6 +374,8 @@ static rt_err_t touch_apply_policy_locked(void)
          * delivery masked, even if the controller no longer answers I2C. */
         rt_err_t err = touch_mask_irq_locked();
         if (err != RT_EOK) return err;
+        touch_poll_standby = false;
+        touch_poll_wake_track = false;
         touch_sleeping = true;
         touch_state = TOUCH_ASLEEP;
         touch_cut_sleep_supply_locked();
@@ -375,6 +413,103 @@ bool bsp_touch_disabled(void)
     bool disabled = !touch_enabled && touch_supply_suspended && !touch_power_owner;
     rt_hw_interrupt_enable(level);
     return disabled;
+}
+
+rt_err_t bsp_touch_ft5446_set_poll_standby(bool enabled, bool notify_contact)
+{
+    rt_err_t err = touch_lock_take();
+    if (err != RT_EOK) return err;
+
+    if (enabled)
+    {
+        if (touch_poll_standby)
+        {
+            err = RT_EOK;
+            goto DONE;
+        }
+        if (touch_state != TOUCH_ACTIVE || touch_sleeping || !touch_enabled || !ft_bus)
+        {
+            err = -RT_EBUSY;
+            goto DONE;
+        }
+        if (driver.isr_sem && driver.isr_sem->value > 0)
+        {
+            err = -RT_EBUSY;
+            goto DONE;
+        }
+        err = touch_mask_irq_locked();
+        if (err != RT_EOK) goto DONE;
+
+        rt_uint8_t mode = 0xffu;
+        err = write_reg(FT_ID_G_MODE, FT_G_MODE_POLLING);
+        if (err == RT_EOK) err = read_regs(FT_ID_G_MODE, 1, &mode);
+        if (err == RT_EOK && mode == FT_G_MODE_POLLING)
+        {
+            touch_poll_standby = true;
+            /* Abort immediately if a finger arrived during the transition. */
+            if (bsp_touch_ft5446_poll_contact() || (driver.isr_sem && driver.isr_sem->value > 0))
+            {
+                touch_poll_standby = false;
+                if (write_reg(FT_ID_G_MODE, FT_G_MODE_TRIGGER) != RT_EOK ||
+                    touch_enable_irq_locked() != RT_EOK)
+                    (void)touch_resume_locked();
+                else
+                    rt_sem_release(driver.isr_sem);
+                err = -RT_EBUSY;
+            }
+        }
+        else
+        {
+            if (write_reg(FT_ID_G_MODE, FT_G_MODE_TRIGGER) != RT_EOK ||
+                touch_enable_irq_locked() != RT_EOK)
+                (void)touch_resume_locked();
+            err = -RT_EIO;
+        }
+    }
+    else
+    {
+        if (!touch_poll_standby)
+        {
+            err = RT_EOK;
+            goto DONE;
+        }
+        touch_poll_standby = false;
+        if (touch_state != TOUCH_ACTIVE || touch_sleeping || !touch_enabled || !ft_bus)
+        {
+            err = RT_EOK;
+            goto DONE;
+        }
+        rt_uint8_t mode = 0xffu;
+        err = write_reg(FT_ID_G_MODE, FT_G_MODE_TRIGGER);
+        if (err == RT_EOK) err = read_regs(FT_ID_G_MODE, 1, &mode);
+        if (err == RT_EOK && mode == FT_G_MODE_TRIGGER)
+        {
+            err = touch_enable_irq_locked();
+            if (err == RT_EOK)
+            {
+                bool pin_low = false;
+#ifdef TOUCH_IRQ_PIN
+                pin_low = rt_pin_read(TOUCH_IRQ_PIN) == PIN_LOW;
+#endif
+                if (notify_contact || pin_low)
+                {
+                    /* Track the wake-up contact until lift-off so a drag/swipe
+                     * starting in G_MODE=0 cannot stall if FT5446U defers INT
+                     * pulsing until the next touch cycle after G_MODE 0->1. */
+                    touch_poll_wake_track = true;
+                    rt_sem_release(driver.isr_sem);
+                }
+            }
+        }
+        else
+        {
+            err = touch_resume_locked();
+        }
+    }
+
+DONE:
+    rt_mutex_release(&touch_lock);
+    return err;
 }
 
 rt_err_t bsp_touch_power_hold_begin(void)
@@ -434,7 +569,7 @@ static rt_err_t read_point(touch_msg_t p_msg)
     p_msg->y = last_y;
     p_msg->event = TOUCH_EVENT_UP;
 
-    if (touch_sleeping || touch_state != TOUCH_ACTIVE)
+    if (touch_sleeping || touch_poll_standby || touch_state != TOUCH_ACTIVE)
     {
         err = RT_EEMPTY;
         goto DONE;
@@ -450,7 +585,11 @@ static rt_err_t read_point(touch_msg_t p_msg)
     /* A reserved TD_STATUS bit, unused contact ID or release ends the read. */
     err = RT_EEMPTY;
     if (!contacts || (contacts & 0xf0u) || (report[3] >> 4) == 0x0fu ||
-        (event != 0 && event != 2)) goto DONE;
+        (event != 0 && event != 2))
+    {
+        touch_poll_wake_track = false;
+        goto DONE;
+    }
 
     last_x = ((report[1] & 7u) << 8) | report[2];
     last_y = ((report[3] & 7u) << 8) | report[4];
@@ -460,10 +599,11 @@ static rt_err_t read_point(touch_msg_t p_msg)
 #ifdef RT_USING_FINSH
     ++probe_contacts;
 #endif
-    if (contacts > 1) err = RT_EOK;
+    if (contacts > 1 || touch_poll_wake_track) err = RT_EOK;
     goto DONE;
 
 ERROR_HANDLE:
+    touch_poll_wake_track = false;
     LOG_E("Error, return Up event, x = %d, y = %d\n", p_msg->x, p_msg->y);
 
     err = RT_ERROR;
@@ -509,6 +649,8 @@ static rt_err_t deinit(void)
 
     err = touch_mask_irq_locked();
     /* The framework owns subsequent power-down and the next init. */
+    touch_poll_standby = false;
+    touch_poll_wake_track = false;
     touch_supply_suspended = false;
     touch_state = TOUCH_OFF;
     touch_recovery_attempts = 0;

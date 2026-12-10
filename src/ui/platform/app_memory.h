@@ -9,6 +9,7 @@ struct _lv_draw_buf_handlers_t;
 const struct _lv_draw_buf_handlers_t *app_memory_font_cache_handlers(void);
 epd_memory_result_t app_memory_init(void);
 epd_memory_owner_t app_memory_foreground_page(void *context, epd_memory_owner_t account);
+bool app_memory_context_is_live_page(const void *page);
 
 /* Stack-owned observation of one synchronous GUI load attempt. Allocator
  * failure reporting only records the calling thread; it never reclaims/waits. */

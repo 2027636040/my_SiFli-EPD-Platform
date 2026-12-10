@@ -45,7 +45,7 @@ static uint8_t local_max_level = AUDIO_MAX_VOLUME;
 static uint8_t local_media_level = 15u;
 static uint8_t local_max_level = 15u;
 #endif
-static bool local_muted;
+static bool local_muted = true;
 static bool remote_vol_pending;
 static uint8_t remote_vol_level;
 

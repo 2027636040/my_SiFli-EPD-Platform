@@ -1,5 +1,6 @@
 #include "storage_file_internal.h"
 #include "app_image.h"
+#include "app_lv_proxy.h"
 #include "storage.h"
 #include "storage_file.h"
 #include "epd_memory.h"
@@ -48,7 +49,7 @@ static int image_destroy(void *context, epd_resource_t resource, void *data, siz
     lv_image_cache_drop(&item->image); lv_image_header_cache_drop(&item->image);
     epd_app_free(item); return EPD_RESOURCE_OK;
 }
-static bool image_begin(app_image_t *item, epd_memory_backend_t backend)
+static bool image_begin(lv_obj_t *image, app_image_t *item, epd_memory_backend_t backend)
 {
     if (!image_provider) {
         epd_memory_owner_t previous = epd_memory_owner_enter_trusted(EPD_MEMORY_OWNER_SYSTEM);
@@ -63,19 +64,20 @@ static bool image_begin(app_image_t *item, epd_memory_backend_t backend)
     }
     epd_resource_context_request_t request = {0};
     request.backend = backend;
-    if (epd_memory_owner_current() == EPD_MEMORY_OWNER_SYSTEM) {
+    epd_memory_owner_t owner = app_lv_owner_of_obj(image);
+    if (owner == EPD_MEMORY_OWNER_INVALID || owner == EPD_MEMORY_OWNER_SYSTEM) {
         /* Shell widgets have no dynamic app page. Bind their references to a
          * system service with optional authority; widget deletion releases them. */
         if (!system_image_owner) {
-            epd_memory_owner_t owner = epd_memory_scope_create_trusted(EPD_MEMORY_OWNER_SYSTEM,
+            epd_memory_owner_t sys_owner = epd_memory_scope_create_trusted(EPD_MEMORY_OWNER_SYSTEM,
                 EPD_MEMORY_SCOPE_SERVICE);
-            if (owner == EPD_MEMORY_OWNER_INVALID) return false;
-            if (epd_resource_runtime_service_state(owner, owner, false) != EPD_RESOURCE_OK) {
-                epd_resource_runtime_close_owner(owner);
-                epd_memory_owner_release_trusted(owner);
+            if (sys_owner == EPD_MEMORY_OWNER_INVALID) return false;
+            if (epd_resource_runtime_service_state(sys_owner, sys_owner, false) != EPD_RESOURCE_OK) {
+                epd_resource_runtime_close_owner(sys_owner);
+                epd_memory_owner_release_trusted(sys_owner);
                 return false;
             }
-            system_image_owner = owner;
+            system_image_owner = sys_owner;
         }
         epd_memory_owner_t previous = epd_memory_owner_enter_trusted(system_image_owner);
         if (previous == EPD_MEMORY_OWNER_INVALID) return false;
@@ -84,12 +86,15 @@ static bool image_begin(app_image_t *item, epd_memory_backend_t backend)
         epd_memory_owner_leave_trusted(previous);
         return result == EPD_RESOURCE_ACCEPTED;
     }
+    epd_memory_owner_t previous = epd_memory_owner_enter_trusted(owner);
+    if (previous == EPD_MEMORY_OWNER_INVALID) return false;
     request.kind = EPD_RESOURCE_INTERACTIVE;
     int result = epd_resource_context_begin(&request, NULL, &item->activity);
     if (result == EPD_RESOURCE_DENIED) {
         request.kind = EPD_RESOURCE_OPTIONAL;
         result = epd_resource_context_begin(&request, NULL, &item->activity);
     }
+    epd_memory_owner_leave_trusted(previous);
     return result == EPD_RESOURCE_ACCEPTED;
 }
 static void image_close(app_image_t *item)
@@ -117,6 +122,8 @@ static app_image_t *image_resource(lv_obj_t *image)
 void epd_app_image_release(lv_obj_t *image)
 {
     if (!image) return;
+    epd_memory_owner_t caller = epd_memory_owner_current();
+    if (caller != EPD_MEMORY_OWNER_SYSTEM && !app_lv_caller_owns_obj(caller, image)) return;
     app_image_t *item = image_resource(image);
     if (!item) return;
     lv_image_set_src(image, NULL); image_close(item);
@@ -148,6 +155,8 @@ static bool image_reclaim_unreferenced(void)
 bool epd_app_image_set(lv_obj_t *image, const char *path, const lv_image_dsc_t *fallback)
 {
     if (!image) return false;
+    epd_memory_owner_t caller = epd_memory_owner_current();
+    if (caller != EPD_MEMORY_OWNER_SYSTEM && !app_lv_caller_owns_obj(caller, image)) return false;
     app_image_t *item = image_resource(image);
     if (!path && (!item || !item->shared) && lv_image_get_src(image) == fallback) return true;
     if (!path) { epd_app_image_release(image); lv_image_set_src(image, fallback); return true; }
@@ -186,7 +195,7 @@ bool epd_app_image_set(lv_obj_t *image, const char *path, const lv_image_dsc_t *
         if (!item) goto failed;
         if (!lv_obj_add_event_cb(image, image_deleted, LV_EVENT_DELETE, item)) { lv_free(item); item = NULL; goto failed; }
     }
-    if (!image_begin(item, backend)) goto failed;
+    if (!image_begin(image, item, backend)) goto failed;
     bool fresh = shared == NULL;
     if (fresh) {
         lv_image_decoder_dsc_t decoder = {0}; lv_image_header_t header;

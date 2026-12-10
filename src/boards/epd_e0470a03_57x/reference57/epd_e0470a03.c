@@ -28,6 +28,17 @@
 #include "../epd_panel_pm.h"
 #ifdef RT_USING_PM
 #include "platform/epd_power.h"
+#if defined(SF32LB57X) && defined(SOC_BF0_HCPU)
+#include "bf0_pm.h"
+#ifdef BSP_USING_NOR_FLASH2
+#include "drv_flash.h"
+#endif
+#ifdef RT_USING_SDIO
+#include <drivers/mmcsd_core.h>
+#endif
+#include "platform/epd_pcm_output.h"
+#define EPD_SCAN_DVFS 1
+#endif
 #endif
 
 #define DBG_LEVEL DBG_ERROR
@@ -95,6 +106,72 @@ static volatile bool powering_off;
 static bool vcom_active;
 static bool standby_hot;
 static bool standby_hot_enabled = true;
+#ifdef EPD_SCAN_DVFS
+static volatile bool scan_dvfs_active, discharge_dvfs_active;
+static bool dvfs_enabled = true;
+static uint32_t dvfs_scan_hits, dvfs_scan_skips, dvfs_discharge_hits, dvfs_last_scan_mhz;
+
+static void dvfs_lock_buses(void)
+{
+#ifdef BSP_USING_NOR_FLASH2
+    rt_flash_lock(FLASH2_BASE_ADDR);
+#endif
+#ifdef RT_USING_SDIO
+    rt_mmcsd_lock();
+#endif
+}
+
+static void dvfs_unlock_buses(void)
+{
+#ifdef RT_USING_SDIO
+    rt_mmcsd_unlock();
+#endif
+#ifdef BSP_USING_NOR_FLASH2
+    rt_flash_unlock(FLASH2_BASE_ADDR);
+#endif
+}
+
+static bool dvfs_try_enter(uint8_t mode, uint32_t expected_hz)
+{
+    if (!dvfs_enabled || epd_audio_is_active()) return false;
+    dvfs_lock_buses();
+    bool ok = false;
+    uint8_t cur = rt_pm_run_mode_get();
+    if (cur == mode && HAL_RCC_GetHCLKFreq(CORE_ID_HCPU) == expected_hz)
+    {
+        ok = true;
+    }
+    else if (mode < cur)
+    {
+        rt_pm_run_enter(mode);
+        ok = HAL_RCC_GetHCLKFreq(CORE_ID_HCPU) == expected_hz;
+    }
+    else if (mode + 1u < PM_RUN_MODE_MAX)
+    {
+        /* rt_pm_run_enter() applies frequency changes synchronously when
+         * target < current run_mode, and defers to tidle when target > current.
+         * Stepping through (mode + 1) in a critical section applies the
+         * downgrade deterministically even while rdview prefetches next page. */
+        rt_enter_critical();
+        rt_pm_run_enter((uint8_t)(mode + 1u));
+        rt_pm_run_enter(mode);
+        rt_exit_critical();
+        ok = HAL_RCC_GetHCLKFreq(CORE_ID_HCPU) == expected_hz;
+    }
+    dvfs_unlock_buses();
+    return ok;
+}
+
+static void dvfs_restore_high(void)
+{
+    if (rt_pm_run_mode_get() == PM_RUN_MODE_HIGH_SPEED &&
+        HAL_RCC_GetHCLKFreq(CORE_ID_HCPU) == 240000000u)
+        return;
+    dvfs_lock_buses();
+    rt_pm_run_enter(PM_RUN_MODE_HIGH_SPEED);
+    dvfs_unlock_buses();
+}
+#endif
 static bool direct_active;
 static int32_t direct_changed;
 static int tsen_last_raw_c = 28;
@@ -194,7 +271,7 @@ static void epd_sample_ambient_temp(bool post_deep_sleep)
 {
 #ifdef HAL_TSEN_MODULE_ENABLED
     rt_tick_t now = rt_tick_get();
-    if (!post_deep_sleep && tsen_valid &&
+    if (tsen_valid &&
         (rt_tick_t)(now - tsen_sampled_at) < rt_tick_from_millisecond(60000u))
         return;
     TSEN_HandleTypeDef htsen;
@@ -303,8 +380,19 @@ static void epd_wave_tune(int argc, char **argv)
     if (argc >= 2 && !strcmp(argv[1], "auto_temp"))
     {
         temp_manual_override = false;
+        tsen_valid = false;
         epd_sample_ambient_temp(true);
     }
+#ifdef EPD_SCAN_DVFS
+    else if (argc >= 2 && !strcmp(argv[1], "dvfs"))
+    {
+        if (argc == 3)
+        {
+            dvfs_enabled = atoi(argv[2]) != 0;
+            if (!dvfs_enabled && !scan_dvfs_active) dvfs_restore_high();
+        }
+    }
+#endif
     else if (argc >= 2 && !strcmp(argv[1], "full_hz"))
     {
         if (argc != 3) goto usage;
@@ -440,6 +528,12 @@ static void epd_wave_tune(int argc, char **argv)
                (unsigned)full_w, (unsigned)full_b,
                (unsigned)standby_hot_enabled,
                (unsigned long)vcom_keepalive_ms, (unsigned long)panel_stats.skipped_frames);
+#ifdef EPD_SCAN_DVFS
+    rt_kprintf("epd_dvfs en=%u hclk_now=%luM scan_mhz=%lu hits=%lu skips=%lu disch=%lu\n",
+               (unsigned)dvfs_enabled, (unsigned long)(HAL_RCC_GetHCLKFreq(CORE_ID_HCPU) / 1000000u),
+               (unsigned long)dvfs_last_scan_mhz, (unsigned long)dvfs_scan_hits,
+               (unsigned long)dvfs_scan_skips, (unsigned long)dvfs_discharge_hits);
+#endif
     return;
 usage:
     rt_kprintf("usage: epd_wave_tune [du <b> <w> [pre] | a2 <b> <w> [pre] | preshake <0|1> | polish <0|1> | polish_half <0|3..36> | depol <0..500>]\n");
@@ -467,6 +561,31 @@ static void panel_enable_oe(void)
 
 static void finish_power_off(rt_tick_t vcom_disabled_at, bool keep_standby)
 {
+    /* LCDC/PTM1 are already quiesced and VCOM is off. Release IDLE before the
+     * 150 ms passive rail discharge so the MCU can enter LIGHT sleep while
+     * powered/powering_off keep DEEP sleep and new power-ups gated. */
+#ifdef EPD_SCAN_DVFS
+    scan_dvfs_active = false;
+#endif
+#ifdef RT_USING_PM
+    rt_pm_release(PM_SLEEP_MODE_IDLE);
+#endif
+#ifdef EPD_SCAN_DVFS
+    /* Drop to 48 MHz D1 (DLL1/DLL2 off) across the 150 ms passive discharge
+     * for single non-burst turns so SoC floor drops from ~18 mA to ~3 mA. */
+    if (!keep_standby && rail_keepalive_ms == 0u && !pipe_active && !bench_active)
+    {
+        if (dvfs_try_enter(PM_RUN_MODE_MEDIUM_SPEED, 48000000u))
+        {
+            discharge_dvfs_active = true;
+            ++dvfs_discharge_hits;
+        }
+    }
+    else
+    {
+        dvfs_restore_high();
+    }
+#endif
     if (keep_standby)
     {
         tps_finish_standby(vcom_disabled_at);
@@ -477,13 +596,16 @@ static void finish_power_off(rt_tick_t vcom_disabled_at, bool keep_standby)
         tps_finish_powerdown(vcom_disabled_at);
         standby_hot = false;
     }
+#ifdef EPD_SCAN_DVFS
+    bool was_discharge_dvfs = discharge_dvfs_active;
+    discharge_dvfs_active = false;
+    if (was_discharge_dvfs && epd_audio_is_active())
+        dvfs_restore_high();
+#endif
     BSP_EPD_BusIdle();
     epd_e0470a03_timing_release();
     powered = false;
     vcom_active = false;
-#ifdef RT_USING_PM
-    rt_pm_release(PM_SLEEP_MODE_IDLE);
-#endif
 }
 
 static void rail_idle_timeout(void *parameter)
@@ -510,9 +632,28 @@ void epd_panel_sleep(void)
     rt_base_t level = rt_hw_interrupt_disable();
     bool drop = standby_hot && !powered && !powering_off &&
                 !drawing && !collecting && !finishing;
-    if (drop) standby_hot = false;
+    if (drop)
+    {
+        standby_hot = false;
+        powering_off = true;
+    }
     rt_hw_interrupt_enable(level);
-    if (drop) tps_drop_standby();
+    if (drop)
+    {
+        tps_drop_standby();
+        powering_off = false;
+    }
+}
+
+bool epd_panel_clock_owned(void)
+{
+#ifdef EPD_SCAN_DVFS
+    return scan_dvfs_active || discharge_dvfs_active ||
+           ((idle_poweroff_req || powering_off) && rail_keepalive_ms == 0u &&
+            !pipe_active && !bench_active);
+#else
+    return false;
+#endif
 }
 
 static void power_off(void)
@@ -574,6 +715,32 @@ static int start_power_on(LCDC_HandleTypeDef *lcdc, bool *cold)
         resume_pending = false;
     }
     epd_sample_ambient_temp(woke_deep);
+#ifdef EPD_SCAN_DVFS
+    /* Lower HCLK to 144 MHz S0 (DLL2=240 MHz -> PSRAM 120 MHz, 2.5x margin)
+     * on single non-burst scans, then sync LCDC SDCLK=24 MHz and PTM1 cycles
+     * to the settled HCLK before arming the panel. */
+    if (!pipe_active && !bench_active && rail_keepalive_ms == 0u)
+    {
+        if (dvfs_try_enter(PM_RUN_MODE_NORMAL_SPEED, 144000000u))
+        {
+            scan_dvfs_active = true;
+            ++dvfs_scan_hits;
+        }
+        else
+        {
+            scan_dvfs_active = false;
+            dvfs_restore_high();
+            ++dvfs_scan_skips;
+        }
+    }
+    else
+    {
+        scan_dvfs_active = false;
+        dvfs_restore_high();
+    }
+    dvfs_last_scan_mhz = HAL_RCC_GetHCLKFreq(CORE_ID_HCPU) / 1000000u;
+    HAL_LCDC_SetFreq(lcdc, lcdc_config.freq);
+#endif
     panel_enable_oe();
     if (!epd_e0470a03_timing_prepare(lcdc)) goto fail;
     if (tps_start_powerup() != RT_EOK)
@@ -588,6 +755,10 @@ static int start_power_on(LCDC_HandleTypeDef *lcdc, bool *cold)
     return RT_EOK;
 
 fail:
+#ifdef EPD_SCAN_DVFS
+    scan_dvfs_active = false;
+    dvfs_restore_high();
+#endif
     BSP_EPD_BusIdle();
     epd_e0470a03_timing_release();
 #ifdef RT_USING_PM
@@ -922,9 +1093,8 @@ static void finish_pipe_request(void)
 
     rt_tick_t started = rt_tick_get();
     rt_tick_t vcom_disabled_at = 0;
-    bool keep_vcom_hot = powered && !failed && vcom_active &&
-                         vcom_keepalive_ms > 0u && rail_keepalive_ms > 0u &&
-                         rail_idle_timer != RT_NULL;
+    bool warm_rails = !failed && rail_keepalive_ms > 0u && rail_idle_timer != RT_NULL;
+    bool keep_vcom_hot = powered && warm_rails && vcom_active && vcom_keepalive_ms > 0u;
     if (powered)
     {
         panel_quiesce();
@@ -1047,12 +1217,18 @@ static void finish_request(void)
         return;
     }
     rt_tick_t vcom_disabled_at = 0;
-    bool keep_vcom_hot = powered && !failed && vcom_active &&
-                         vcom_keepalive_ms > 0u && rail_keepalive_ms > 0u &&
-                         rail_idle_timer != RT_NULL;
+    bool warm_rails =
+#ifdef EPD_SCAN_DVFS
+        !scan_dvfs_active &&
+#endif
+        !failed && rail_keepalive_ms > 0u && rail_idle_timer != RT_NULL;
+    bool keep_vcom_hot = powered && warm_rails && vcom_active && vcom_keepalive_ms > 0u;
     if (powered)
     {
         panel_quiesce();
+#ifdef EPD_SCAN_DVFS
+        scan_dvfs_active = false;
+#endif
         if (!keep_vcom_hot)
         {
             vcom_disabled_at = vcom_active ? tps_disable_vcom() : last_vcom_off_at;
@@ -1085,7 +1261,7 @@ static void finish_request(void)
             rt_timer_control(rail_idle_timer, RT_TIMER_CTRL_SET_TIME, &ticks);
             rt_timer_start(rail_idle_timer);
         }
-        else if (!failed && rail_keepalive_ms > 0 && rail_idle_timer)
+        else if (warm_rails)
         {
             last_vcom_off_at = vcom_disabled_at;
             rt_tick_t ticks = rt_tick_from_millisecond(rail_keepalive_ms);
@@ -1120,7 +1296,7 @@ static void finish_request(void)
     if (callback) callback(lcdc);
     if (async_poweroff) rt_sem_release(&finished);
 #ifdef RT_USING_PM
-    epd_power_notify();
+    epd_power_notify_idle();
 #endif
 }
 
@@ -1163,10 +1339,10 @@ static void finish_pending(void)
         {
             rt_tick_t vcom_at = vcom_active ? tps_disable_vcom() : last_vcom_off_at;
             vcom_active = false;
-            finish_power_off(vcom_at, standby_hot_enabled);
+            finish_power_off(vcom_at, standby_hot_enabled && rail_keepalive_ms > 0u);
             powering_off = false;
 #ifdef RT_USING_PM
-            epd_power_notify();
+            epd_power_notify_idle();
 #endif
         }
     }

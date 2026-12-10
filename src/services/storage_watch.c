@@ -821,11 +821,22 @@ void storage_watch_mount_ex(storage_volume_t volume, bool keep_revision)
     volume_watch_t *watch = &watches[volume];
     if (fs->ops == &watch->ops) return;
     bool preserve = keep_revision && watch->epoch != 0;
-    rt_base_t level = rt_hw_interrupt_disable();
-    watch->resetting = true;
-    rt_hw_interrupt_enable(level);
+    rt_base_t level;
+    if (!preserve)
+    {
+        level = rt_hw_interrupt_disable();
+        watch->resetting = true;
+        rt_hw_interrupt_enable(level);
+    }
     if (!watch->slots) watch->slots = watch_shared_allocate(sizeof(change_slot_t) * WATCH_SLOTS);
-    watch->original = fs->ops;
+    struct dfs_filesystem_ops ops = *fs->ops;
+    struct dfs_file_ops files = *fs->ops->fops;
+    if (files.open) files.open = watched_open;
+    if (files.close) files.close = watched_close;
+    if (files.write) files.write = watched_write;
+    if (files.ioctl) files.ioctl = watched_ioctl;
+    if (ops.unlink) ops.unlink = watched_unlink;
+    if (ops.rename) ops.rename = watched_rename;
 #ifdef WATCH_FAT_ALIASES
     if (!preserve)
     {
@@ -837,19 +848,17 @@ void storage_watch_mount_ex(storage_volume_t volume, bool keep_revision)
         if (watch->directories) memset(watch->directories, 0, sizeof(*watch->directories) * ALIAS_DIRECTORIES);
         watch->directory_use = 0;
     }
-    watch->fat = !strcmp(fs->path, STORAGE_SD_ROOT) && !strcmp(fs->ops->name, "elm");
+    bool fat = !strcmp(fs->path, STORAGE_SD_ROOT) && !strcmp(fs->ops->name, "elm");
 #endif
-    watch->ops = *fs->ops;
-    watch->files = *fs->ops->fops;
-    if (watch->files.open) watch->files.open = watched_open;
-    if (watch->files.close) watch->files.close = watched_close;
-    if (watch->files.write) watch->files.write = watched_write;
-    if (watch->files.ioctl) watch->files.ioctl = watched_ioctl;
-    if (watch->ops.unlink) watch->ops.unlink = watched_unlink;
-    if (watch->ops.rename) watch->ops.rename = watched_rename;
-    watch->ops.fops = &watch->files;
     if (!preserve && watch->slots) memset(watch->slots, 0, sizeof(change_slot_t) * WATCH_SLOTS);
     level = rt_hw_interrupt_disable();
+    watch->original = fs->ops;
+    watch->ops = ops;
+    watch->files = files;
+    watch->ops.fops = &watch->files;
+#ifdef WATCH_FAT_ALIASES
+    watch->fat = fat;
+#endif
     watch->writers = 0;
     watch->renamed_writer = false;
     if (!preserve)

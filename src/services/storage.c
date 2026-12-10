@@ -134,6 +134,14 @@ bool storage_session_valid(storage_volume_t volume, uint32_t session)
 #endif
     return volume == STORAGE_FLASH && flash_mounted;
 }
+bool storage_session_preserved(storage_volume_t volume, uint32_t session)
+{
+    if (storage_session_valid(volume, session)) return true;
+#ifdef PKG_USING_EPD_SDCARD
+    if (volume == STORAGE_SD && sdcard_sleep_session_intact(session)) return true;
+#endif
+    return false;
+}
 bool storage_apps_enabled(storage_volume_t volume)
 {
 #ifdef PKG_USING_EPD_SDCARD
@@ -163,6 +171,7 @@ bool storage_card_enable_apps(uint32_t session)
 }
 RTM_EXPORT(storage_card_session);
 RTM_EXPORT(storage_session_valid);
+RTM_EXPORT(storage_session_preserved);
 bool storage_set_sleep(bool sleeping)
 {
 #ifdef PKG_USING_EPD_SDCARD

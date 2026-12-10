@@ -2,6 +2,7 @@
 #include "storage_internal.h"
 #include "app_module.h"
 #include "app_memory.h"
+#include "app_lv_proxy.h"
 #include "epd_input.h"
 #include <dlmodule.h>
 #include <dlfcn.h>
@@ -241,9 +242,7 @@ static void instance_release_empty(app_instance_t *instance)
     epd_memory_owner_close_trusted(instance->owner);
     if (!epd_operation_runtime_owner_drained(instance->owner) ||
         epd_resource_runtime_owner_busy(instance->owner)) return;
-#if LV_USE_EXECUTION_CONTEXT
-    lv_execution_context_cancel(instance->owner);
-#endif
+    app_lv_proxy_cancel_owner(instance->owner);
     if (instance->background_bound)
     {
         app_background_stopped(instance->owner);
@@ -495,9 +494,7 @@ static void module_close_serialized(void *module, bool retiring)
             epd_memory_owner_leave_trusted(cleanup_previous);
         }
         epd_memory_owner_close_trusted(instance->owner);
-#if LV_USE_EXECUTION_CONTEXT
-        lv_execution_context_cancel(instance->owner);
-#endif
+        app_lv_proxy_cancel_owner(instance->owner);
         epd_input_cleanup_closed();
         if (!epd_operation_runtime_owner_drained(instance->owner) ||
             epd_resource_runtime_owner_busy(instance->owner)) return;

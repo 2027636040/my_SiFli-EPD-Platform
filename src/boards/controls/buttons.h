@@ -35,6 +35,8 @@ void buttons_set_callback(buttons_callback_t callback);
 bool buttons_ready(void);
 /* Shared PA34 level; no ADC identity is required. */
 bool buttons_pressed(void);
+/* Tick of the current physical press edge before debounce/ADC latency. */
+bool buttons_press_tick(uint32_t *tick);
 
 #ifdef __cplusplus
 }

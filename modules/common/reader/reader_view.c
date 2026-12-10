@@ -38,7 +38,7 @@
 #define VIEW_INDEX_MAGIC 0x58445642u
 #define VIEW_INDEX_VERSION 2u
 #define VIEW_INDEX_CHECKPOINT_PAGES 32u
-#define VIEW_INDEX_CHECKPOINT_MS 30000u
+#define VIEW_INDEX_CHECKPOINT_MS 60000u
 #define VIEW_LAYOUT_VERSION EPD_READER_LAYOUT_CACHE_VERSION
 #define VIEW_CACHE_BUDGET (2u * 1024u * 1024u)
 #define VIEW_FRAME_BUDGET (6u * 1024u * 1024u)
@@ -3173,6 +3173,8 @@ static reader_work_t core_step(uint32_t budget_ms, bool foreground, bool commit)
         document_status_t status;
         document_status(view.document, &status);
         if (view_interrupted()) return READER_WORK_IDLE;
+        if (status.result == BOOK_CANCELLED && document_preempted(view.document))
+            return READER_WORK_IDLE;
         fail(status.error_code ? status.error_code : READER_ERROR_IO);
     }
     if (view_interrupted()) return READER_WORK_IDLE;
@@ -3468,7 +3470,7 @@ static unsigned leading_pixel_pages(void)
     rt_enter_critical();
     bool burst = mailbox.burst;
     rt_exit_critical();
-    return burst ? VIEW_NEAR_PAGES : 2u;
+    return burst ? VIEW_NEAR_PAGES : 1u;
 }
 typedef struct {
     epd_compute_buffer_t pixels;
@@ -5171,7 +5173,8 @@ static int frame_render(view_frame_t *frame, bool required)
                         frame->render_guided = true;
                         command = render_command(RR_FILLRECT, frame);
                         if (guide == UI_READER_GUIDE_DOTTED) command.flags = RR_FILL_DOTTED;
-                        if (!(frame->appearance & UI_READER_NEGATIVE)) command.fill_l8 = 170u;
+                        /* Keep full ink contrast (L8=0 in light mode, 255 in negative mode)
+                         * so 1 px guide lines stay crisp on EPD instead of fading in GL16/DU. */
                         command.y = run->y + line_height;
                         command.width = frame->image.header.w; command.height = 1;
                     } else {
@@ -6275,6 +6278,8 @@ static void target_resolve(void)
         if (!view.link_target[0]) {
             document_status_t doc_status;
             document_status(view.document, &doc_status);
+            if (doc_status.result == BOOK_CANCELLED && document_preempted(view.document))
+                return;
             if (doc_status.error_code) err = doc_status.error_code;
         }
         fail(err);

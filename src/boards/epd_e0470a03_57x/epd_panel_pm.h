@@ -19,4 +19,8 @@ void epd_panel_resume(void);
 /* Drop TPS65185 from 150 uA STANDBY_HOT into 10 uA COLD_SLEEP before entering
  * system DEEP sleep or foreground standby. Non-blocking when rails are idle. */
 void epd_panel_sleep(void);
+
+/* True while the panel driver holds a lowered HCLK for an active EPD scan or
+ * rail discharge; UI clock restores must not bump HCLK mid-scan. */
+bool epd_panel_clock_owned(void);
 #endif

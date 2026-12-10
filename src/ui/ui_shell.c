@@ -580,9 +580,9 @@ static void power_text(void)
 
 static void power_open(void)
 {
-    if (ui_shell_locked() && !board_power_shutdown_pending()) return;
     recent_close();
     if (shell.power) return;
+    epd_refresh_request_interaction();
     shell.power = modal(ACTION_CLOSE_POWER);
     lv_obj_t *dialog = panel_create(shell.power, epd_ui_px(24), HEIGHT, WIDTH - epd_ui_px(48), epd_ui_px(430));
     lv_obj_add_flag(dialog, LV_OBJ_FLAG_CLICKABLE);
@@ -1174,7 +1174,7 @@ void ui_shell_status_changed(void)
 
 void ui_shell_power_menu(void)
 {
-    if (ui_shell_locked()) return;
+    if (system_reset_factory_busy()) return;
     epd_refresh_request_interaction();
     shell.action = ACTION_POWER;
 }
@@ -1245,6 +1245,12 @@ static void action_process(void)
     shell.action = ACTION_NONE;
     if (shell.nav_error)
     {
+        if (action == ACTION_POWER)
+        {
+            navigation_error_close();
+            power_open();
+            return;
+        }
         if (action == ACTION_BACK || action == ACTION_CLOSE_NAV_ERROR) navigation_error_close();
         return;
     }
@@ -1267,7 +1273,16 @@ static void action_process(void)
     }
     if (page_popup_visible() && action != ACTION_POWER && action != ACTION_CLOSE_POWER &&
         action != ACTION_POWER_OFF && action != ACTION_RESTART) return;
-    if (ui_shell_locked()) return;
+    if (ui_shell_locked())
+    {
+        if (action == ACTION_POWER) power_open();
+        else if (action == ACTION_CLOSE_POWER) power_close();
+        else if (action == ACTION_POWER_OFF || action == ACTION_RESTART)
+        {
+            if (!board_power_request(action == ACTION_RESTART)) power_text();
+        }
+        return;
+    }
     if (ui_voice_input_visible() && action == ACTION_BACK) { ui_voice_input_close(); return; }
     if (action != ACTION_NONE && action != ACTION_VOICE) ui_voice_input_close();
     switch (action)
@@ -1307,11 +1322,16 @@ bool ui_shell_process_power(void)
     switch (action)
     {
     case ACTION_POWER: power_open(); break;
-    case ACTION_CLOSE_POWER: power_close(); break;
+    case ACTION_CLOSE_POWER:
+        if (shell.power) epd_refresh_request_interaction();
+        power_close();
+        break;
     case ACTION_POWER_OFF:
+        epd_refresh_request_interaction();
         if (!board_power_request(false)) power_text();
         break;
     case ACTION_RESTART:
+        epd_refresh_request_interaction();
         if (!board_power_request(true)) power_text();
         break;
     default: break;
@@ -1353,9 +1373,20 @@ void ui_shell_process(void)
             if (page->screen == shell.screen) { found = true; break; }
         if (!found) ui_shell_page_mode(shell.screen, true);
     }
-    if (ui_shell_locked() && !board_power_shutdown_pending())
+    if (ui_shell_locked() && !board_power_pending())
     {
-        ui_shell_prepare_lock();
+        navigation_error_close();
+        ui_navigation_cancel();
+        ui_nav_gesture_cancel();
+        app_card_suspend();
+        ui_voice_input_close();
+        ui_control_center_close();
+        recent_close();
+        shell.gesture = UI_SHELL_NONE;
+        (void)ui_shell_process_power();
+        if (shell.power)
+            for (unsigned i = 0; i < 3; ++i)
+                lv_obj_remove_state(lv_obj_get_parent(i == 0 ? shell.power_off : i == 1 ? shell.power_restart : shell.power_cancel), LV_STATE_DISABLED);
     }
     else if (board_power_pending())
     {

@@ -30,6 +30,7 @@ typedef struct font_binding
 {
     struct font_binding *next;
     lv_font_t *font;
+    epd_memory_owner_t owner;
     bool (*descriptor)(const lv_font_t *, lv_font_glyph_dsc_t *, uint32_t, uint32_t);
     const void *(*bitmap)(lv_font_glyph_dsc_t *, lv_draw_buf_t *);
     void (*release)(const lv_font_t *, lv_font_glyph_dsc_t *);
@@ -148,11 +149,32 @@ static font_binding_t *binding_find(const lv_font_t *font)
     return NULL;
 }
 
-static void *descriptor_alloc(size_t bytes)
+static epd_memory_owner_t binding_owner_resolve(const font_binding_t *binding)
+{
+    epd_memory_owner_t current = epd_memory_owner_current();
+    if (current != EPD_MEMORY_OWNER_SYSTEM) return current;
+    if (binding && binding->owner != EPD_MEMORY_OWNER_INVALID) return binding->owner;
+    return EPD_MEMORY_OWNER_SYSTEM;
+}
+
+static void *descriptor_alloc_for(epd_memory_owner_t owner, size_t bytes)
 {
     if (bytes > DESCRIPTOR_BUDGET - descriptor_bytes) return NULL;
+    epd_memory_owner_t previous = EPD_MEMORY_OWNER_INVALID;
+    if (owner != EPD_MEMORY_OWNER_INVALID && owner != EPD_MEMORY_OWNER_SYSTEM &&
+        epd_memory_credit_current() == EPD_MEMORY_OWNER_INVALID &&
+        epd_memory_owner_current() == EPD_MEMORY_OWNER_SYSTEM)
+    {
+        if (!ui_font_owner_is_open(owner)) return NULL;
+        previous = epd_memory_owner_enter_trusted(owner);
+        if (previous == EPD_MEMORY_OWNER_INVALID) return NULL;
+    }
     epd_memory_recovery_t recovery = {0};
-    if (!ui_font_memory_begin(&recovery, epd_app_allocation_peak(bytes))) return NULL;
+    if (!ui_font_memory_begin(&recovery, epd_app_allocation_peak(bytes)))
+    {
+        if (previous != EPD_MEMORY_OWNER_INVALID) epd_memory_owner_leave_trusted(previous);
+        return NULL;
+    }
     void *memory = epd_app_alloc(bytes, EPD_APP_PSRAM);
     if (memory) {
         font_resource_publish();
@@ -161,12 +183,18 @@ static void *descriptor_alloc(size_t bytes)
         }
     }
     ui_font_memory_result(&recovery, memory != NULL);
+    if (previous != EPD_MEMORY_OWNER_INVALID) epd_memory_owner_leave_trusted(previous);
     if (memory)
     {
         memset(memory, 0, bytes);
         descriptor_bytes += bytes;
     }
     return memory;
+}
+
+static void *descriptor_alloc(size_t bytes)
+{
+    return descriptor_alloc_for(epd_memory_owner_current(), bytes);
 }
 
 /* callback_lock then descriptor_lock held: a descriptor miss keeps a local
@@ -240,9 +268,10 @@ retry:
     /* Never turn a temporary Tiny TTF allocation failure into a cached miss. */
     if (found)
     {
+        epd_memory_owner_t owner = binding_owner_resolve(binding);
         if (!page)
         {
-            page = descriptor_alloc(sizeof(*page));
+            page = descriptor_alloc_for(owner, sizeof(*page));
             if (page) {
                 binding->descriptors[letter >> 8] = page;
                 page->binding = binding; page->index = letter >> 8;
@@ -254,7 +283,7 @@ retry:
         if (page)
         {
             if (!page->glyphs[slot >> 4])
-                page->glyphs[slot >> 4] = descriptor_alloc(16u * sizeof(*glyph));
+                page->glyphs[slot >> 4] = descriptor_alloc_for(owner, 16u * sizeof(*glyph));
             if (page->glyphs[slot >> 4])
             {
                 lv_font_glyph_dsc_t *saved = &page->glyphs[slot >> 4][slot & 15u];
@@ -351,11 +380,12 @@ static bool glyph_create(glyph_item_t *item, void *source)
 
 /* LVGL owns the cache nodes; glyph_create charges pixel preparation to the
  * requesting work and settles the completed buffers into the stable cache. */
-static lv_cache_entry_t *glyph_insert(glyph_item_t *key, const lv_draw_buf_t *buffer)
+static lv_cache_entry_t *glyph_insert_for(epd_memory_owner_t producer,
+                                          glyph_item_t *key, const lv_draw_buf_t *buffer)
 {
     font_resource_publish();
     if (!glyph_resource.provider) return NULL;
-    glyph_source_t source = {buffer, epd_memory_owner_current()};
+    glyph_source_t source = {buffer, producer};
     epd_memory_owner_t previous = epd_memory_owner_enter_trusted(glyph_resource.owner);
     if (previous == EPD_MEMORY_OWNER_INVALID) return NULL;
     lv_cache_entry_t *entry = lv_cache_acquire_or_create(glyph_cache, key, &source);
@@ -443,7 +473,7 @@ static int font_resource_shrink(void *context, uint32_t backend, size_t requeste
     return EPD_RESOURCE_OK;
 }
 
-static bool glyph_room(uint32_t bytes, bool evict, unsigned copies)
+static bool glyph_room_for(epd_memory_owner_t owner, uint32_t bytes, bool evict, unsigned copies)
 {
     if (bytes > GLYPH_BUDGET - 256u) return false;
     size_t charge = glyph_charge(bytes);
@@ -457,7 +487,7 @@ static bool glyph_room(uint32_t bytes, bool evict, unsigned copies)
     size_t peak = epd_app_allocation_peak(charge);
     if (!copies || peak > SIZE_MAX / copies) return false;
     epd_memory_recovery_t recovery = {0};
-    return ui_font_memory_begin(&recovery, peak * copies);
+    return ui_font_memory_begin_for(owner, &recovery, peak * copies);
 }
 
 /* descriptor_lock held. Drop preserves held pixels; they remain charged until
@@ -511,10 +541,11 @@ const lv_draw_buf_t *ui_reader_font_derived_store(const lv_font_t *font, uint32_
                         .slot = {.size = glyph_charge((uint32_t)bytes + LV_DRAW_BUF_ALIGN)}};
     if (glyph_cache && bindings)
     {
+        epd_memory_owner_t owner = binding_owner_resolve(binding_find(font));
         *entry = lv_cache_acquire(glyph_cache, &key, NULL);
-        if (!*entry && glyph_room((uint32_t)bytes + LV_DRAW_BUF_ALIGN,
-                                  !is_preparing() || prepare_adjacent, 1))
-            *entry = glyph_insert(&key, bitmap);
+        if (!*entry && glyph_room_for(owner, (uint32_t)bytes + LV_DRAW_BUF_ALIGN,
+                                      !is_preparing() || prepare_adjacent, 1))
+            *entry = glyph_insert_for(owner, &key, bitmap);
     }
     glyph_touch(*entry, !is_preparing() || prepare_adjacent);
     const lv_draw_buf_t *buffer = *entry ? ((glyph_item_t *)lv_cache_entry_get_data(*entry))->buffer : NULL;
@@ -583,8 +614,9 @@ retry:
         goto retry;
     }
     uint32_t stride = lv_draw_buf_width_to_stride(glyph->box_w, LV_COLOR_FORMAT_A8);
-    bool keep = glyph_room(stride * glyph->box_h + LV_DRAW_BUF_ALIGN,
-                           !is_preparing() || prepare_adjacent, 2);
+    epd_memory_owner_t owner = binding_owner_resolve(binding);
+    bool keep = glyph_room_for(owner, stride * glyph->box_h + LV_DRAW_BUF_ALIGN,
+                               !is_preparing() || prepare_adjacent, 2);
     descriptor_unlock();
     if (!keep && is_preparing())
     {
@@ -598,14 +630,14 @@ retry:
     rt_mutex_take(&descriptor_lock, RT_WAITING_FOREVER);
     /* The source may use a different stride/size than the descriptor estimate.
      * Recheck before LVGL insertion, whose implicit LRU eviction has no tiers. */
-    if (!source || !keep || !glyph_room(source->data_size, !is_preparing() || prepare_adjacent, 1))
+    if (!source || !keep || !glyph_room_for(owner, source->data_size, !is_preparing() || prepare_adjacent, 1))
     {
         descriptor_unlock();
         rt_mutex_release(&callback_lock);
         return source;
     }
     key.slot.size = glyph_charge(source->data_size);
-    entry = glyph_insert(&key, source);
+    entry = glyph_insert_for(owner, &key, source);
     if (!entry)
     {
         descriptor_unlock();
@@ -699,6 +731,7 @@ bool ui_reader_font_cache_attach(lv_font_t *font)
         lv_cache_set_name(glyph_cache, "READER_GLYPHS");
     }
     binding->font = font;
+    binding->owner = ui_font_owner_retain();
     binding->descriptor = font->get_glyph_dsc;
     binding->bitmap = font->get_glyph_bitmap;
     binding->release = font->release_glyph;
@@ -736,6 +769,8 @@ void ui_reader_font_cache_detach(lv_font_t *font)
     epd_app_free(binding->descriptors);
     descriptor_bytes -= UNICODE_PAGES * sizeof(*binding->descriptors);
     descriptor_roots -= UNICODE_PAGES * sizeof(*binding->descriptors);
+    if (binding->owner != EPD_MEMORY_OWNER_SYSTEM && binding->owner != EPD_MEMORY_OWNER_INVALID)
+        epd_memory_owner_release_trusted(binding->owner);
     lv_free(binding);
     if (!bindings)
     {
@@ -801,7 +836,8 @@ retry:
     if (native)
     {
         uint32_t stride = lv_draw_buf_width_to_stride(glyph.box_w, LV_COLOR_FORMAT_A8);
-        if (!glyph_room(stride * glyph.box_h + LV_DRAW_BUF_ALIGN, adjacent, 2))
+        epd_memory_owner_t owner = binding_owner_resolve(binding_find(glyph.resolved_font));
+        if (!glyph_room_for(owner, stride * glyph.box_h + LV_DRAW_BUF_ALIGN, adjacent, 2))
         {
             descriptor_unlock();
             rt_mutex_release(&callback_lock);

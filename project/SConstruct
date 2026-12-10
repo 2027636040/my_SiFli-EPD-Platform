@@ -87,9 +87,33 @@ if ARGUMENTS.get('INPUT_TEST') == '1':
     env.Append(CPPDEFINES=['EPD_INPUT_TEST_ENABLED=1'])
 if ARGUMENTS.get('APP_RECOVERY') == '1':
     env.Append(CPPDEFINES=['APP_RECOVERY=1'])
+# Platform-owned memory/thread/object isolation switches (decoupled from SDK Kconfig).
+env.Append(CPPDEFINES=[
+    'RT_USING_MEMHEAP_OWNER=1',
+    'RT_USING_THREAD_MEM_CONTEXT=1',
+    'RT_USING_MODULE_OBJECT_CONTEXT=1',
+])
    
 # Prepare building environment
 objs = PrepareBuilding(env)
+
+# Replace SDK memheap.c in HCPU Kernel group with platform src/platform/epd_memheap.c
+# (compiled in platform_memory group) so SDK memheap.c and rtdef.h stay 100% upstream.
+import building as _epd_kernel_building
+_removed_memheap = set()
+for _g in _epd_kernel_building.Projects:
+    if _g['name'] == 'Kernel':
+        _drop = [_s for _s in _g['src'] if _s.name == 'memheap.c']
+        _removed_memheap.update(_drop)
+        _g['src'] = [_s for _s in _g['src'] if _s not in _removed_memheap]
+if len(_removed_memheap) != 1:
+    raise ValueError('Expected to replace exactly one SDK memheap.c in Kernel group')
+
+def _filter_nodes(nodes, dropped):
+    return [_filter_nodes(n, dropped) if isinstance(n, list) else n
+            for n in nodes if isinstance(n, list) or n not in dropped]
+
+objs = _filter_nodes(objs, _removed_memheap)
 
 if GetDepend('PKG_USING_EPD_SDCARD'):
     import building
@@ -232,19 +256,31 @@ if GetDepend('AUDIO_LOCAL_MUSIC'):
     DefineGroup('audio_resample_psram', resampler_sources, depend=[],
                 LOCAL_CCFLAGS=' -O2 -include "' + decoder_allocator + '"')
     control_allocator = os.path.abspath('../src/platform/epd_audio_control_alloc.h').replace('\\', '/')
-    for source_name, group_name, definitions in (
-            ('audio_mp3ctrl.c', 'audio_controller_psram', ['EPD_AUDIO_CONTROLLER_ALLOC=1']),
-            ('audio_server.c', 'audio_client_psram', [])):
-        selected_sources = []
-        for group in building.Projects:
-            selected = [source for source in group['src'] if source.name == source_name]
-            selected_sources += selected
-            group['src'] = [source for source in group['src'] if source not in selected]
-        if len(selected_sources) != 1:
-            raise ValueError('Expected exactly one SDK ' + source_name + ' source')
-        DefineGroup(group_name, selected_sources, depend=[],
-                    LOCAL_CPPDEFINES=definitions,
-                    LOCAL_CCFLAGS=' -include "' + control_allocator + '"')
+    # Replace SDK audio_mp3ctrl.c with platform src/platform/epd_audio_mp3ctrl.c
+    # so SDK audio_mp3ctrl.c stays 100% upstream while keeping PSRAM control alloc.
+    _dropped_mp3ctrl = set()
+    for group in building.Projects:
+        _drop = [source for source in group['src'] if source.name == 'audio_mp3ctrl.c']
+        _dropped_mp3ctrl.update(_drop)
+        group['src'] = [source for source in group['src'] if source not in _dropped_mp3ctrl]
+    if len(_dropped_mp3ctrl) != 1:
+        raise ValueError('Expected exactly one SDK audio_mp3ctrl.c source')
+    objs = _filter_nodes(objs, _dropped_mp3ctrl)
+    DefineGroup('audio_controller_psram', [env.File('../src/platform/epd_audio_mp3ctrl.c')],
+                depend=[],
+                CPPPATH=[os.path.abspath('../src/platform')],
+                LOCAL_CPPDEFINES=['EPD_AUDIO_CONTROLLER_ALLOC=1'],
+                LOCAL_CCFLAGS=' -include "' + control_allocator + '"')
+    selected_sources = []
+    for group in building.Projects:
+        selected = [source for source in group['src'] if source.name == 'audio_server.c']
+        selected_sources += selected
+        group['src'] = [source for source in group['src'] if source not in selected]
+    if len(selected_sources) != 1:
+        raise ValueError('Expected exactly one SDK audio_server.c source')
+    DefineGroup('audio_client_psram', selected_sources, depend=[],
+                LOCAL_CPPDEFINES=[],
+                LOCAL_CCFLAGS=' -include "' + control_allocator + '"')
 
 # Component objects capture the completed HCPU environment, with private options
 # applied in cloned environments rather than SDK global compilation groups.
@@ -264,7 +300,11 @@ import building
 from ua import PrepareUA
 PrepareUA(building.Projects, os.path.join(SIFLI_SDK, 'rtos/rtthread'), Dir('#').abspath)
 from app_profile import stabilize_module_defines
-module_defines = []
+module_defines = [
+    'RT_USING_MEMHEAP_OWNER=1',
+    'RT_USING_THREAD_MEM_CONTEXT=1',
+    'RT_USING_MODULE_OBJECT_CONTEXT=1',
+]
 if ARGUMENTS.get('INPUT_TEST') == '1':
     module_defines.append('EPD_INPUT_TEST_ENABLED=1')
 if debug_console:
@@ -319,6 +359,16 @@ preinstall = select_apps(ARGUMENTS.get('PREINSTALL', ''))
 env['APP_NM'] = os.path.join(rtconfig.EXEC_PATH, 'arm-none-eabi-nm.exe')
 env['APP_JOBS'] = GetOption('num_jobs')
 env['APP_PACKAGE_DIR'] = ARGUMENTS.get('APP_PACKAGE_DIR', 'app-resources')
+if GetDepend('LVGL_V9'):
+    from gen_platform_exports import verify_elf as verify_rtmsymtab_elf
+    def _verify_rtmsymtab_action(target, source, env):
+        if not verify_rtmsymtab_elf(str(target[0]), nm_bin=env['APP_NM']):
+            return 1
+        return 0
+    env.AddPostAction(
+        TARGET,
+        Action(_verify_rtmsymtab_action, 'Verify RTMSymTab LVGL proxy & isolation contract'),
+    )
 packages = add_selected_packages(env, SIFLI_SDK, '..', list(dict.fromkeys(apps + preinstall)))
 from lfs_image import add_image
 fs_bin = add_image(env, SIFLI_SDK, ARGUMENTS.get('STORAGE_IMPORT'),

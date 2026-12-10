@@ -827,6 +827,28 @@ static void owned_public_lfs_quarantine(void)
     }
     CHECK(close_calls==calls&&open_handles()==1);
 }
+static void watch_sleep_remount_keeps_revision(void)
+{
+    const char *book = "/sdcard/books/source.bin";
+    CHECK(storage_path_pin(book));
+    uint32_t token = storage_path_revision(book);
+    CHECK(token != 0);
+    /* Churn > WATCH_SLOTS unrelated SD paths; pinned book token stays intact. */
+    for(unsigned i = 0; i < 256; ++i) {
+        char p[64]; snprintf(p,sizeof(p),"/sdcard/cache/item-%u.bin",i);
+        storage_path_revision(p);
+    }
+    CHECK(storage_path_revision(book) == token);
+    /* Sleep-resume remount keeps revision and pin without resetting slots. */
+    volumes[STORAGE_SD].ops = watches[STORAGE_SD].original;
+    storage_watch_mount_ex(STORAGE_SD, true);
+    CHECK(storage_path_revision(book) == token);
+    /* Fresh non-sleep mount (card swap) resets epoch and invalidates old token. */
+    volumes[STORAGE_SD].ops = watches[STORAGE_SD].original;
+    storage_watch_mount_ex(STORAGE_SD, false);
+    CHECK(storage_path_revision(book) != token);
+    storage_path_unpin(book);
+}
 static const struct { const char *name; test_fn run; } cases[] = {
     {"owned_public_lifecycle",owned_public_lifecycle},
     {"owned_public_lfs_quarantine",owned_public_lfs_quarantine},
@@ -874,6 +896,7 @@ static const struct { const char *name; test_fn run; } cases[] = {
     {"replace_close_recovered_by_operation",replace_close_recovered_by_operation},
     {"lfs_close_quarantined",lfs_close_quarantined},
     {"record_load_close_failure",record_load_close_failure},
+    {"watch_sleep_remount_keeps_revision",watch_sleep_remount_keeps_revision},
 };
 int main(int argc, char **argv)
 {

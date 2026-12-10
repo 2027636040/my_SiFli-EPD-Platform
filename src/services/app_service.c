@@ -15,12 +15,15 @@
 #include "portal/portal.h"
 #include "platform/epd_power.h"
 #include "platform/epd_memory.h"
+#include "platform/epd_rt_context_port.h"
 #include "speech/speech_internal.h"
 #include "ui_settings_internal.h"
 #include "platform/epd_resource_runtime.h"
 #include "platform/app_catalog.h"
 #include "platform/app_memory_pressure.h"
+#ifdef AUDIO_USING_MANAGER
 #include "platform/epd_pcm_output.h"
+#endif
 
 struct epd_service
 {
@@ -37,7 +40,7 @@ struct epd_service
     void *module;
     storage_volume_t volume;
     uint32_t storage_session;
-    bool stopping, worker_done, ui_done;
+    bool stopping, worker_done, worker_waiting, ui_done;
     void (*stop_notify)(void *);
     void *stop_context;
     bool ui_requested;
@@ -72,7 +75,16 @@ static bool ui_processing;
 static uint32_t summary_revision;
 static struct rt_mutex activity_lock;
 static bool activity_lock_ready;
+static void (*idle_notify_cb)(void);
+static rt_thread_t ui_thread;
 static void service_stop(const char *id, bool preserve_schedule);
+static bool workers_idle_locked(void);
+
+static bool on_ui_thread(void)
+{
+    rt_thread_t self = rt_thread_self();
+    return self != RT_NULL && self == ui_thread;
+}
 
 static bool service_schedule_hold(epd_service_t *service)
 {
@@ -173,7 +185,7 @@ static void service_runtime_unpin(epd_service_t *service)
     RT_ASSERT(service->runtime_users);
     --service->runtime_users;
     rt_hw_interrupt_enable(guard);
-    epd_power_notify();
+    if (!on_ui_thread()) epd_power_notify();
 }
 
 static epd_memory_owner_t service_enter(epd_service_t *service, bool cleanup)
@@ -303,7 +315,14 @@ static bool service_flush(epd_service_t *service, bool leaving_page)
         service->cleanup_retry = false;
         service->cleanup_retry_ms = 0;
     }
+    void (*idle_notify)(void) = RT_NULL;
+    if (idle_notify_cb && workers_idle_locked())
+    {
+        idle_notify = idle_notify_cb;
+        idle_notify_cb = RT_NULL;
+    }
     rt_hw_interrupt_enable(guard);
+    if (idle_notify) idle_notify();
     return saved;
 }
 
@@ -332,7 +351,7 @@ bool epd_service_mark_dirty(epd_service_t *service)
             break;
         }
     rt_hw_interrupt_enable(guard);
-    if (found) epd_power_notify();
+    if (found && !on_ui_thread()) epd_power_notify();
     return found;
 }
 RTM_EXPORT(epd_service_mark_dirty);
@@ -508,7 +527,7 @@ void app_service_background_changed(epd_memory_owner_t owner)
         }
     }
     rt_hw_interrupt_enable(guard);
-    epd_power_notify();
+    if (!on_ui_thread()) epd_power_notify();
 }
 
 uint32_t epd_service_wait(epd_service_t *service, rt_int32_t ticks)
@@ -519,10 +538,29 @@ uint32_t epd_service_wait(epd_service_t *service, rt_int32_t ticks)
      * owns one worker pass, ending when that worker next becomes idle. */
     if (worker) service_schedule_release(service, false);
     if (epd_service_cancelled(service)) return EPD_SERVICE_STOP;
+#if defined(RT_THREAD_STAT_MASK) && defined(RT_TIMER_FLAG_ACTIVATED)
+    rt_tick_t min_idle = rt_tick_from_millisecond(300);
+    bool long_wait = worker && (ticks == RT_WAITING_FOREVER ||
+                                (ticks > 0 && (rt_tick_t)ticks >= min_idle));
+    if (long_wait)
+    {
+        void (*idle_notify)(void) = RT_NULL;
+        rt_base_t guard = rt_hw_interrupt_disable();
+        service->worker_waiting = true;
+        if (idle_notify_cb && workers_idle_locked())
+        {
+            idle_notify = idle_notify_cb;
+            idle_notify_cb = RT_NULL;
+        }
+        rt_hw_interrupt_enable(guard);
+        if (idle_notify) idle_notify();
+    }
+#endif
     rt_event_recv(&service->wakeup, EPD_SERVICE_WAKE | EPD_SERVICE_NETWORK | EPD_SERVICE_STOP,
                    RT_EVENT_FLAG_OR | RT_EVENT_FLAG_CLEAR, ticks, &events);
     if (worker) {
         rt_base_t guard = rt_hw_interrupt_disable();
+        service->worker_waiting = false;
         service->schedule_pending = false;
         rt_hw_interrupt_enable(guard);
     }
@@ -533,7 +571,7 @@ RTM_EXPORT(epd_service_wait);
 void epd_service_wake(epd_service_t *service)
 {
     if (service) rt_event_send(&service->wakeup, EPD_SERVICE_WAKE);
-    epd_power_notify();
+    if (!on_ui_thread()) epd_power_notify();
 }
 RTM_EXPORT(epd_service_wake);
 
@@ -616,7 +654,7 @@ void epd_service_ui_request(epd_service_t *service, uint32_t delay_ms)
         changed = true;
     }
     rt_hw_interrupt_enable(level);
-    if (changed) epd_power_notify();
+    if (changed && !on_ui_thread()) epd_power_notify();
 }
 RTM_EXPORT(epd_service_ui_request);
 
@@ -643,7 +681,7 @@ void app_service_ui_signal(uint32_t events)
         wake = true;
     }
     rt_hw_interrupt_enable(level);
-    if (wake) epd_power_notify();
+    if (wake && !on_ui_thread()) epd_power_notify();
     app_ui_signal(events);
 }
 
@@ -670,6 +708,55 @@ uint32_t app_service_ui_delay(uint32_t default_ms)
     }
     rt_hw_interrupt_enable(level);
     return default_ms;
+}
+
+static bool workers_idle_locked(void)
+{
+    if (ui_remaining != 0) return false;
+#if defined(RT_THREAD_STAT_MASK) && defined(RT_TIMER_FLAG_ACTIVATED)
+    rt_tick_t now = rt_tick_get();
+    rt_tick_t min_idle = rt_tick_from_millisecond(300);
+#endif
+    for (epd_service_t *service = services; service; service = service->next)
+    {
+        if (service->stopping || service->ui_requested ||
+            service->flush_active || service->callers)
+            return false;
+#if defined(RT_THREAD_STAT_MASK) && defined(RT_TIMER_FLAG_ACTIVATED)
+        if (!service->worker_done)
+        {
+            if (!service->worker_waiting &&
+                (service->worker.stat & RT_THREAD_STAT_MASK) != RT_THREAD_SUSPEND)
+                return false;
+            if (service->wakeup.set != 0)
+                return false;
+            if (service->worker.thread_timer.parent.flag & RT_TIMER_FLAG_ACTIVATED)
+            {
+                rt_int32_t remain = (rt_int32_t)(service->worker.thread_timer.timeout_tick - now);
+                if (remain < (rt_int32_t)min_idle)
+                    return false;
+            }
+        }
+#endif
+    }
+    return true;
+}
+
+bool app_service_workers_idle(void)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    bool idle = workers_idle_locked();
+    rt_hw_interrupt_enable(level);
+    return idle;
+}
+
+bool app_service_arm_idle_notify(void (*cb)(void))
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    bool busy = cb != RT_NULL && !workers_idle_locked();
+    idle_notify_cb = busy ? cb : RT_NULL;
+    rt_hw_interrupt_enable(level);
+    return busy;
 }
 
 int app_service_command(const char *id, int argc, char **argv)
@@ -1052,7 +1139,14 @@ void epd_service_release(epd_service_t *service)
             rt_event_send(&item->wakeup, EPD_SERVICE_WAKE);
             break;
         }
+    void (*idle_notify)(void) = RT_NULL;
+    if (found && idle_notify_cb && workers_idle_locked())
+    {
+        idle_notify = idle_notify_cb;
+        idle_notify_cb = RT_NULL;
+    }
     rt_hw_interrupt_enable(level);
+    if (idle_notify) idle_notify();
     if (found) {
         service_runtime_sync(service);
         service_runtime_unpin(service);
@@ -1308,7 +1402,7 @@ static void service_stop(const char *id, bool preserve_schedule)
             epd_system_service_stopped(service);
         }
         rt_event_send(&service->wakeup, EPD_SERVICE_STOP);
-        epd_power_notify();
+        if (!on_ui_thread()) epd_power_notify();
     }
 }
 
@@ -1412,6 +1506,7 @@ static bool service_ui_step(epd_service_t *service, bool maintenance, bool once)
 
 static void process(bool maintenance, bool once)
 {
+    ui_thread = rt_thread_self();
     if (ui_processing) return;
     if (!maintenance) service_scheduled_process();
     ui_processing = true;
@@ -1446,6 +1541,7 @@ void app_service_maintenance_process(void)
 
 void app_service_ui_begin_iteration(void)
 {
+    ui_thread = rt_thread_self();
     if (ui_processing) return;
     for (epd_service_t *service = services; service; service = service->next)
         service->ui_ran_this_iteration = false;
@@ -1453,6 +1549,7 @@ void app_service_ui_begin_iteration(void)
 
 void app_service_ui_process_foreground(const char *app_id)
 {
+    ui_thread = rt_thread_self();
     if (ui_processing || !app_id || epd_power_sleeping()) return;
     ui_processing = true;
     for (epd_service_t *service = services; service; service = service->next)
@@ -1558,7 +1655,11 @@ bool app_service_flush_app(const char *app_id)
 bool app_service_flush_app_for_nav(const char *app_id)
 {
     if (!app_id || !*app_id || ui_processing) return false;
+#ifdef AUDIO_USING_MANAGER
     bool audio_active = epd_audio_is_active();
+#else
+    bool audio_active = false;
+#endif
     bool ok = true;
     ui_processing = true;
     for (epd_service_t *service = services; service; service = service->next)

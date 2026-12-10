@@ -3,6 +3,7 @@
 #include "platform/app_content.h"
 #include "platform/epd_app_font.h"
 #include "epd_app.h"
+#include "app_lv_proxy.h"
 #include "epd_memory_manager.h"
 #include "epd_input.h"
 #include "epd_refresh.h"
@@ -180,17 +181,36 @@ const lv_font_t *epd_app_font_style(epd_font_role_t role, unsigned flags)
     return ui_font_style(epd_app_font_role(role), flags);
 }
 RTM_EXPORT(epd_app_font_style);
+static bool epd_app_parent_allowed(lv_obj_t *parent)
+{
+    epd_memory_owner_t caller = epd_memory_owner_current();
+    if (caller == EPD_MEMORY_OWNER_SYSTEM) return true;
+    return parent && app_lv_owner_is_open(caller) && app_lv_caller_owns_obj(caller, parent);
+}
+
 void epd_app_object_init(lv_obj_t *obj) { epd_obj_init(obj); }
 lv_obj_t *epd_app_label(lv_obj_t *p, const char *t, int x, int y, int w, const lv_font_t *f)
 {
+    if (!epd_app_parent_allowed(p)) return NULL;
     lv_obj_t *label = label_create(p, t, x, y, w, f);
-    if (f == ui_font_title()) lv_obj_set_style_text_color(label, lv_color_black(), 0);
+    if (label && f == ui_font_title()) lv_obj_set_style_text_color(label, lv_color_black(), 0);
     return label;
 }
 lv_obj_t *epd_app_centered_label(lv_obj_t *p, const char *t, int x, int y, int w, const lv_font_t *f)
-{ return centered_label(p, t, x, y, w, f); }
-lv_obj_t *epd_app_panel(lv_obj_t *p, int x, int y, int w, int h) { return panel_create(p, x, y, w, h); }
-lv_obj_t *epd_app_icon(lv_obj_t *p, const lv_image_dsc_t *s, int x, int y) { return icon_create(p, s, x, y); }
+{
+    if (!epd_app_parent_allowed(p)) return NULL;
+    return centered_label(p, t, x, y, w, f);
+}
+lv_obj_t *epd_app_panel(lv_obj_t *p, int x, int y, int w, int h)
+{
+    if (!epd_app_parent_allowed(p)) return NULL;
+    return panel_create(p, x, y, w, h);
+}
+lv_obj_t *epd_app_icon(lv_obj_t *p, const lv_image_dsc_t *s, int x, int y)
+{
+    if (!epd_app_parent_allowed(p)) return NULL;
+    return icon_create(p, s, x, y);
+}
 bool epd_app_text(lv_obj_t *label, const char *text) { return text_update(label, text); }
 bool epd_app_status_text(lv_obj_t *label, const char *text)
 {
@@ -214,7 +234,7 @@ static void toast_dismiss(void)
 {
     /* Toast overlays live on lv_layer_top() and outlive any dynamic .sap page
      * that invoked epd_app_toast(); own both timer and pill under SYSTEM so
-     * lv_execution_context_cancel() on app exit never leaves dangling pointers. */
+     * app_lv_proxy_cancel_owner() on app exit never leaves dangling pointers. */
     epd_memory_owner_t previous = epd_memory_owner_enter_trusted(EPD_MEMORY_OWNER_SYSTEM);
     lv_timer_t *timer = toast_timer;
     toast_timer = NULL;
@@ -292,6 +312,7 @@ void epd_app_toast(const char *text, uint32_t duration_ms)
         return;
     }
     toast_obj = pill;
+    lv_obj_move_foreground(pill);
     if (previous != EPD_MEMORY_OWNER_INVALID) epd_memory_owner_leave_trusted(previous);
 }
 RTM_EXPORT(epd_app_toast);
@@ -516,7 +537,9 @@ void epd_app_clean_draw_buffer(lv_draw_buf_t *buffer)
 lv_obj_t *epd_app_button(lv_obj_t *parent, int x, int y, int width, int height,
                          const char *text, lv_event_cb_t callback, void *data)
 {
+    if (!epd_app_parent_allowed(parent)) return NULL;
     lv_obj_t *button = panel_create(parent, x, y, width, height);
+    if (!button) return NULL;
     lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(button, LV_OBJ_FLAG_CLICK_FOCUSABLE);
     /* Avoid LV_STATE_PRESSED repaints on EPD: press+release would queue two
@@ -525,7 +548,7 @@ lv_obj_t *epd_app_button(lv_obj_t *parent, int x, int y, int width, int height,
     lv_obj_set_style_outline_color(button, lv_color_black(), LV_STATE_FOCUS_KEY);
     lv_obj_set_style_outline_width(button, 3, LV_STATE_FOCUS_KEY);
     lv_obj_set_style_outline_pad(button, -4, LV_STATE_FOCUS_KEY);
-    if (callback) lv_obj_add_event_cb(button, callback, LV_EVENT_CLICKED, data);
+    if (callback) app_lv_proxy_obj_add_event_cb(button, callback, LV_EVENT_CLICKED, data);
     epd_input_add_object(button);
     if (text)
     {
@@ -579,11 +602,16 @@ RTM_EXPORT(epd_app_back_button_layout);
 
 lv_obj_t *epd_app_back_button_cb(lv_obj_t *screen, lv_event_cb_t callback, void *data)
 {
+    if (!epd_app_parent_allowed(screen)) return NULL;
     lv_obj_t *button = lv_obj_create(screen);
+    if (!button) return NULL;
     lv_obj_remove_style_all(button);
     lv_obj_remove_flag(button, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICK_FOCUSABLE);
     lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(button, callback, LV_EVENT_CLICKED, data);
+    if (callback == back_clicked)
+        lv_obj_add_event_cb(button, callback, LV_EVENT_CLICKED, data);
+    else if (callback)
+        app_lv_proxy_obj_add_event_cb(button, callback, LV_EVENT_CLICKED, data);
     lv_obj_set_style_outline_color(button, lv_color_black(), LV_STATE_FOCUS_KEY);
     lv_obj_set_style_outline_width(button, 3, LV_STATE_FOCUS_KEY);
     lv_obj_set_style_outline_pad(button, -4, LV_STATE_FOCUS_KEY);
@@ -609,10 +637,11 @@ RTM_EXPORT(gui_app_this_page_memory);
 RTM_EXPORT(gui_app_this_page_userdata);
 RTM_EXPORT(gui_app_create_page_for_app_ext);
 RTM_EXPORT(gui_app_close_anim);
-RTM_EXPORT(lv_screen_active);
+/* lv_screen_active, lv_obj_create, lv_obj_add_event_cb, lv_event_get_user_data,
+ * lv_timer_create/delete/get_user_data, lv_group_create/delete, and
+ * lv_display_add/remove_event_cb_with_user_data are exported via app_lv_proxy.c. */
 RTM_EXPORT(lv_color_white);
 RTM_EXPORT(lv_color_black);
-RTM_EXPORT(lv_obj_create);
 RTM_EXPORT(lv_image_create);
 RTM_EXPORT(lv_image_set_src);
 RTM_EXPORT(lv_image_get_src);
@@ -642,7 +671,6 @@ RTM_EXPORT(lv_obj_set_pos);
 RTM_EXPORT(lv_obj_set_size);
 RTM_EXPORT(lv_obj_set_ext_click_area);
 RTM_EXPORT(lv_pct);
-RTM_EXPORT(lv_obj_add_event_cb);
 RTM_EXPORT(lv_obj_remove_style_all);
 RTM_EXPORT(lv_obj_add_flag);
 RTM_EXPORT(lv_obj_remove_flag);
@@ -658,22 +686,16 @@ RTM_EXPORT(lv_obj_set_style_border_color);
 RTM_EXPORT(lv_obj_set_style_border_opa);
 RTM_EXPORT(lv_obj_align);
 RTM_EXPORT(lv_obj_center);
-RTM_EXPORT(lv_event_get_user_data);
 RTM_EXPORT(lv_obj_delete);
 RTM_EXPORT(lv_obj_clean);
-RTM_EXPORT(lv_timer_create);
-RTM_EXPORT(lv_timer_delete);
 RTM_EXPORT(lv_timer_pause);
 RTM_EXPORT(lv_timer_resume);
 RTM_EXPORT(lv_timer_reset);
 RTM_EXPORT(lv_timer_set_period);
-RTM_EXPORT(lv_timer_get_user_data);
 RTM_EXPORT(lv_canvas_get_draw_buf);
 RTM_EXPORT(lv_color_hex);
 RTM_EXPORT(lv_event_get_target_obj);
 RTM_EXPORT(lv_group_add_obj);
-RTM_EXPORT(lv_group_create);
-RTM_EXPORT(lv_group_delete);
 RTM_EXPORT(lv_group_focus_obj);
 RTM_EXPORT(lv_group_get_focused);
 RTM_EXPORT(lv_group_remove_all_objs);
@@ -700,8 +722,6 @@ RTM_EXPORT(lv_tick_elaps);
 RTM_EXPORT(lv_tick_get);
 RTM_EXPORT(lv_display_trigger_activity);
 RTM_EXPORT(lv_display_get_default);
-RTM_EXPORT(lv_display_add_event_cb);
-RTM_EXPORT(lv_display_remove_event_cb_with_user_data);
 
 void epd_app_status(epd_app_status_t *out)
 {
@@ -717,7 +737,7 @@ void epd_app_request_full_refresh(void) { epd_refresh_request_full(); }
 void epd_app_request_clean_full_refresh(void) { epd_refresh_request_clean_full(); }
 bool epd_app_open_text_settings(void) { return ui_navigation_open(UI_PAGE_TEXT_SETTINGS); }
 bool epd_app_open_font_install(void) { return reading_fonts_open_install(); }
-bool epd_app_open_reading_fonts(void) { return ui_navigation_open(UI_PAGE_READING_FONTS); }
+bool epd_app_open_reading_fonts(void) { return reading_fonts_open_manage(); }
 RTM_EXPORT(epd_app_open_font_install);
 RTM_EXPORT(epd_app_open_reading_fonts);
 RTM_EXPORT(ui_settings_set);
@@ -852,7 +872,6 @@ RTM_EXPORT(lv_obj_remove_state);
 RTM_EXPORT(lv_obj_get_child);
 RTM_EXPORT(lv_obj_get_child_count);
 RTM_EXPORT(lv_obj_get_parent);
-RTM_EXPORT(lv_obj_set_parent);
 RTM_EXPORT(lv_obj_move_to_index);
 RTM_EXPORT(lv_obj_check_type);
 RTM_EXPORT(lv_obj_update_layout);

@@ -1120,7 +1120,7 @@ void settings_resume(void)
     {
         char refresh[64], brightness[48], navigation[64];
         reading_font_info_t font;
-        bool found = reading_font_get(reading_font_selected(), &font);
+        bool found = reading_font_get(READING_FONT_BUILTIN, &font);
         frontlight_snapshot_t light;
         frontlight_get(&light);
         if (!light.output_valid) strcpy(brightness, "--");
@@ -1433,6 +1433,11 @@ void settings_process(void)
          current->id == UI_PAGE_NETWORK_STATUS || current->id == UI_PAGE_BLUETOOTH_SETTINGS ||
          current->id == UI_PAGE_USB_SETTINGS || current->id == UI_PAGE_TEXT_SETTINGS ||
          current->id == UI_PAGE_DISPLAY_SETTINGS)) settings_resume();
+}
+
+void settings_pause(void)
+{
+    if (current && settings_wireless_handles(current->id)) settings_wireless_pause();
 }
 
 void settings_stop(void)

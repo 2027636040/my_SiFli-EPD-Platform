@@ -3,6 +3,9 @@
 #define EPD_SHARED_SERVICE_H
 
 #include <rtthread.h>
+#ifndef EPD_MEMORY_HOST
+#include "epd_rt_context_port.h"
+#endif
 #include "epd_memory_manager.h"
 
 typedef struct {

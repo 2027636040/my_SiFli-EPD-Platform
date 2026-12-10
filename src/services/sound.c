@@ -185,7 +185,7 @@ static bool backend_ready(void)
     state.max_level = maximum;
     if (!defaults_ready)
     {
-        preference_t initial = {{100, 100, 0, 0}, false, EPD_TONE_ARGON, EPD_TONE_TICK};
+        preference_t initial = {{100, 100, 0, 0}, true, EPD_TONE_ARGON, EPD_TONE_TICK};
         for (unsigned i = 0; i < sizeof(types) / sizeof(types[0]); ++i)
         {
             uint8_t level = audio_server_get_private_volume(types[i]);
@@ -194,7 +194,8 @@ static bool backend_ready(void)
             if (channels[i] == EPD_SOUND_NOTIFICATION) initial.volume[channels[i]] =
                 (uint8_t)(((uint32_t)level * 100u + maximum / 2u) / maximum);
         }
-        initial.muted = audio_server_get_public_speaker_mute() != 0;
+        /* Whole-device default is muted on first boot (no persisted sound.bin). */
+        initial.muted = true;
         defaults = initial;
         defaults_ready = true;
     }

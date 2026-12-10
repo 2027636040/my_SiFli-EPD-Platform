@@ -30,6 +30,14 @@
 #include "boards/battery/battery.h"
 #ifdef RT_USING_PM
 #include "bf0_pm.h"
+#if defined(SF32LB57X) && defined(SOC_BF0_HCPU) && defined(BSP_USING_NOR_FLASH2)
+#include "drv_flash.h"
+#endif
+#endif
+#ifdef AUDIO_USING_MANAGER
+#include "platform/epd_pcm_output.h"
+#else
+static inline bool epd_audio_is_active(void) { return false; }
 #endif
 #if defined(RT_USING_WIFI) && defined(RT_WLAN_DEVICE_STA_NAME)
 #include "net/wlan_service.h"
@@ -37,6 +45,7 @@
 #include <rthw.h>
 #if defined(EPD_BOARD_SF32LB57_EPD) && defined(BSP_USING_TOUCHD) && defined(PM_DEEP_ENABLE)
 #include "bsp_touch_pm.h"
+#include "bsp_touch_ft5446.h"
 #include "ui_control_center.h"
 #include "ui_navigation.h"
 #define EPD_FOREGROUND_STANDBY 1
@@ -60,11 +69,22 @@ static bool wlan_suspending;
 #endif
 static bool resume_user_wakeup;
 static bool board_resumed;
-static uint32_t prepare_started, last_activity;
+static uint32_t prepare_started, last_activity, standby_quiet_since;
+extern bool epd_compute_idle(void);
+extern bool epd_compute_arm_idle_notify(void (*cb)(void));
+#define WAKE_EVENT_WORK 1u
+#define WAKE_EVENT_IDLE 2u
 #define POWER_PREPARE_TIMEOUT_MS 60000u
-#define FOREGROUND_STANDBY_IDLE_MS 400u
-#define FOREGROUND_STANDBY_MAX_WAIT_MS 500u
+#define FOREGROUND_STANDBY_IDLE_MS 80u
+#define FOREGROUND_STANDBY_MAX_WAIT_MS 10000u
 #define FOREGROUND_STANDBY_MIN_WAIT_MS 30u
+#define TOUCH_STANDBY_IDLE_MS 300u
+#define TOUCH_STANDBY_QUIET_MS 60u
+#define TOUCH_STANDBY_BUSY_BACKOFF_MS 500u
+#define TOUCH_STANDBY_MIN_DELAY_MS 200u
+#define TOUCH_STANDBY_POLL_FAST_MS 75u
+#define TOUCH_STANDBY_POLL_SLOW_MS 100u
+#define TOUCH_STANDBY_POLL_SLOW_AFTER_MS 2000u
 static epd_power_policy_t policy;
 static lv_obj_t *wallpaper;
 static uint32_t wallpaper_submission;
@@ -85,10 +105,24 @@ static void ui_run_active(bool active)
 {
 #ifdef RT_USING_PM
     static bool held;
-    if (held == active) return;
-    if (active) pm_scenario_start(PM_SCENARIO_UI);
-    else pm_scenario_stop(PM_SCENARIO_UI);
-    held = active;
+    if (active)
+    {
+        if (held && (rt_pm_run_mode_get() == PM_RUN_MODE_HIGH_SPEED || board_pm_panel_clock_owned()))
+            return;
+#if defined(SF32LB57X) && defined(SOC_BF0_HCPU) && defined(BSP_USING_NOR_FLASH2)
+        rt_flash_lock(FLASH2_BASE_ADDR);
+#endif
+        pm_scenario_start(PM_SCENARIO_UI);
+#if defined(SF32LB57X) && defined(SOC_BF0_HCPU) && defined(BSP_USING_NOR_FLASH2)
+        rt_flash_unlock(FLASH2_BASE_ADDR);
+#endif
+        held = true;
+    }
+    else if (held)
+    {
+        pm_scenario_stop(PM_SCENARIO_UI);
+        held = false;
+    }
 #else
     (void)active;
 #endif
@@ -109,8 +143,22 @@ rt_err_t epd_power_init(void)
 void epd_power_notify(void)
 {
     if (!initialized) return;
-    (void)rt_event_send(&wake_event, 1u);
+    (void)rt_event_send(&wake_event, WAKE_EVENT_WORK);
 }
+
+void epd_power_notify_idle(void)
+{
+    if (!initialized) return;
+    (void)rt_event_send(&wake_event, WAKE_EVENT_IDLE);
+}
+
+#ifdef EPD_FOREGROUND_STANDBY
+static void standby_idle_notify(void)
+{
+    if (!initialized) return;
+    (void)rt_event_send(&wake_event, WAKE_EVENT_IDLE);
+}
+#endif
 
 bool epd_power_key_wakeup(void)
 {
@@ -129,8 +177,10 @@ bool epd_power_key_wakeup(void)
 void epd_power_activity(void)
 {
     if (state == POWER_ASLEEP) return;
+    ui_run_active(true);
     input_changed = true;
     last_activity = lv_tick_get();
+    standby_quiet_since = last_activity;
     epd_refresh_note_activity();
     epd_power_policy_activity(&policy, last_activity);
     epd_power_notify();
@@ -924,11 +974,28 @@ uint32_t epd_power_next_delay(uint32_t delay)
          app_modules_retiring() || (state != POWER_ACTIVE && state != POWER_ASLEEP)) &&
         delay > 20u) delay = 20u;
 #ifdef EPD_FOREGROUND_STANDBY
-    if (state == POWER_ACTIVE && bsp_touch_disabled() && !ui_shell_locked())
+    if (state == POWER_ACTIVE && !ui_control_center_visible() && !ui_navigation_busy() &&
+        !epd_audio_is_active())
     {
-        uint32_t idle = lv_tick_elaps(last_activity);
-        if (idle < FOREGROUND_STANDBY_IDLE_MS && FOREGROUND_STANDBY_IDLE_MS - idle < delay)
-            delay = FOREGROUND_STANDBY_IDLE_MS - idle;
+        uint32_t wait_ms = 0u;
+        if (bsp_touch_disabled() && !ui_shell_locked())
+        {
+            uint32_t idle = lv_tick_elaps(last_activity);
+            if (idle < FOREGROUND_STANDBY_IDLE_MS) wait_ms = FOREGROUND_STANDBY_IDLE_MS - idle;
+            if (!wait_ms && (!app_service_workers_idle() || !epd_compute_idle()))
+                wait_ms = TOUCH_STANDBY_BUSY_BACKOFF_MS;
+        }
+        else if (!bsp_touch_disabled() && board_pm_touch_poll_standby_enabled())
+        {
+            uint32_t idle = lv_tick_elaps(last_activity);
+            uint32_t quiet = lv_tick_elaps(standby_quiet_since);
+            if (idle < TOUCH_STANDBY_IDLE_MS) wait_ms = TOUCH_STANDBY_IDLE_MS - idle;
+            if (quiet < TOUCH_STANDBY_QUIET_MS && TOUCH_STANDBY_QUIET_MS - quiet > wait_ms)
+                wait_ms = TOUCH_STANDBY_QUIET_MS - quiet;
+            if (!wait_ms && (!app_service_workers_idle() || !epd_compute_idle()))
+                wait_ms = TOUCH_STANDBY_BUSY_BACKOFF_MS;
+        }
+        if (wait_ms && wait_ms < delay) delay = wait_ms;
     }
 #endif
     delay = frontlight_next_delay(delay);
@@ -940,11 +1007,44 @@ static bool foreground_standby_allowed(uint32_t delay)
 #ifdef EPD_FOREGROUND_STANDBY
     if (delay < FOREGROUND_STANDBY_MIN_WAIT_MS || !bsp_touch_disabled() ||
         state != POWER_ACTIVE || shutdown_state != SHUTDOWN_IDLE ||
+        epd_audio_is_active() ||
         storage_changing() || storage_release_requested() || app_modules_retiring() ||
         ui_shell_locked() || ui_control_center_visible() || ui_navigation_busy() ||
         lv_tick_elaps(last_activity) < FOREGROUND_STANDBY_IDLE_MS ||
-        btpan_get_state() != BTPAN_STATE_OFF) return false;
+        !btpan_is_standby_idle()) return false;
 
+    frontlight_snapshot_t light;
+    frontlight_get(&light);
+    if (light.available && (!light.output_valid || light.output_pending || light.output_percent))
+        return false;
+
+    sleep_guard_snapshot_t guard;
+    sleep_guard_snapshot(&guard);
+    return !guard.held_count && can_prepare(&guard) && epd_refresh_idle() && board_pm_display_idle() &&
+           app_service_workers_idle() && epd_compute_idle();
+#else
+    (void)delay;
+    return false;
+#endif
+}
+
+static bool touch_standby_allowed(uint32_t delay)
+{
+#ifdef EPD_FOREGROUND_STANDBY
+    if (!board_pm_touch_poll_standby_enabled() || delay < TOUCH_STANDBY_MIN_DELAY_MS ||
+        bsp_touch_disabled() || !bsp_touch_ft5446_active() ||
+        state != POWER_ACTIVE || shutdown_state != SHUTDOWN_IDLE ||
+        epd_audio_is_active() ||
+        storage_changing() || storage_release_requested() || app_modules_retiring() ||
+        ui_control_center_visible() || ui_navigation_busy() ||
+        lv_tick_elaps(last_activity) < TOUCH_STANDBY_IDLE_MS ||
+        lv_tick_elaps(standby_quiet_since) < TOUCH_STANDBY_QUIET_MS ||
+        !btpan_is_standby_idle() || !app_service_workers_idle() || !epd_compute_idle())
+        return false;
+#if defined(RT_USING_WIFI) && defined(RT_WLAN_DEVICE_STA_NAME)
+    wlan_radio_status_t wifi;
+    if (wlan_service_radio_status(&wifi) == RT_EOK && wifi.enabled) return false;
+#endif
     frontlight_snapshot_t light;
     frontlight_get(&light);
     if (light.available && (!light.output_valid || light.output_pending || light.output_percent))
@@ -959,16 +1059,225 @@ static bool foreground_standby_allowed(uint32_t delay)
 #endif
 }
 
+#ifdef EPD_FOREGROUND_STANDBY
+/* True when the system is idle and only waiting out the brief standby settle
+ * window (or panel discharge) before entering DEEP standby, so keeping 48 MHz
+ * avoids a wasted 240 MHz PLL ramp right before DEEP sleep. */
+static bool standby_imminent(uint32_t delay)
+{
+    if (state != POWER_ACTIVE || shutdown_state != SHUTDOWN_IDLE ||
+        epd_audio_is_active() || storage_changing() || storage_release_requested() ||
+        app_modules_retiring() || ui_control_center_visible() || ui_navigation_busy() ||
+        !btpan_is_standby_idle() || !app_service_workers_idle() || !epd_compute_idle())
+        return false;
+    bool fg_mode = bsp_touch_disabled() && !ui_shell_locked() &&
+                   delay >= FOREGROUND_STANDBY_MIN_WAIT_MS;
+    bool touch_mode = !bsp_touch_disabled() && board_pm_touch_poll_standby_enabled() &&
+                      bsp_touch_ft5446_active() && delay >= TOUCH_STANDBY_MIN_DELAY_MS;
+    if (!fg_mode && !touch_mode) return false;
+#if defined(RT_USING_WIFI) && defined(RT_WLAN_DEVICE_STA_NAME)
+    if (touch_mode)
+    {
+        wlan_radio_status_t wifi;
+        if (wlan_service_radio_status(&wifi) == RT_EOK && wifi.enabled) return false;
+    }
+#endif
+    frontlight_snapshot_t light;
+    frontlight_get(&light);
+    if (light.available && (!light.output_valid || light.output_pending || light.output_percent))
+        return false;
+    sleep_guard_snapshot_t guard;
+    sleep_guard_snapshot(&guard);
+    return !guard.held_count && can_prepare(&guard);
+}
+#endif
+
 void epd_power_wait(uint32_t delay)
 {
-    bool standby = foreground_standby_allowed(delay) && board_pm_set_foreground_standby(true);
-    /* Non-AON peripherals (including TF detect and USB presence) are sampled
-     * again after a bounded tickless wait even without a PA34 wake edge. */
-    if (standby && delay > FOREGROUND_STANDBY_MAX_WAIT_MS) delay = FOREGROUND_STANDBY_MAX_WAIT_MS;
+    static uint8_t no_wait_streak;
     rt_uint32_t events = 0;
+    /* Consume an already-pending wake without paying PM/I2C transition cost. */
+    if (rt_event_recv(&wake_event, WAKE_EVENT_WORK | WAKE_EVENT_IDLE,
+        RT_EVENT_FLAG_OR | RT_EVENT_FLAG_CLEAR, RT_WAITING_NO, &events) == RT_EOK)
+    {
+        if ((events & WAKE_EVENT_WORK) && state == POWER_ACTIVE && shutdown_state == SHUTDOWN_IDLE)
+            ui_run_active(true);
+        if ((events & WAKE_EVENT_WORK) || !epd_refresh_idle() ||
+            state != POWER_ACTIVE || shutdown_state != SHUTDOWN_IDLE)
+        {
+            /* Bound back-to-back non-blocking UI iterations so a busy UI
+             * producer cannot permanently starve priority >= 20 workers/shell. */
+            if (++no_wait_streak >= 8u)
+            {
+                no_wait_streak = 0;
+                rt_thread_delay(1);
+            }
+            return;
+        }
+    }
+    no_wait_streak = 0;
+
+    if (delay < TOUCH_STANDBY_MIN_DELAY_MS)
+        standby_quiet_since = lv_tick_get();
+
+    /* Drop panel PMIC from hot standby (~150 uA) to cold sleep (~10 uA) once
+     * the post-interaction window has elapsed and the display is idle. */
+    if (state == POWER_ACTIVE && shutdown_state == SHUTDOWN_IDLE)
+    {
+        uint32_t panel_idle_ms = TOUCH_STANDBY_IDLE_MS;
+#ifdef EPD_FOREGROUND_STANDBY
+        if (bsp_touch_disabled()) panel_idle_ms = FOREGROUND_STANDBY_IDLE_MS;
+#endif
+        if (lv_tick_elaps(last_activity) >= panel_idle_ms &&
+            epd_refresh_idle() && board_pm_display_idle())
+        {
+            board_pm_panel_sleep();
+        }
+    }
+
+    if (foreground_standby_allowed(delay))
+    {
+        ui_run_active(false);
+        bool standby = board_pm_set_foreground_standby(true);
+        if (standby)
+        {
+            uint32_t started = lv_tick_get();
+            uint32_t non_aon = board_pm_non_aon_snapshot();
+            for (;;)
+            {
+                uint32_t remaining = delay;
+                if (delay != UINT32_MAX)
+                {
+                    uint32_t elapsed = lv_tick_elaps(started);
+                    if (elapsed >= delay) break;
+                    remaining = delay - elapsed;
+                }
+                if (remaining < FOREGROUND_STANDBY_MIN_WAIT_MS) break;
+                uint32_t slice = remaining > FOREGROUND_STANDBY_MAX_WAIT_MS ?
+                                 FOREGROUND_STANDBY_MAX_WAIT_MS : remaining;
+                rt_err_t wait_err = rt_event_recv(&wake_event, WAKE_EVENT_WORK,
+                    RT_EVENT_FLAG_OR | RT_EVENT_FLAG_CLEAR,
+                    rt_tick_from_millisecond(slice), &events);
+                if (wait_err == RT_EOK) break;
+                if (board_pm_key_pressed() || !bsp_touch_disabled() ||
+                    epd_audio_is_active() ||
+                    board_pm_non_aon_snapshot() != non_aon ||
+                    !app_service_workers_idle() || !epd_compute_idle()) break;
+            }
+            (void)board_pm_set_foreground_standby(false);
+        }
+        ui_run_active(true);
+        standby_quiet_since = lv_tick_get();
+        return;
+    }
+
+#ifdef EPD_FOREGROUND_STANDBY
+    if (touch_standby_allowed(delay))
+    {
+        rt_err_t poll_err = bsp_touch_ft5446_set_poll_standby(true, false);
+        if (poll_err == -RT_EBUSY)
+        {
+            /* A finger arrived during transition; stay active and process it. */
+            last_activity = lv_tick_get();
+            standby_quiet_since = last_activity;
+            return;
+        }
+        if (poll_err == RT_EOK)
+        {
+            bool touch_woke = false;
+            ui_run_active(false);
+            bool deep_on = board_pm_set_touch_poll_standby(true);
+            if (deep_on)
+            {
+                uint32_t started = lv_tick_get();
+                uint32_t non_aon = board_pm_non_aon_snapshot();
+                for (;;)
+                {
+                    uint32_t remaining = delay;
+                    if (delay != UINT32_MAX)
+                    {
+                        uint32_t elapsed = lv_tick_elaps(started);
+                        if (elapsed >= delay) break;
+                        remaining = delay - elapsed;
+                    }
+                    if (remaining < FOREGROUND_STANDBY_MIN_WAIT_MS) break;
+                    uint32_t poll_ms = lv_tick_elaps(last_activity) >= TOUCH_STANDBY_POLL_SLOW_AFTER_MS ?
+                                       TOUCH_STANDBY_POLL_SLOW_MS : TOUCH_STANDBY_POLL_FAST_MS;
+                    uint32_t slice = remaining > poll_ms ? poll_ms : remaining;
+                    rt_err_t wait_err = rt_event_recv(&wake_event, WAKE_EVENT_WORK,
+                        RT_EVENT_FLAG_OR | RT_EVENT_FLAG_CLEAR,
+                        rt_tick_from_millisecond(slice), &events);
+                    /* Always sample touch BEFORE exiting on wake_event so a
+                     * concurrent background wakeup can never mask a live finger. */
+                    if (bsp_touch_ft5446_poll_contact())
+                    {
+                        touch_woke = true;
+                        break;
+                    }
+                    if (wait_err == RT_EOK || board_pm_key_pressed() ||
+                        epd_audio_is_active() ||
+                        !board_pm_touch_poll_standby_enabled() ||
+                        board_pm_non_aon_snapshot() != non_aon ||
+                        !app_service_workers_idle() || !epd_compute_idle())
+                        break;
+                }
+                (void)board_pm_set_touch_poll_standby(false);
+            }
+            ui_run_active(true);
+            (void)bsp_touch_ft5446_set_poll_standby(false, touch_woke);
+            standby_quiet_since = lv_tick_get();
+            if (touch_woke) last_activity = standby_quiet_since;
+            return;
+        }
+    }
+
+    bool armed_svc = false, armed_comp = false;
+    if (state == POWER_ACTIVE && shutdown_state == SHUTDOWN_IDLE &&
+        !ui_control_center_visible() && !ui_navigation_busy() &&
+        delay >= TOUCH_STANDBY_MIN_DELAY_MS)
+    {
+        if (!app_service_workers_idle())
+        {
+            armed_svc = app_service_arm_idle_notify(standby_idle_notify);
+            if (!armed_svc) return;
+        }
+        if (!epd_compute_idle())
+        {
+            armed_comp = epd_compute_arm_idle_notify(standby_idle_notify);
+            if (!armed_comp)
+            {
+                if (armed_svc) (void)app_service_arm_idle_notify(RT_NULL);
+                return;
+            }
+        }
+    }
+#endif
+
+#ifdef EPD_FOREGROUND_STANDBY
+    if (state == POWER_ACTIVE && shutdown_state == SHUTDOWN_IDLE &&
+        !board_pm_panel_clock_owned() && !standby_imminent(delay))
+    {
+        ui_run_active(true);
+    }
+#else
+    if (state == POWER_ACTIVE && shutdown_state == SHUTDOWN_IDLE &&
+        !board_pm_panel_clock_owned())
+    {
+        ui_run_active(true);
+    }
+#endif
+
     rt_int32_t timeout = delay == UINT32_MAX ? RT_WAITING_FOREVER :
         delay ? rt_tick_from_millisecond(delay) : 1;
-    (void)rt_event_recv(&wake_event, 1u,
+    rt_err_t wait_err = rt_event_recv(&wake_event, WAKE_EVENT_WORK | WAKE_EVENT_IDLE,
         RT_EVENT_FLAG_OR | RT_EVENT_FLAG_CLEAR, timeout, &events);
-    if (standby) (void)board_pm_set_foreground_standby(false);
+#ifdef EPD_FOREGROUND_STANDBY
+    if (armed_svc) (void)app_service_arm_idle_notify(RT_NULL);
+    if (armed_comp) (void)epd_compute_arm_idle_notify(RT_NULL);
+#endif
+    if (wait_err == RT_EOK && (events & WAKE_EVENT_WORK) &&
+        state == POWER_ACTIVE && shutdown_state == SHUTDOWN_IDLE)
+    {
+        ui_run_active(true);
+    }
 }

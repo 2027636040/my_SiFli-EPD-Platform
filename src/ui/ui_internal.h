@@ -91,6 +91,7 @@ typedef struct
 const ui_page_ops_t *ui_page_operations(ui_page_id_t page);
 bool settings_action(int *target);
 void settings_resume(void);
+void settings_pause(void);
 void settings_process(void);
 void settings_stop(void);
 void settings_restore_focus(void);

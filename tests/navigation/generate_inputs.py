@@ -15,7 +15,7 @@ start = source.index("static void navigation_update(")
 end = source.index("static lv_point_t sound_press_point;", start)
 parts = parts[:2] + [source[start:end]]
 start = source.index("    if (shell.screen != lv_screen_active())")
-end = source.index("    if (ui_shell_locked())", start)
+end = source.index("    if (ui_shell_locked()", start)
 parts.append("static void shell_screen_process(void)\n{\n" + source[start:end] + "}")
 start = source.index("static lv_obj_t *edge_create(")
 parts.append(source[start:source.index("\n}", start) + 2])

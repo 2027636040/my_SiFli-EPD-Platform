@@ -64,7 +64,7 @@ static rt_err_t display_tx_complete(rt_device_t lcd, void *buffer)
     /* Wake the UI thread directly instead of hopping through the low-priority
      * (prio 25) system workqueue, eliminating inter-frame scheduling jitter. */
     lcd_completion_pending = true;
-    epd_power_notify();
+    epd_power_notify_idle();
     return result;
 }
 
@@ -141,6 +141,8 @@ static uint32_t last_input_at;
 #ifdef EPD_DISPLAY_CHUNKS
 #define L8_CRISP_SETTLE_MS 1150u
 #define L8_CRISP_RETRY_MS 100u
+#define L8_TURN_BURST_WINDOW_MS 1800u
+#define L8_TURN_BURST_KEEPALIVE_MS 400u
 #define L8_FLAG_TURN  1u
 #define L8_FLAG_DU    2u
 #define L8_FLAG_CRISP 4u
@@ -150,11 +152,17 @@ static uint32_t prepared_generation;
 static lv_timer_t *l8_crisp_timer;
 static lv_obj_t *l8_burst_screen;
 static uint32_t l8_last_input_at;
+static uint32_t l8_last_turn_at;
+static bool l8_last_turn_valid;
 static uint8_t l8_frame_flags, l8_prepared_flags, l8_submitted_flags;
 static bool l8_pending_crisp, l8_crisp_settling, l8_crisp_armed;
 static uint32_t l8_stat_du_turns, l8_stat_gl_turns;
 static uint32_t l8_stat_crisp_armed, l8_stat_crisp_fired, l8_stat_crisp_done;
 static uint32_t l8_stat_crisp_deferred, l8_stat_crisp_retry, l8_stat_crisp_cancelled;
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
+static uint32_t l8_dbg_calls, l8_dbg_hits, l8_dbg_reject, l8_dbg_detail;
+static lv_area_t l8_dbg_area;
+#endif
 #if defined(DRV_EPIC_NEW_API)
 static struct rt_semaphore rl_done_sem;
 static volatile uint32_t rl_inflight;
@@ -490,6 +498,7 @@ static void l8_burst_reset(void)
     l8_burst_pause_crisp();
     l8_burst_screen = NULL;
     l8_frame_flags = l8_prepared_flags = l8_submitted_flags = 0;
+    l8_last_turn_valid = false;
 }
 
 static void discard_prepared(bool redraw)
@@ -1035,9 +1044,22 @@ static void submit_prepared(void)
     bool fast_burst = (flags & L8_FLAG_DU) || prepared_change == CHANGE_FAST ||
                       prepared_change == CHANGE_A2 || prepared_change == CHANGE_INPUT;
     bool reader_turn = (flags & L8_FLAG_TURN) != 0;
-    uint32_t keepalive_ms = (fast_burst || reader_turn) ? 1250u :
-        ((flags & L8_FLAG_CRISP) || is_unlock_settle || prepared_change >= CHANGE_FULL || locked || maintenance) ? 0u : 250u;
-    uint32_t vcom_keepalive_ms = (fast_burst || reader_turn) && !locked && !maintenance ? 150u : 0u;
+    bool reader_burst = false;
+    if (reader_turn)
+    {
+        uint32_t now = lv_tick_get();
+        reader_burst = l8_last_turn_valid && lv_tick_elaps(l8_last_turn_at) < L8_TURN_BURST_WINDOW_MS;
+        l8_last_turn_at = now;
+        l8_last_turn_valid = true;
+    }
+    /* Single reader page turns power down HV rails immediately so TPS65185
+     * does not burn ~30-50 mA and hold PM_SLEEP_MODE_IDLE for 1.25 s; rapid
+     * consecutive flips within L8_TURN_BURST_WINDOW_MS keep a short warm rail. */
+    uint32_t keepalive_ms = fast_burst ? 1250u :
+        reader_burst ? L8_TURN_BURST_KEEPALIVE_MS :
+        (reader_turn || (flags & L8_FLAG_CRISP) || is_unlock_settle ||
+         prepared_change >= CHANGE_FULL || locked || maintenance) ? 0u : 250u;
+    uint32_t vcom_keepalive_ms = (fast_burst || reader_burst) && !locked && !maintenance ? 150u : 0u;
     epd_display_set_rail_keepalive_ms(keepalive_ms);
     epd_display_set_vcom_keepalive_ms(vcom_keepalive_ms);
     record_submission(prepared_interaction, prepared_generation, prepared_change);
@@ -1539,6 +1561,10 @@ static void l8_scan_tree(lv_display_t *disp, lv_obj_t *obj, l8_bypass_scan_t *s)
         lv_area_t inter;
         if (lv_area_intersect(&inter, &obj->coords, &s->area) && !l8_obj_transparent(obj))
         {
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
+            l8_dbg_area = obj->coords;
+            l8_dbg_detail = (uint32_t)lv_obj_get_style_prop(obj, LV_PART_MAIN, LV_STYLE_BG_OPA).num;
+#endif
             s->obscured = true;
             return;
         }
@@ -1609,16 +1635,36 @@ static void l8_crisp_timer_cb(lv_timer_t *timer)
 /* Bypass LVGL composition for large unobscured L8 images (e.g. reader body). */
 static void try_prepare_l8_bypass(lv_display_t *display)
 {
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
+    ++l8_dbg_calls;
+#endif
     if (!prepare_enabled || !frame.allowed || !display || !display->act_scr ||
         display->prev_scr || (epd_display_pipe_active() && pipe_wanted()) || animation_depth > 0u ||
         slider_pipe_active ||
         (display->render_mode != LV_DISPLAY_RENDER_MODE_PARTIAL &&
          display->render_mode != LV_DISPLAY_RENDER_MODE_DIRECT) ||
         !display->inv_p || !epd_display_can_prepare())
+    {
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
+        l8_dbg_reject = 1u;
+        l8_dbg_detail = (!prepare_enabled ? 1u : 0u) | (!frame.allowed ? 2u : 0u) |
+            (display && display->prev_scr ? 4u : 0u) | (animation_depth ? 8u : 0u) |
+            (display && !display->inv_p ? 16u : 0u) | (!epd_display_can_prepare() ? 32u : 0u);
+#endif
         return;
+    }
     lv_display_rotation_t rot = lv_display_get_rotation(display);
     l8_bypass_scan_t s = {0};
-    if (!l8_find_bypass(display, &s)) return;
+    if (!l8_find_bypass(display, &s))
+    {
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
+        if (!s.found) { l8_dbg_reject = 3u; l8_dbg_detail = (uint32_t)rot; }
+        else if (s.obscured) { l8_dbg_reject = 4u; }
+        else if (l8_subtree_obscures(display->top_layer, &s.area)) { l8_dbg_reject = 5u; l8_dbg_area = s.area; }
+        else { l8_dbg_reject = 6u; l8_dbg_area = s.area; }
+#endif
+        return;
+    }
 
     lv_area_t out[LV_INV_BUF_SIZE], hits[LV_INV_BUF_SIZE];
     uint16_t out_p = 0, hit_p = 0;
@@ -1645,7 +1691,20 @@ static void try_prepare_l8_bypass(lv_display_t *display)
             out[out_p++] = *a;
         }
     }
-    if (!hit_p) return;
+    if (!hit_p)
+    {
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
+        l8_dbg_reject = 7u;
+        l8_dbg_area = s.area;
+#endif
+        return;
+    }
+#if defined(RT_USING_FINSH) && defined(EPD_DEBUG_CONSOLE)
+    ++l8_dbg_hits;
+    l8_dbg_reject = 0u;
+    l8_dbg_detail = (uint32_t)out_p;
+    l8_dbg_area = s.area;
+#endif
 
     if (frame.first_chunk)
     {
@@ -2029,8 +2088,16 @@ void epd_refresh_init(void)
     lcd_completion_dev = rt_device_find("lcd");
 #endif
     refresh_display = display;
-    display->stride_is_auto = 1;
-    lv_display_set_render_mode(display, LV_DISPLAY_RENDER_MODE_DIRECT);
+    lv_color_format_t cf = lv_display_get_color_format(display);
+    uint32_t hor = (uint32_t)lv_display_get_original_horizontal_resolution(display);
+    uint32_t ver = (uint32_t)lv_display_get_original_vertical_resolution(display);
+    uint32_t full_bytes = lv_draw_buf_width_to_stride(hor, cf) * ver;
+    if (full_bytes > 0u && display->buf_1 && display->buf_1->data_size >= full_bytes &&
+        (!display->buf_2 || display->buf_2->data_size >= full_bytes))
+    {
+        display->stride_is_auto = 1;
+        lv_display_set_render_mode(display, LV_DISPLAY_RENDER_MODE_DIRECT);
+    }
 #ifdef EPD_DISPLAY_CHUNKS
     if (lv_display_get_color_format(display) == LV_COLOR_FORMAT_L8)
         prepare_enabled = epd_display_prepare_init();
@@ -2072,6 +2139,7 @@ static void epd_l8_stats(int argc, char **argv)
         l8_stat_du_turns = l8_stat_gl_turns = 0;
         l8_stat_crisp_armed = l8_stat_crisp_fired = l8_stat_crisp_done = 0;
         l8_stat_crisp_deferred = l8_stat_crisp_retry = l8_stat_crisp_cancelled = 0;
+        l8_dbg_calls = l8_dbg_hits = l8_dbg_reject = l8_dbg_detail = 0;
     }
     rt_kprintf("epd_l8 du=%lu gl=%lu armed=%lu fired=%lu done=%lu deferred=%lu retry=%lu cancelled=%lu pending=%u armed_now=%u paused=%u\n",
                (unsigned long)l8_stat_du_turns, (unsigned long)l8_stat_gl_turns,
@@ -2080,6 +2148,11 @@ static void epd_l8_stats(int argc, char **argv)
                (unsigned long)l8_stat_crisp_retry, (unsigned long)l8_stat_crisp_cancelled,
                (unsigned)l8_pending_crisp, (unsigned)l8_crisp_armed,
                (unsigned)(l8_crisp_timer ? lv_timer_get_paused(l8_crisp_timer) : 1u));
+    rt_kprintf("epd_l8_dbg calls=%lu hits=%lu rej=%lu detail=%lu area=(%ld,%ld,%ld,%ld)\n",
+               (unsigned long)l8_dbg_calls, (unsigned long)l8_dbg_hits,
+               (unsigned long)l8_dbg_reject, (unsigned long)l8_dbg_detail,
+               (long)l8_dbg_area.x1, (long)l8_dbg_area.y1,
+               (long)l8_dbg_area.x2, (long)l8_dbg_area.y2);
 }
 MSH_CMD_EXPORT(epd_l8_stats, read or reset L8 burst and crisp settle counters);
 #endif

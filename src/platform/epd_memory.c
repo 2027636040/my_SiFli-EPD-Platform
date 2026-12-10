@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "epd_memory.h"
+#include "epd_rt_context_port.h"
 #include "ui/platform/app_memory.h"
 #include <rthw.h>
 #include <stdint.h>

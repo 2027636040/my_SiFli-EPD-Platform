@@ -56,12 +56,18 @@ size_t reading_font_list(reading_font_info_t *items, size_t capacity);
 bool reading_font_get(uint32_t id, reading_font_info_t *info);
 uint32_t reading_font_selected(void);
 uint32_t reading_font_revision(void);
+/* Pending TF-card candidate queued for the next DFU system-font installation
+ * (0 = none). Independent of the active reading font. */
+uint32_t reading_font_system_pending(void);
 /* UI thread, once at the start of a new reading session. Restores an available
  * preferred font; an in-flight startup/scan completes the restore on publication.
  * Later storage recovery alone does not switch an existing session's font. */
 bool reading_font_begin(void);
 rt_err_t reading_font_import(const char *source, storage_volume_t destination, uint32_t *ticket);
 rt_err_t reading_font_select(uint32_t id, uint32_t *ticket);
+/* Queue (or clear with id=0) a TF-card font for DFU system-font replacement on
+ * next restart without altering the active reading font. */
+rt_err_t reading_font_select_system(uint32_t id, uint32_t *ticket);
 /* Deletes installed records even when validation failed or the file is missing.
  * The volume must be mounted. Active streams are revoked after fallback is
  * published; remaining leases fail the job with EBUSY without deleting data. */

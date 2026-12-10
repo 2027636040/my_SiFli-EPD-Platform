@@ -163,6 +163,7 @@ void app_card_process(void)
     if (modal && !blocked && lv_obj_has_flag(modal, LV_OBJ_FLAG_HIDDEN))
     {
         lv_obj_remove_flag(modal, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(modal);
         refresh();
         epd_input_clear();
     }
@@ -202,6 +203,7 @@ void app_card_process(void)
     prompt_session = session;
     /* System overlay survives app_fwk navigation and owns its input scope. */
     modal = epd_app_panel(lv_layer_top(), 0, 0, 684, 1216);
+    lv_obj_move_foreground(modal);
     lv_obj_set_style_bg_opa(modal, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(modal, 0, 0);
     lv_obj_add_flag(modal, LV_OBJ_FLAG_CLICKABLE);

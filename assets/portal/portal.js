@@ -692,8 +692,8 @@ function packageControls() {
   }
   drawPackage(); return packagePanel;
 }
-const fontPhases = { idle: '就绪', queued: '等待设备执行', receiving: '设备正在接收字体', copying: '正在复制字体', validating: '正在校验字体', committing: '正在保存字体', done: '任务已完成', failed: '任务失败' };
-function fontPending(data) { return !!data && (data.busy || ['queued', 'receiving', 'copying', 'validating', 'committing'].includes(data.phase)); }
+const fontPhases = { idle: '就绪', queued: '等待设备执行', receiving: '设备正在接收字体', copying: '正在复制字体', validating: '正在校验字体', estimating: '正在估算容量', committing: '正在保存字体', done: '任务已完成', failed: '任务失败' };
+function fontPending(data) { return !!data && (data.busy || ['queued', 'receiving', 'copying', 'validating', 'estimating', 'committing'].includes(data.phase)); }
 function fontStorage(font) { return { builtin: '内置', sd: 'TF 卡', internal: '内部存储' }[font.storage] || '未知位置'; }
 function fontBusy() { return readingFonts.sending || readingFonts.uploading || fontPending(readingFonts.data) || !!readingFonts.job && !readingFonts.job.finished; }
 function drawFonts() {

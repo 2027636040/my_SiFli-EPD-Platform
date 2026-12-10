@@ -2,6 +2,7 @@
 #include "epd_app.h"
 #include "epd_power.h"
 #include "platform/epd_memory_manager.h"
+#include "app_lv_proxy.h"
 #include <rthw.h>
 #include <rtm.h>
 
@@ -49,10 +50,14 @@ static void screen_deleted(lv_event_t *event)
 bool epd_app_ui_listen(lv_obj_t *screen, uint32_t events, void (*notify)(uint32_t, void *), void *user)
 {
     if (!screen) return false;
+    epd_memory_owner_t caller = epd_memory_owner_current();
+    if (caller != EPD_MEMORY_OWNER_SYSTEM &&
+        (!app_lv_owner_is_open(caller) || !app_lv_caller_owns_obj(caller, screen)))
+        return false;
     ui_listener_t *listener = ui_events.listeners;
     while (listener && listener->screen != screen) listener = listener->next;
     if (listener) {
-        if (epd_memory_owner_current() != listener->owner) return false;
+        if (caller != EPD_MEMORY_OWNER_SYSTEM && !app_lv_same_app(caller, listener->owner)) return false;
         if (notify) {
             listener->events = events;
             listener->notify = notify;
@@ -65,7 +70,7 @@ bool epd_app_ui_listen(lv_obj_t *screen, uint32_t events, void (*notify)(uint32_
         return true;
     }
     if (!notify) return true;
-    epd_memory_owner_t owner = epd_memory_owner_current();
+    epd_memory_owner_t owner = caller;
     if (!epd_memory_owner_retain_trusted(owner)) return false;
     listener = lv_malloc(sizeof(*listener));
     if (!listener || !lv_obj_add_event_cb(screen, screen_deleted, LV_EVENT_DELETE, listener)) {

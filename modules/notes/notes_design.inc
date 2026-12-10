@@ -154,8 +154,8 @@ static void design_list(void){
         lv_label_set_long_mode(nl,LV_LABEL_LONG_CLIP);
     }
 #ifdef EPD_WIDGET_ITEM_COUNT
-    /* Publish pinned (fallback latest) notes to Home widget */
-    {
+    /* Publish pinned (fallback latest) notes to Home widget once scan completes */
+    if (page->status.ready) {
         notes_row_t wrows[EPD_WIDGET_ITEM_COUNT];
         size_t wtot=notes_rows(wrows,0,EPD_WIDGET_ITEM_COUNT,"","",3,0);
         bool pinned_only=wtot>0;

@@ -8,7 +8,7 @@
 #define MODE_QUEUE_SIZE 2u
 static EpdDrawMode modes[MODE_QUEUE_SIZE];
 static unsigned head, count, since_full;
-static int period = 10, forced, manual = -1;
+static int period = 20, forced, manual = -1;
 static int displayed;
 static bool frame_pending, frame_auto;
 static unsigned cadence_version, frame_version;

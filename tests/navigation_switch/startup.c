@@ -18,7 +18,7 @@ typedef int rt_base_t;
 typedef uint32_t epd_memory_owner_t;
 typedef struct { const char *id; } gui_runing_app_t;
 typedef enum { page_st_created, page_st_started, page_st_resumed } page_state_t;
-typedef struct { gui_runing_app_t *parent; page_state_t state; } subpage_node_t;
+typedef struct { gui_runing_app_t *parent; page_state_t state; void *scr; } subpage_node_t;
 
 static gui_runing_app_t app = {"demo"};
 static subpage_node_t *scheduled;
@@ -43,6 +43,7 @@ static bool app_module_loaded(const char *id) { assert(!strcmp(id, app.id)); ret
 static bool app_service_running(const char *id) { assert(!strcmp(id, app.id)); return false; }
 static bool app_service_module_pins(const char *id) { assert(!strcmp(id, app.id)); return false; }
 static bool app_service_flush_app(const char *id) { assert(!strcmp(id, app.id)); ++flushes; return may_flush; }
+static bool app_service_flush_app_for_nav(const char *id) { return app_service_flush_app(id); }
 static const subpage_node_t *app_schedule_get_this_page(void) { return scheduled; }
 static int gui_app_goback(void) { ++back; return RT_EOK; }
 static int gui_app_exit(const char *id) { assert(!strcmp(id, app.id) && gui_live); ++exits; return RT_EOK; }

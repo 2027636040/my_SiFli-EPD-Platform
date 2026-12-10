@@ -91,10 +91,17 @@ static rt_err_t submit_sd_change(struct rt_mmcsd_host *host, rt_bool_t requested
     return result;
 }
 
+extern void epd_ui_schedule_on_mb_send(struct rt_mailbox *mb) __attribute__((weak));
+
 rt_err_t __wrap_rt_mb_send(struct rt_mailbox *mb, rt_uint32_t value)
 {
     if (mb != detect_mailbox || !mb)
-        return __real_rt_mb_send(mb, value);
+    {
+        rt_err_t result = __real_rt_mb_send(mb, value);
+        if (result == RT_EOK && mb && epd_ui_schedule_on_mb_send)
+            epd_ui_schedule_on_mb_send(mb);
+        return result;
+    }
     struct rt_mmcsd_host *host = (struct rt_mmcsd_host *)value;
     if (!host)
         return -RT_EINVAL;

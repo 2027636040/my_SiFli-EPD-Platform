@@ -8,8 +8,17 @@
 #endif
 static uint32_t storage_path_revision(const char *p) { (void)p; return media_generation; }
 static uint32_t storage_volume_revision(storage_volume_t v) { (void)v; return media_generation; }
+static unsigned host_path_pins;
+static bool storage_path_pin(const char *p) { (void)p; ++host_path_pins; return true; }
+static void storage_path_unpin(const char *p) { (void)p; assert(host_path_pins); --host_path_pins; }
 static unsigned storage_file_writers(const char *p) { (void)p; return 0; }
-static bool storage_session_valid(storage_volume_t v, uint32_t n) { (void)v; return n == media_generation; }
+static bool media_sleep_parked;
+static bool storage_session_valid(storage_volume_t v, uint32_t n) { (void)v; return media_present && n == media_generation; }
+static bool storage_session_preserved(storage_volume_t v, uint32_t n)
+{
+    if (v != STORAGE_SD) return media_present;
+    return n == media_generation && (media_present || media_sleep_parked);
+}
 static bool cache_card_available;
 static bool storage_available(storage_volume_t v) { return v == STORAGE_FLASH || cache_card_available; }
 static int hcpu_closedir(DIR *dir) { closedir(dir); return 0; }

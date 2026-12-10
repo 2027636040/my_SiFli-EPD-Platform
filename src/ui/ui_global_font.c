@@ -8,10 +8,10 @@ static uint32_t boot_candidate;
 
 void ui_global_font_boot(void)
 {
-    /* The installed Flash resource is the sole system font source this boot.
-     * Catalog choices are candidates for the next DFU transaction only. */
+    /* The installed Flash resource serves the system UI for this boot, while
+     * reading_font manages independent runtime reading fonts without latching.
+     * Only an explicit system_pending candidate triggers DFU on restart. */
     reading_font_init();
-    reading_font_latch_boot(0);
     install_on_boot=true;
     boot_candidate=UINT32_MAX;
     const system_font_header_t *h=ui_font_resource();
@@ -29,8 +29,9 @@ void ui_global_font_process(void)
     reading_font_status_t status;
     reading_font_get_status(&status);
     if (!status.ready || status.busy) return;
-    if (boot_candidate == UINT32_MAX) boot_candidate=status.preferred;
-    if (!status.preferred || status.preferred != boot_candidate) {
+    uint32_t pending = reading_font_system_pending();
+    if (boot_candidate == UINT32_MAX) boot_candidate=pending;
+    if (!pending || pending != boot_candidate) {
         install_on_boot=false;
         return;
     }

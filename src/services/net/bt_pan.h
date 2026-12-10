@@ -74,6 +74,8 @@ rt_err_t btpan_resume_result(void);
  *       network_reset_hold/start 暂停期间仍可设置蓝牙开关，解除暂停前不发起连接。
  */
 rt_err_t btpan_enable(bool enable);
+/** Control whether Classic BT Inquiry Scan (discoverable) is allowed (Bluetooth settings page only). */
+void btpan_set_discoverable(bool discoverable);
 
 #define BTPAN_LOCAL_NAME_MAX_BYTES 60
 
@@ -139,6 +141,8 @@ bool btpan_is_ready(void);
 bool btpan_is_connected(void);
 /** 任意蓝牙设备（经典蓝牙 ACL 或 BLE 连接，不限设备类型）是否已连接 */
 bool btpan_has_any_connection(void);
+/** True when Bluetooth is off or idle-ready with no active scan, link, or BLE activity. */
+bool btpan_is_standby_idle(void);
 /** PAN profile connected; this does not check DHCP, DNS or Internet access. */
 bool btpan_is_network_ready(void);
 

@@ -36,7 +36,6 @@
 #define RT_TICK_PER_SECOND 1000
 #endif
 #define RT_EINVAL 3
-#define LV_USE_EXECUTION_CONTEXT 1
 static char host_warning[256];
 #define LOG_W(...) ((void)snprintf(host_warning, sizeof(host_warning), __VA_ARGS__))
 #define EPD_AI_OK 0
@@ -188,6 +187,8 @@ static gui_runing_app_t *gui_app_trav(rt_list_t **cursor)
 }
 static void app_catalog_changed(void) {}
 static void epd_power_notify(void) {}
+static void bt_hid_platform_owner_closed(uint32_t owner) { (void)owner; }
+static void epd_pkg_service_cleanup_orphans(void) {}
 #define epd_get_str(...) "message"
 static bool app_package_read(const char *directory, const char *id, epd_app_entry_t *entry);
 struct rt_dlmodule { char name[32]; int nref; void (*cleanup_func)(struct rt_dlmodule *); };

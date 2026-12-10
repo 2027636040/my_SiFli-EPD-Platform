@@ -1,4 +1,5 @@
 #include "board_sdcard.h"
+#include "board_pm.h"
 #include "board.h"
 #include "bsp_tf_card.h"
 #include <rtdevice.h>
@@ -31,11 +32,13 @@ bool board_sdcard_poweroff_ready(void)
 #ifdef PKG_USING_EPD_SDCARD
 void board_sdcard_set_power(rt_bool_t enabled)
 {
+    if (!enabled) board_pm_tf_clock_reset();
     bsp_tf_card_set_power(enabled);
     if (enabled)
     {
         rt_thread_mdelay(BSP_TF_POWER_SETTLE_MS);
         bsp_tf_card_connect_bus();
+        board_pm_tf_clock_ensure_running();
     }
 }
 

@@ -10,6 +10,9 @@ rt_err_t epd_power_init(void);
 void epd_power_process(void);
 /* Wake the UI for input or maintenance; callable from interrupt context. */
 void epd_power_notify(void);
+/* Wake the UI wait loop solely to re-evaluate standby/sleep gates without
+ * forcing an immediate return to high-speed HCLK. */
+void epd_power_notify_idle(void);
 /* Physical key-line wake, independent of the ADC key identity. True consumes
  * this entire press during wallpaper handoff/sleep; false preserves normal input. */
 bool epd_power_key_wakeup(void);

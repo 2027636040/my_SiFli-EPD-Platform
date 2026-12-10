@@ -1,7 +1,9 @@
 #include <rtthread.h>
+#include "epd_rt_context_port.h"
 
 #ifdef AUDIO_USING_MANAGER
 #include "epd_pcm_output.h"
+#include "epd_audio_activity.h"
 #include "epd_memory.h"
 #include "epd_activity_work.h"
 #include <sifli_resample.h>

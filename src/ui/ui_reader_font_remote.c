@@ -138,6 +138,7 @@ struct glyph {
 };
 struct remote_font {
     lv_font_t font;
+    epd_memory_owner_t owner;
     remote_font_t *next, *work_next, *parent;
     reading_font_lease_t lease;
     face_t *primary, *fallback;
@@ -158,7 +159,7 @@ typedef struct page_pin {
     uint32_t count;
     glyph_t *glyphs[PAGE_PIN_CHUNK];
 } page_pin_t;
-struct epd_app_font_page { page_pin_t *pins; epd_memory_recovery_t recovery; };
+struct epd_app_font_page { page_pin_t *pins; epd_memory_recovery_t recovery; epd_memory_owner_t owner; };
 
 static struct rt_mutex cache_lock;
 static struct rt_semaphore work_event;
@@ -489,9 +490,13 @@ static bool has_inflight_glyphs(bool pixels)
     }
     return false;
 }
-static void *cache_allocate_recovery(size_t bytes, bool pixels, epd_memory_recovery_t *recovery)
+static void *cache_allocate_recovery_for(epd_memory_owner_t owner, size_t bytes, bool pixels, epd_memory_recovery_t *recovery)
 {
     size_t budget = pixels ? PIXEL_BUDGET : DESC_BUDGET;
+    epd_memory_owner_t effective_owner = epd_memory_owner_current();
+    if (effective_owner == EPD_MEMORY_OWNER_SYSTEM &&
+        owner != EPD_MEMORY_OWNER_INVALID && owner != EPD_MEMORY_OWNER_SYSTEM)
+        effective_owner = owner;
     if (!room(bytes, pixels)) {
         if (bytes <= budget && has_inflight_glyphs(pixels)) {
             rt_tick_t now = rt_tick_get();
@@ -499,7 +504,7 @@ static void *cache_allocate_recovery(size_t bytes, bool pixels, epd_memory_recov
                 recovery->reason != EPD_MEMORY_REJECT_LIMIT) {
                 memset(recovery, 0, sizeof(*recovery));
                 recovery->used = true; recovery->state = EPD_MEMORY_RECOVERY_PENDING;
-                recovery->owner = epd_memory_owner_current();
+                recovery->owner = effective_owner;
                 recovery->physical = epd_app_allocation_peak(bytes);
                 recovery->result = EPD_MEMORY_WAITING; recovery->reason = EPD_MEMORY_REJECT_LIMIT;
                 recovery->started = (uint32_t)now;
@@ -510,7 +515,7 @@ static void *cache_allocate_recovery(size_t bytes, bool pixels, epd_memory_recov
         }
         memset(recovery, 0, sizeof(*recovery));
         recovery->used = true; recovery->state = EPD_MEMORY_RECOVERY_DENIED;
-        recovery->owner = epd_memory_owner_current(); recovery->physical = epd_app_allocation_peak(bytes);
+        recovery->owner = effective_owner; recovery->physical = epd_app_allocation_peak(bytes);
         recovery->result = EPD_MEMORY_LIMIT; recovery->reason = EPD_MEMORY_REJECT_LIMIT;
         recovery->started = (uint32_t)rt_tick_get();
         return NULL;
@@ -522,12 +527,21 @@ static void *cache_allocate_recovery(size_t bytes, bool pixels, epd_memory_recov
      * reservation), allocate shared font cache entries directly under the
      * shared cache owner so the caller's credit is neither drained nor blocked
      * by speculative headroom floors. Ordinary callers keep their own owner
-     * identity for admission and settle into remote_resource via cache_adopt. */
+     * identity (explicitly captured on remote_font_t when invoked from SYSTEM
+     * context such as the font worker or LVGL render) and settle into
+     * remote_resource via cache_adopt. */
     remote_resource_publish();
     epd_memory_owner_t previous = EPD_MEMORY_OWNER_INVALID;
     if (epd_memory_credit_current() != EPD_MEMORY_OWNER_INVALID &&
         remote_resource.provider && remote_resource.owner != EPD_MEMORY_OWNER_INVALID)
         previous = epd_memory_owner_enter_trusted(remote_resource.owner);
+    else if (epd_memory_owner_current() == EPD_MEMORY_OWNER_SYSTEM &&
+             effective_owner != EPD_MEMORY_OWNER_SYSTEM &&
+             effective_owner != EPD_MEMORY_OWNER_INVALID)
+    {
+        if (!ui_font_owner_is_open(effective_owner)) return NULL;
+        previous = epd_memory_owner_enter_trusted(effective_owner);
+    }
     size_t peak = epd_app_allocation_peak(bytes);
     bool admitted = ui_font_memory_begin(recovery, peak);
     if (!admitted) {
@@ -566,6 +580,11 @@ static void *cache_allocate_recovery(size_t bytes, bool pixels, epd_memory_recov
 }
 static epd_memory_recovery_t create_recovery;
 
+static void *cache_allocate_recovery(size_t bytes, bool pixels, epd_memory_recovery_t *recovery)
+{
+    return cache_allocate_recovery_for(EPD_MEMORY_OWNER_INVALID, bytes, pixels, recovery);
+}
+
 static void *cache_allocate(size_t bytes, bool pixels)
 {
     return cache_allocate_recovery(bytes, pixels, &create_recovery);
@@ -574,7 +593,7 @@ static glyph_t *get_glyph_recovery(remote_font_t *f, uint32_t letter, epd_memory
 {
     glyph_t *g = lookup(f, letter);
     if (g) { touch(g); return g; }
-    g = cache_allocate_recovery(sizeof(*g), false, recovery);
+    g = cache_allocate_recovery_for(f->owner, sizeof(*g), false, recovery);
     if (!g) return NULL;
     memset(g, 0, sizeof(*g)); g->font = f; g->letter = letter;
     /* Descriptors held by LVGL must not resolve to a later allocation. */
@@ -701,6 +720,7 @@ lv_font_t *ui_reader_font_remote_create(uint32_t id, unsigned size, unsigned wei
         descriptor_bytes -= sizeof(*f); epd_app_free(f); unlock(); return NULL;
     }
     f->leased = id != 0; f->id = id; f->references = 1; f->generation = ++generation;
+    f->owner = ui_font_owner_retain();
     f->purpose = EPD_COMPUTE_FOREGROUND;
     f->style.size_px = (uint16_t)size; f->style.weight = weight <= 2 ? (uint8_t)weight : 0;
     f->font.get_glyph_dsc = descriptor_cb; f->font.get_glyph_bitmap = bitmap_cb;
@@ -998,7 +1018,11 @@ epd_app_font_page_t ui_reader_font_remote_page_create(void)
 {
     if (!initialized) return NULL;
     lock(); epd_app_font_page_t page = cache_allocate(sizeof(*page), false);
-    if (page) { memset(page, 0, sizeof(*page)); descriptor_bytes += sizeof(*page); }
+    if (page) {
+        memset(page, 0, sizeof(*page));
+        page->owner = ui_font_owner_retain();
+        descriptor_bytes += sizeof(*page);
+    }
     unlock(); return page;
 }
 int ui_reader_font_remote_page_pin(epd_app_font_page_t page, const lv_font_t *font,
@@ -1022,7 +1046,7 @@ int ui_reader_font_remote_page_pin(epd_app_font_page_t page, const lv_font_t *fo
     ++g->pins; resource_glyph_refresh(g); /* Protect this descriptor while making room for the pin. */
     page_pin_t *chunk = page->pins;
     if (!chunk || chunk->count >= PAGE_PIN_CHUNK) {
-        page_pin_t *pin = cache_allocate_recovery(sizeof(*pin), false, &page->recovery);
+        page_pin_t *pin = cache_allocate_recovery_for(page->owner, sizeof(*pin), false, &page->recovery);
         if (!pin) {
             int result = page->recovery.used && page->recovery.state == EPD_MEMORY_RECOVERY_PENDING ?
                 EPD_APP_FONT_PIN_PENDING : (memory_denied(&page->recovery) ? EPD_APP_FONT_NO_MEMORY : -1);
@@ -1048,6 +1072,8 @@ void ui_reader_font_remote_page_release(epd_app_font_page_t page)
         }
         descriptor_bytes -= sizeof(*p); epd_app_free(p);
     }
+    if (page->owner != EPD_MEMORY_OWNER_SYSTEM && page->owner != EPD_MEMORY_OWNER_INVALID)
+        epd_memory_owner_release_trusted(page->owner);
     descriptor_bytes -= sizeof(*page); epd_app_free(page); unlock();
 }
 
@@ -1227,7 +1253,8 @@ static source_block_t *source_cache_reserve(face_t *face, uint32_t offset, uint3
      * Metadata remains replaceable and ordinary reads retain at least 8 slots. */
     if (metadata && protected_count >= SOURCE_METADATA_MAX) block = old_metadata;
     else if (face->cache.bytes <= SOURCE_CACHE_LIMIT - SOURCE_BLOCK_CHARGE &&
-        source_cache_totals.bytes <= SOURCE_CACHE_TOTAL_LIMIT - SOURCE_BLOCK_CHARGE) {
+        source_cache_totals.bytes <= SOURCE_CACHE_TOTAL_LIMIT - SOURCE_BLOCK_CHARGE &&
+        epd_app_psram_available() >= sizeof(*block) + (256u * 1024u)) {
         block = cache_adopt(epd_app_alloc(sizeof(*block), EPD_APP_PSRAM));
         if (block) {
             block->resource_free = false; block->busy = true;
@@ -1536,9 +1563,9 @@ static bool store_glyph(glyph_t *g, const crf_glyph *record, const uint8_t *pixe
         bool room_now = charge <= PIXEL_BUDGET - pixel_bytes;
         void *allocation = NULL;
         if (!eager && !background) {
-            allocation = cache_allocate_recovery(charge, true, &g->font->memory_recovery);
+            allocation = cache_allocate_recovery_for(g->font->owner, charge, true, &g->font->memory_recovery);
         } else if (!background && g->render) {
-            allocation = cache_allocate_recovery(charge, true, &g->font->memory_recovery);
+            allocation = cache_allocate_recovery_for(g->font->owner, charge, true, &g->font->memory_recovery);
         } else if (room_now) {
             size_t peak = epd_app_allocation_peak(charge);
             if (!background || epd_app_psram_available() >= peak + (512u * 1024u)) {
@@ -2342,6 +2369,8 @@ static void worker_entry(void *unused)
                 for (glyph_t *g = oldest, *next; g; g = next) { next = g->newer; if (g->font == f) drop_glyph(g); }
                 remote_font_t **p = &fonts; while (*p != f) p = &(*p)->next; *p = f->next;
                 if (f->parent) unref(f->parent);
+                if (f->owner != EPD_MEMORY_OWNER_SYSTEM && f->owner != EPD_MEMORY_OWNER_INVALID)
+                    epd_memory_owner_release_trusted(f->owner);
                 descriptor_bytes -= sizeof(*f); --font_count; epd_app_free(f);
             }
             else if (pending && (!f->sleep_parked || f->error) && (!f->deferred || f->error)) schedule(f);

@@ -26,7 +26,8 @@ def main():
     source = (root / 'components/sdcard/src/sdcard.c').read_text(encoding='utf-8')
 
     def function(name):
-        begin = source.rfind('\nstatic ', 0, source.index(name + '(')) + 1
+        idx = source.index(name + '(')
+        begin = source.rfind('\n', 0, idx) + 1
         brace = source.index('{', begin)
         depth = 1
         end = brace + 1
@@ -39,13 +40,14 @@ def main():
     with tempfile.TemporaryDirectory(prefix='sdcard-release-') as temp:
         build = Path(temp)
         (build / 'production.inc').write_text('\n'.join(function(x) for x in
-            ('_next_id', '_notify_release_locked', '_pin_irq', '_drain')), encoding='utf-8')
+            ('_next_id', '_notify_release_locked', '_pin_irq', '_drain',
+             'sdcard_sleep_session_intact')), encoding='utf-8')
         exe = build / 'host.exe'
         checks = ['/Zi', '/fsanitize=address'] if use_asan else ['/RTC1']
         subprocess.run([cc, '/nologo', '/std:c11', '/utf-8', '/W4', '/WX', '/Od',
             *checks, '/D_CRT_SECURE_NO_WARNINGS', f'/I{build}',
             str(root / 'tests/sdcard_release/host.c'), f'/Fe{exe}'], cwd=build, env=env, check=True)
-        for case in ('success', 'quiet', 'insert', 'bounce', 'ack-race', 'sample-race', 'cancel'):
+        for case in ('success', 'quiet', 'insert', 'bounce', 'ack-race', 'sample-race', 'cancel', 'sleep-session'):
             subprocess.run([str(exe), case], cwd=build, env=env, check=True, timeout=10)
 
 

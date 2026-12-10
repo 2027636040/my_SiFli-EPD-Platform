@@ -10,6 +10,7 @@
 #include "platform/epd_power.h"
 #include "services/frontlight.h"
 #include "platform/epd_memory_manager.h"
+#include "app_lv_proxy.h"
 #include <rthw.h>
 #include <rtm.h>
 #if defined(EPD_BOARD_SF32LB57_EPD) && defined(BSP_USING_TOUCHD)
@@ -84,8 +85,8 @@ static physical_event_t key_queue[KEY_QUEUE_CAPACITY];
 static unsigned key_head, key_count;
 /* Queue, epoch and wake guard are shared with button/PM callbacks. */
 static unsigned input_epoch, processed_epoch;
-static bool consume_wake, release_observed;
-static rt_tick_t released_at;
+static bool consume_wake, release_observed, wake_power_hold;
+static rt_tick_t released_at, wake_power_tick;
 /* The active gesture and scope pointers belong only to the UI thread. */
 static input_scope_t *press_scope;
 static buttons_key_t held_key;
@@ -266,6 +267,7 @@ lv_group_t *epd_app_input_group(lv_obj_t *owner)
     if (!owner) return NULL;
     epd_memory_owner_t context = epd_memory_owner_current();
     if (!context_open(context)) return NULL;
+    if (context != EPD_MEMORY_OWNER_SYSTEM && !app_lv_caller_owns_obj(context, owner)) return NULL;
     input_scope_t *scope = scope_for_owner(owner);
     if (scope) return scope->group;
     if (!epd_memory_owner_retain_trusted(context)) return NULL;
@@ -338,6 +340,9 @@ RTM_EXPORT(epd_app_input_listen);
 
 void epd_app_input_unlisten(lv_obj_t *owner)
 {
+    if (!owner) return;
+    epd_memory_owner_t context = epd_memory_owner_current();
+    if (context != EPD_MEMORY_OWNER_SYSTEM && !app_lv_caller_owns_obj(context, owner)) return;
     input_scope_t *scope = scope_for_owner(owner);
     if (!scope) return;
     if (press_scope == scope) press_scope = NULL;
@@ -367,6 +372,11 @@ void epd_input_add_object(lv_obj_t *object)
 
 void epd_app_input_back(lv_obj_t *owner, lv_obj_t *button)
 {
+    if (!owner) return;
+    epd_memory_owner_t context = epd_memory_owner_current();
+    if (context != EPD_MEMORY_OWNER_SYSTEM &&
+        (!app_lv_caller_owns_obj(context, owner) ||
+         (button && !app_lv_caller_owns_obj(context, button)))) return;
     input_scope_t *scope = scope_for_owner(owner);
     if (!scope) return;
     if (scope->back) lv_obj_remove_event_cb_with_user_data(scope->back, back_deleted, scope);
@@ -382,10 +392,13 @@ RTM_EXPORT(epd_app_input_back);
 
 void epd_input_set_ops(lv_group_t *group, const epd_input_ops_t *ops)
 {
+    epd_memory_owner_t caller = epd_memory_owner_current();
     for (input_scope_t *scope = scopes; scope; scope = scope->next)
         if (scope->group == group)
         {
-            epd_memory_owner_t owner = ops ? epd_memory_owner_current() : EPD_MEMORY_OWNER_SYSTEM;
+            if (caller != EPD_MEMORY_OWNER_SYSTEM && !app_lv_caller_owns_obj(caller, scope->owner))
+                return;
+            epd_memory_owner_t owner = ops ? caller : EPD_MEMORY_OWNER_SYSTEM;
             if (!context_open(owner) || !epd_memory_owner_retain_trusted(owner)) return;
             epd_memory_owner_release_trusted(scope->ops_owner);
             scope->ops_owner = owner;
@@ -410,8 +423,22 @@ void epd_input_consume_wakeup(void)
     discard_queue();
     consume_wake = true;
     release_observed = false;
+    wake_power_hold = false;
     rt_hw_interrupt_enable(level);
     epd_power_notify();
+}
+
+static rt_tick_t press_start_tick(void)
+{
+    rt_tick_t now = rt_tick_get();
+    uint32_t edge = 0;
+    if (buttons_press_tick(&edge))
+    {
+        rt_tick_t started = (rt_tick_t)edge;
+        if ((rt_tick_t)(now - started) <= (rt_tick_t)rt_tick_from_millisecond(600))
+            return started;
+    }
+    return now;
 }
 
 static void physical_post(buttons_key_t key, bool pressed)
@@ -419,8 +446,14 @@ static void physical_post(buttons_key_t key, bool pressed)
     if (key < BUTTONS_KEY1 || key > BUTTONS_KEY3) return;
     /* PM arbitration and queue insertion share the interrupt boundary. */
     rt_base_t level = rt_hw_interrupt_disable();
+    rt_tick_t tick = pressed ? press_start_tick() : rt_tick_get();
     if (pressed && epd_power_key_wakeup())
     {
+        if (key == BUTTONS_KEY1 && !wake_power_hold)
+        {
+            wake_power_hold = true;
+            wake_power_tick = tick;
+        }
         rt_hw_interrupt_enable(level);
         return;
     }
@@ -428,14 +461,22 @@ static void physical_post(buttons_key_t key, bool pressed)
     {
         /* SDK RELEASED is already debounced, including a wake whose PRESSED
          * was lost before ADC resumed. SDK CLICKED/LONG never enter this queue. */
-        if (!pressed) consume_wake = release_observed = false;
+        if (pressed && key == BUTTONS_KEY1 && !wake_power_hold)
+        {
+            wake_power_hold = true;
+            wake_power_tick = tick;
+        }
+        else if (!pressed)
+        {
+            consume_wake = release_observed = wake_power_hold = false;
+        }
     }
     else if (key_count < KEY_QUEUE_CAPACITY)
     {
         physical_event_t *event = &key_queue[(key_head + key_count) % KEY_QUEUE_CAPACITY];
         event->key = key;
         event->pressed = pressed;
-        event->tick = rt_tick_get();
+        event->tick = tick;
         event->scope_identity = published_identity;
         ++key_count;
     }
@@ -445,6 +486,7 @@ static void physical_post(buttons_key_t key, bool pressed)
         discard_queue();
         consume_wake = pressed || buttons_pressed();
         release_observed = false;
+        wake_power_hold = false;
     }
     rt_hw_interrupt_enable(level);
     epd_power_notify();
@@ -461,17 +503,32 @@ static uint32_t remaining_ms(rt_tick_t started, int duration)
 
 static void wake_release_process(void)
 {
+    bool wake_long = false;
     rt_base_t level = rt_hw_interrupt_disable();
     if (consume_wake)
     {
-        if (buttons_pressed()) release_observed = false;
+        if (buttons_pressed())
+        {
+            release_observed = false;
+            if (wake_power_hold && !epd_power_sleeping() &&
+                !remaining_ms(wake_power_tick, KEY_HOLD_MS))
+            {
+                wake_power_hold = false;
+                wake_long = true;
+            }
+        }
         else if (!release_observed)
         {
+            wake_power_hold = false;
             release_observed = true;
             released_at = rt_tick_get();
         }
         else if (!remaining_ms(released_at, WAKE_RELEASE_MS))
-            consume_wake = release_observed = false;
+            consume_wake = release_observed = wake_power_hold = false;
+    }
+    else
+    {
+        wake_power_hold = false;
     }
     if (processed_epoch != input_epoch)
     {
@@ -480,6 +537,7 @@ static void wake_release_process(void)
         press_scope = NULL;
     }
     rt_hw_interrupt_enable(level);
+    if (wake_long) ui_shell_power_menu();
 }
 
 static void dispatch_application(epd_app_key_event_t event)
@@ -537,6 +595,9 @@ static void dispatch_long(void)
 rt_err_t epd_input_init(void)
 {
     buttons_init(physical_post);
+    /* If KEY1 is still held after the 5-second power-on hold, consume its
+     * eventual release so it never triggers an unintended click or lock. */
+    if (buttons_pressed()) epd_input_consume_wakeup();
     rt_device_t touch = rt_device_find("touch");
     for (lv_indev_t *indev = lv_indev_get_next(NULL); indev; indev = lv_indev_get_next(indev))
     {
@@ -684,6 +745,11 @@ uint32_t epd_input_next_delay(uint32_t default_ms)
     {
         /* Only an unidentified wake needs bounded PA34 release sampling. */
         uint32_t delay = release_observed ? remaining_ms(released_at, WAKE_RELEASE_MS) : 20;
+        if (wake_power_hold && !epd_power_sleeping())
+        {
+            uint32_t hold_delay = remaining_ms(wake_power_tick, KEY_HOLD_MS);
+            if (hold_delay < delay) delay = hold_delay;
+        }
         if (delay < default_ms) default_ms = delay;
     }
     rt_hw_interrupt_enable(level);

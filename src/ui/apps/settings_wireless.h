@@ -8,6 +8,7 @@
 bool settings_wireless_handles(ui_page_id_t page);
 void settings_wireless_create(lv_obj_t *screen);
 void settings_wireless_resume(void);
+void settings_wireless_pause(void);
 void settings_wireless_process(void);
 void settings_wireless_stop(void);
 void settings_wireless_delete(void);

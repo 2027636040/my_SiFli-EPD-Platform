@@ -917,6 +917,21 @@ rt_bool_t sdcard_is_sleep_resume(void)
     return s_card.sleep_resuming;
 }
 
+rt_bool_t sdcard_sleep_session_intact(uint32_t session)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    rt_bool_t intact = session != 0 &&
+                       s_card.sleep_session == session &&
+                       s_card.view.session == session &&
+                       s_card.sleep_removals == s_card.removals &&
+                       !s_card.invalidated && !s_card.fatal &&
+                       !s_card.view.export_requested &&
+                       (s_card.sleep_requested || s_card.sleep_applied ||
+                        s_card.sleep_transitioning);
+    rt_hw_interrupt_enable(level);
+    return intact;
+}
+
 rt_err_t sdcard_set_sleep(rt_bool_t sleeping)
 {
     rt_base_t level = rt_hw_interrupt_disable();

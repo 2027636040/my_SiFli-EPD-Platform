@@ -1,4 +1,4 @@
-"""Exercise LVGL execution context and input context isolation on host."""
+"""Exercise native LVGL v9 proxy isolation and input context isolation on host."""
 import argparse
 import os
 import shutil
@@ -32,14 +32,13 @@ def main():
     parser.add_argument("--build-dir", type=Path, help="Isolated CMake build directory")
     parser.add_argument("--asan", action="store_true", help="Enable AddressSanitizer/UBSan")
     parser.add_argument("--both-modes", action="store_true",
-                        help="Test both CONTEXT_ENABLED=ON and CONTEXT_ENABLED=OFF")
+                        help="Accepted for compatibility; native LVGL v9 has a single mode")
     args = parser.parse_args()
     here = Path(__file__).resolve().parent
     cmake, ctest = find_cmake_tools()
 
-    def run_mode(build, enabled):
+    def run_once(build):
         cmd = [cmake, "-S", str(here), "-B", str(build),
-               f"-DCONTEXT_ENABLED={'ON' if enabled else 'OFF'}",
                f"-DCONTEXT_ASAN={'ON' if args.asan else 'OFF'}"]
         if os.name == "nt":
             cmd += ["-A", "x64"]
@@ -56,17 +55,11 @@ def main():
             run_env.setdefault("UBSAN_OPTIONS", "print_stacktrace=1:halt_on_error=1")
         subprocess.run(test_cmd, env=run_env, check=True)
 
-    def execute(base):
-        modes = (True, False) if args.both_modes else (True,)
-        for enabled in modes:
-            sub = base / ("enabled" if enabled else "disabled") if len(modes) > 1 else base
-            run_mode(sub, enabled)
-
     if args.build_dir:
-        execute(args.build_dir.resolve())
+        run_once(args.build_dir.resolve())
     else:
-        with tempfile.TemporaryDirectory(prefix="lv-context-") as tmp:
-            execute(Path(tmp))
+        with tempfile.TemporaryDirectory(prefix="lv-proxy-") as tmp:
+            run_once(Path(tmp))
 
 
 if __name__ == "__main__":

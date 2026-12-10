@@ -12,14 +12,28 @@
 #include "board_service.h"
 #include "ui_font_resource.h"
 
+typedef enum { FONT_SCOPE_SYSTEM, FONT_SCOPE_READING } font_scope_t;
 static bool install_on_open;
+static font_scope_t open_scope;
+
+static bool open_with_scope(font_scope_t scope, bool install)
+{
+    open_scope = scope;
+    install_on_open = install;
+    if (ui_navigation_open(UI_PAGE_READING_FONTS)) return true;
+    open_scope = FONT_SCOPE_SYSTEM;
+    install_on_open = false;
+    return false;
+}
 
 bool reading_fonts_open_install(void)
 {
-    install_on_open = true;
-    if (ui_navigation_open(UI_PAGE_READING_FONTS)) return true;
-    install_on_open = false;
-    return false;
+    return open_with_scope(FONT_SCOPE_READING, true);
+}
+
+bool reading_fonts_open_manage(void)
+{
+    return open_with_scope(FONT_SCOPE_READING, false);
 }
 
 #define FONT_INSTALL (-18000)
@@ -66,9 +80,10 @@ typedef struct
     char source[STORAGE_PATH_MAX], job_text[144], estimate_text[144], space[2][64];
     storage_volume_t destination;
     uint32_t source_session, source_size, id, storage, locale, scale;
-    uint32_t glyph_offset, confirmation_serial, confirmation_id;
+    uint32_t glyph_offset, confirmation_serial, confirmation_id, system_pending;
     unsigned count, size, weight;
     int32_t bottom, width;
+    font_scope_t scope;
     font_mode_t mode;
     reading_font_status_t status;
     bool dirty, missing, glyphs_done, preview_failed, browse_dirty;
@@ -315,7 +330,9 @@ static void layout(reading_fonts_page_t *view)
     lv_obj_set_style_text_font(view->title, ui_font_settings_title(), 0);
     const char *title = view->mode == FONT_PREVIEW ? epd_get_str(reading_fonts_preview) :
         view->mode == FONT_BROWSER ? epd_get_str(reading_fonts_choose) :
-        view->mode == FONT_DESTINATION ? epd_get_str(reading_fonts_install) : epd_get_str(reading_fonts_title);
+        view->mode == FONT_DESTINATION ? epd_get_str(reading_fonts_install) :
+        view->scope == FONT_SCOPE_READING ? epd_get_str(reading_fonts_reading_title) :
+        epd_get_str(reading_fonts_title);
     text_update(view->title, title);
     bool preview = view->mode == FONT_PREVIEW && view->font && view->glyphs_done;
     object_visible(view->sample_box, preview);
@@ -333,7 +350,9 @@ static void layout(reading_fonts_page_t *view)
                         LV_MAX(1, height - epd_ui_px(24)));
         const char *notice = !view->font ? epd_get_str(reading_fonts_preview_unavailable) :
             !view->glyphs_done ? epd_get_str(reading_fonts_checking_glyphs) :
-            view->missing ? epd_get_str(reading_fonts_fallback) : epd_get_str(reading_fonts_preview_only);
+            view->missing ? epd_get_str(reading_fonts_fallback) :
+            view->scope == FONT_SCOPE_READING ? epd_get_str(reading_fonts_reading_preview_only) :
+            epd_get_str(reading_fonts_preview_only);
         text_update(view->notice, notice);
         lv_obj_set_style_text_font(view->notice, ui_font_settings_value(), 0);
         lv_obj_set_pos(view->notice, margin, top + height + epd_ui_px(8));
@@ -352,27 +371,36 @@ static void layout(reading_fonts_page_t *view)
 static unsigned render_list(reading_fonts_page_t *view)
 {
     unsigned count = 0;
+    bool system_scope = view->scope == FONT_SCOPE_SYSTEM;
     bool idle = view->status.ready && !working(&view->status) && job.kind == JOB_NONE && !storage_changing();
     view->rows[count++] = row(FONT_INSTALL, epd_get_str(reading_fonts_install), NULL, idle && storage_available(STORAGE_SD));
     count = status_row(view, count);
-    uint32_t result;
-    if (reading_font_install_result(&result))
-        view->rows[count++] = info_row(FONT_RESULT, epd_get_str(reading_fonts_install_result),
-            result == 0 ? epd_get_str(reading_fonts_installed_flash) : result == 1 ?
-            epd_get_str(reading_fonts_flash_capacity) : epd_get_str(reading_fonts_install_unchanged));
-    if (view->status.preferred != view->status.selected)
-        view->rows[count++] = row(FONT_RESTART, epd_get_str(reading_fonts_restart),
-            epd_get_str(reading_fonts_pending), idle);
+    if (system_scope)
+    {
+        uint32_t result;
+        if (reading_font_install_result(&result))
+            view->rows[count++] = info_row(FONT_RESULT, epd_get_str(reading_fonts_install_result),
+                result == 0 ? epd_get_str(reading_fonts_installed_flash) : result == 1 ?
+                epd_get_str(reading_fonts_flash_capacity) : epd_get_str(reading_fonts_install_unchanged));
+        if (view->system_pending)
+            view->rows[count++] = row(FONT_RESTART, epd_get_str(reading_fonts_restart),
+                epd_get_str(reading_fonts_pending), idle);
+    }
     size_t length = reading_font_list(view->items, READING_FONT_LIMIT + 1);
     view->count = (unsigned)LV_MIN(length, READING_FONT_LIMIT + 1);
     for (unsigned i = 0; i < view->count; ++i)
     {
         reading_font_info_t *font = &view->items[i];
+        const char *tag = "";
+        if (!font->available) tag = epd_get_str(reading_fonts_unavailable);
+        else if (system_scope)
+        {
+            if (font->id == READING_FONT_BUILTIN) tag = epd_get_str(reading_fonts_current);
+            else if (font->id == view->system_pending) tag = epd_get_str(reading_fonts_pending);
+        }
+        else if (font->selected) tag = epd_get_str(reading_fonts_current);
         snprintf(view->details[i], sizeof(view->details[i]), "%s%s%s", location(font),
-            font->selected || font->preferred || !font->available ? " · " : "",
-            !font->available ? epd_get_str(reading_fonts_unavailable) :
-            font->selected ? epd_get_str(reading_fonts_current) :
-            font->preferred ? epd_get_str(reading_fonts_pending) : "");
+            *tag ? " · " : "", tag);
         view->rows[count++] = row(FONT_ITEM_BASE + (int)i, font->name, view->details[i], true);
         if (font->id != READING_FONT_BUILTIN)
             view->rows[count++] = row(FONT_DELETE_BASE + (int)i, epd_get_str(reading_fonts_delete),
@@ -384,30 +412,49 @@ static unsigned render_list(reading_fonts_page_t *view)
 static unsigned render_preview(reading_fonts_page_t *view)
 {
     unsigned count = 0;
+    bool system_scope = view->scope == FONT_SCOPE_SYSTEM;
     bool installed = reading_font_get(view->id, &view->preview);
     bool available = installed && view->preview.available;
     bool idle = view->status.ready && !working(&view->status) && job.kind == JOB_NONE && !storage_changing();
     view->rows[count++] = info_row(FONT_DETAILS, view->preview.name,
         available ? location(&view->preview) : epd_get_str(reading_fonts_unavailable));
-    if (view->id != READING_FONT_BUILTIN) {
-        uint32_t bytes = view->preview.estimated_bytes;
-        const char *decision = !bytes ? epd_get_str(reading_fonts_estimate_unknown) :
-            bytes > SYSTEM_FONT_SLOT_BYTES * 11u / 10u ? epd_get_str(reading_fonts_estimate_over) :
-            bytes >= SYSTEM_FONT_SLOT_BYTES * 9u / 10u ? epd_get_str(reading_fonts_estimate_near) :
-            epd_get_str(reading_fonts_estimate_fit);
-        if (bytes) snprintf(view->estimate_text, sizeof(view->estimate_text),
-            "%lu.%02lu / %lu.%02lu MiB · %s",
-            (unsigned long)(bytes / 1048576u), (unsigned long)((bytes % 1048576u) * 100u / 1048576u),
-            (unsigned long)(SYSTEM_FONT_SLOT_BYTES / 1048576u),
-            (unsigned long)((SYSTEM_FONT_SLOT_BYTES % 1048576u) * 100u / 1048576u), decision);
-        else snprintf(view->estimate_text, sizeof(view->estimate_text), "%s", decision);
-        view->rows[count++] = info_row(FONT_ESTIMATE, epd_get_str(reading_fonts_estimate), view->estimate_text);
+    if (system_scope)
+    {
+        if (view->id != READING_FONT_BUILTIN) {
+            uint32_t bytes = view->preview.estimated_bytes;
+            const char *decision = !bytes ? epd_get_str(reading_fonts_estimate_unknown) :
+                bytes > SYSTEM_FONT_SLOT_BYTES * 11u / 10u ? epd_get_str(reading_fonts_estimate_over) :
+                bytes >= SYSTEM_FONT_SLOT_BYTES * 9u / 10u ? epd_get_str(reading_fonts_estimate_near) :
+                epd_get_str(reading_fonts_estimate_fit);
+            if (bytes) snprintf(view->estimate_text, sizeof(view->estimate_text),
+                "%lu.%02lu / %lu.%02lu MiB · %s",
+                (unsigned long)(bytes / 1048576u), (unsigned long)((bytes % 1048576u) * 100u / 1048576u),
+                (unsigned long)(SYSTEM_FONT_SLOT_BYTES / 1048576u),
+                (unsigned long)((SYSTEM_FONT_SLOT_BYTES % 1048576u) * 100u / 1048576u), decision);
+            else snprintf(view->estimate_text, sizeof(view->estimate_text), "%s", decision);
+            view->rows[count++] = info_row(FONT_ESTIMATE, epd_get_str(reading_fonts_estimate), view->estimate_text);
+        }
+        bool is_builtin = view->id == READING_FONT_BUILTIN;
+        bool is_pending = !is_builtin && view->system_pending == view->id;
+        bool sd_ok = is_builtin || view->preview.volume == STORAGE_SD;
+        const char *apply_title = is_builtin
+            ? (view->system_pending ? epd_get_str(reading_fonts_cancel_pending) : epd_get_str(reading_fonts_current))
+            : is_pending ? epd_get_str(reading_fonts_pending)
+            : !sd_ok ? epd_get_str(reading_fonts_system_only_sd)
+            : epd_get_str(reading_fonts_apply);
+        bool can_apply = idle && available && sd_ok &&
+            (is_builtin ? view->system_pending != 0 : !is_pending);
+        view->rows[count++] = row(FONT_APPLY, apply_title, NULL, can_apply);
+        if (view->system_pending)
+            view->rows[count++] = row(FONT_RESTART, epd_get_str(reading_fonts_restart), NULL, idle);
     }
-    view->rows[count++] = row(FONT_APPLY,
-        view->status.preferred == view->id ? (view->status.selected == view->id ? epd_get_str(reading_fonts_current) : epd_get_str(reading_fonts_pending)) : epd_get_str(reading_fonts_apply),
-        NULL, idle && available && view->status.preferred != view->id);
-    if (view->status.preferred != view->status.selected)
-        view->rows[count++] = row(FONT_RESTART, epd_get_str(reading_fonts_restart), NULL, idle);
+    else
+    {
+        bool is_current = view->status.selected == view->id;
+        view->rows[count++] = row(FONT_APPLY,
+            is_current ? epd_get_str(reading_fonts_current) : epd_get_str(reading_fonts_reading_apply),
+            NULL, idle && available && !is_current);
+    }
     if (view->id != READING_FONT_BUILTIN)
         view->rows[count++] = row(FONT_DELETE, epd_get_str(reading_fonts_delete), NULL,
             idle && installed && storage_available(view->preview.volume));
@@ -445,12 +492,34 @@ static unsigned render_browser(reading_fonts_page_t *view)
 static unsigned render_destination(reading_fonts_page_t *view)
 {
     bool ready = source_ready(view), sd = destination_ready(view, STORAGE_SD);
-    view->destination=STORAGE_SD;
     unsigned count = 0;
     view->rows[count++] = info_row(FONT_SOURCE, view->source, epd_get_str(reading_fonts_format));
-    view->rows[count++] = info_row(FONT_FORMAT, epd_get_str(reading_fonts_destination), epd_get_str(reading_fonts_flash_flow));
+    bool dest_ok = sd;
+    if (view->scope == FONT_SCOPE_SYSTEM)
+    {
+        view->destination = STORAGE_SD;
+        view->rows[count++] = info_row(FONT_FORMAT, epd_get_str(reading_fonts_destination),
+            epd_get_str(reading_fonts_flash_flow));
+    }
+    else
+    {
+        bool flash = destination_ready(view, STORAGE_FLASH);
+        if (view->destination == STORAGE_FLASH && !flash && sd) view->destination = STORAGE_SD;
+        else if (view->destination == STORAGE_SD && !sd && flash) view->destination = STORAGE_FLASH;
+        dest_ok = view->destination == STORAGE_SD ? sd : flash;
+        view->rows[count++] = info_row(FONT_FORMAT, epd_get_str(reading_fonts_destination),
+            epd_get_str(reading_fonts_space));
+        ui_settings_list_row_t sd_row = row(FONT_DEST_SD, epd_get_str(platform_card), view->space[STORAGE_SD], sd);
+        sd_row.kind = UI_SETTINGS_ROW_CHOICE;
+        sd_row.checked = view->destination == STORAGE_SD;
+        view->rows[count++] = sd_row;
+        ui_settings_list_row_t flash_row = row(FONT_DEST_FLASH, epd_get_str(platform_internal_space), view->space[STORAGE_FLASH], flash);
+        flash_row.kind = UI_SETTINGS_ROW_CHOICE;
+        flash_row.checked = view->destination == STORAGE_FLASH;
+        view->rows[count++] = flash_row;
+    }
     view->rows[count++] = row(FONT_IMPORT, epd_get_str(reading_fonts_start), NULL,
-        ready && sd && view->status.ready && !working(&view->status) && job.kind == JOB_NONE);
+        ready && dest_ok && view->status.ready && !working(&view->status) && job.kind == JOB_NONE);
     if (!ready) view->rows[count++] = info_row(FONT_STATUS, epd_get_str(reading_fonts_status), epd_get_str(reading_fonts_source_changed));
     return count;
 }
@@ -472,13 +541,16 @@ void reading_fonts_process(void)
         view->dirty = true;
         view->storage = storage;
     }
+    uint32_t system_pending = reading_font_system_pending();
     if (view->status.phase != status.phase || view->status.ticket != status.ticket ||
         progress_percent(&view->status) != progress_percent(&status) || view->status.total != status.total ||
         view->status.revision != status.revision || view->status.busy != status.busy ||
         view->status.ready != status.ready || view->status.selected != status.selected ||
-        view->status.preferred != status.preferred || view->status.error != status.error)
+        view->status.preferred != status.preferred || view->status.error != status.error ||
+        view->system_pending != system_pending)
         view->dirty = true;
     view->status = status;
+    view->system_pending = system_pending;
     if (job.kind != JOB_NONE)
     {
         reading_font_status_t own;
@@ -553,8 +625,10 @@ void reading_fonts_create(lv_obj_t *screen)
     if (!view) return;
     current->feature = view;
     active_page = view;
+    view->scope = open_scope;
     view->install_entry = install_on_open;
     view->mode = install_on_open ? FONT_BROWSER : FONT_LIST;
+    open_scope = FONT_SCOPE_SYSTEM;
     install_on_open = false;
     view->dirty = true;
     view->destination = STORAGE_SD;
@@ -633,7 +707,8 @@ bool reading_fonts_action(int *target)
     if (!lv_refreshing_done()) { pending_page = action; return true; }
     if (action == NAV_BACK && !current->popup)
     {
-        if (view->mode == FONT_LIST || (view->install_entry && view->mode == FONT_BROWSER))
+        if (view->mode == FONT_LIST ||
+            (view->install_entry && (view->mode == FONT_BROWSER || view->mode == FONT_PREVIEW)))
         { release_preview(view); return false; }
         font_mode_t mode = view->mode == FONT_DESTINATION ? FONT_BROWSER : FONT_LIST;
         change_mode(view, mode);
@@ -652,9 +727,11 @@ bool reading_fonts_action(int *target)
         reading_font_info_t font;
         reading_font_status_t status;
         reading_font_get_status(&status);
+        uint32_t sys_pending = reading_font_system_pending();
         if (storage_changing() || working(&status) || job.kind != JOB_NONE || view->id == READING_FONT_BUILTIN ||
             !reading_font_get(view->id, &font) || !storage_available(font.volume)) return true;
-        if (status.selected == view->id && !view->confirmed_selected)
+        bool active_choice = view->scope == FONT_SCOPE_SYSTEM ? (sys_pending == view->id) : (status.selected == view->id);
+        if (active_choice && !view->confirmed_selected)
         { pending_page = FONT_DELETE; return true; }
         release_preview(view);
         uint32_t ticket = 0;
@@ -666,10 +743,11 @@ bool reading_fonts_action(int *target)
     if (storage_changing()) return true;
     reading_font_status_t status;
     reading_font_get_status(&status);
+    uint32_t sys_pending = reading_font_system_pending();
     bool idle = status.ready && !working(&status) && job.kind == JOB_NONE;
     if (action == FONT_RESTART)
     {
-        if (idle && status.preferred != status.selected && !board_power_request(true))
+        if (view->scope == FONT_SCOPE_SYSTEM && idle && sys_pending && !board_power_request(true))
             popup_open_i18n(LV_EXT_STR_ID(reading_fonts_request_failed), NULL);
     }
     else if (action == FONT_INSTALL && view->mode == FONT_LIST)
@@ -693,9 +771,13 @@ bool reading_fonts_action(int *target)
     {
         reading_font_info_t font;
         if (!idle || !reading_font_get(view->id, &font) || !font.available) return true;
+        if (view->scope == FONT_SCOPE_SYSTEM && view->id != READING_FONT_BUILTIN && font.volume != STORAGE_SD)
+            return true;
         release_preview(view);
         uint32_t ticket = 0;
-        rt_err_t error = reading_font_select(view->id, &ticket);
+        rt_err_t error = view->scope == FONT_SCOPE_SYSTEM
+            ? reading_font_select_system(view->id, &ticket)
+            : reading_font_select(view->id, &ticket);
         request_finished(view, error, ticket, JOB_SELECT);
     }
     else if (((view->mode == FONT_PREVIEW || view->mode == FONT_LIST) && action == FONT_DELETE) ||
@@ -706,8 +788,13 @@ bool reading_fonts_action(int *target)
         if (action != FONT_DELETE) view->id = view->items[action - FONT_DELETE_BASE].id;
         if (view->id == READING_FONT_BUILTIN || !reading_font_get(view->id, &font) ||
             !storage_available(font.volume)) return true;
-        view->confirmed_selected = status.selected == view->id;
-        popup_confirm_i18n(view->confirmed_selected ? LV_EXT_STR_ID(reading_fonts_delete_active) :
+        view->confirmed_selected = view->scope == FONT_SCOPE_SYSTEM
+            ? (sys_pending == view->id)
+            : (status.selected == view->id);
+        lv_ext_str_id_t active_msg = view->scope == FONT_SCOPE_SYSTEM
+            ? LV_EXT_STR_ID(reading_fonts_delete_active)
+            : LV_EXT_STR_ID(reading_fonts_reading_delete_active);
+        popup_confirm_i18n(view->confirmed_selected ? active_msg :
             LV_EXT_STR_ID(reading_fonts_delete_confirm), font.name, FONT_DELETE_CONFIRM);
         view->confirmation_serial = current->popup_serial;
         view->confirmation_id = view->id;
@@ -741,7 +828,8 @@ bool reading_fonts_action(int *target)
         else return false;
         view->browse_dirty = true;
     }
-    else if (view->mode == FONT_DESTINATION && (action == FONT_DEST_SD || action == FONT_DEST_FLASH))
+    else if (view->scope == FONT_SCOPE_READING && view->mode == FONT_DESTINATION &&
+             (action == FONT_DEST_SD || action == FONT_DEST_FLASH))
         view->destination = action == FONT_DEST_SD ? STORAGE_SD : STORAGE_FLASH;
     else if (view->mode == FONT_DESTINATION && action == FONT_IMPORT)
     {
