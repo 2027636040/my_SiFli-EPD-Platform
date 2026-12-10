@@ -62,9 +62,9 @@ SiFli EPD Platform 是面向 SiFli SF32LB57 墨水屏设备构建的嵌入式应
 
 | 分区 | 起始地址 | 容量上限 | 说明 |
 | --- | --- | --- | --- |
-| HCPU 主程序（`main:1`） | `0x12020000` | 3712 KiB | 主核固件代码与导出符号表 |
-| 内置只读资源（`main:2`） | `0x123C0000` | 6552 KiB | 图标、内置字体（FTZ）、网页与提示音 |
-| ACPU 计算固件（`acpu`） | `0x12A26000` | 984 KiB | 协处理器计算组件镜像 |
+| HCPU 主程序（`main:1`） | `0x12020000` | 3,808 KiB | 主核固件代码与导出符号表 |
+| 内置只读资源（`main:2`） | `0x123D8000` | 6,520 KiB | 图标、内置字体（FTZ）、网页与提示音 |
+| ACPU 计算固件（`acpu`） | `0x12A36000` | 920 KiB | 协处理器计算组件镜像 |
 | 蓝牙持久数据（`ble_store`） | `0x12B1C000` | 16 KiB | 配对与链路配置 KVDB |
 | 墨水屏波形表（`wave_table`） | `0x12B20000` | 256 KiB | E0470A03 配套驱动波形 |
 | 内部文件系统（`fs_root`） | `0x12B60000` | 4.375 MiB | `/flash` LittleFS 卷，保存系统设置、应用与内部数据 |
@@ -75,7 +75,7 @@ SiFli EPD Platform 是面向 SiFli SF32LB57 墨水屏设备构建的嵌入式应
 ### 1. 动态应用生态与便携式 App SDK
 
 - **独立交付与零源码耦合**：外部开发者使用 `epd-app-sdk-<board>.zip` 与 `epd_dev.py` 即可在 5 分钟内完成模板初始化、离线符号校验、交叉编译和 HTTP 推送，无需拉取完整固件源码或 SiFli-SDK。
-- **构建溯源 `build_id` 与跨版本兼容**：`tools/app_profile.py` 对包含 `platform_commit`、`sdk_commit`、编译器与参数、`rtconfig.h`/`cconfig.h`、56 个公开 `.h` 及计算组件接口的完整 profile 计算 SHA-256（同一提交下的 `release` 与 `DEBUG_CONSOLE=1` 共享同一 `build_id`）。固件升级后存量 `.sap` 的兼容性由 `abi == 2`、`target` 匹配与 Stage B 符号校验共同保障，不要求 `build_id` 逐字一致。
+- **构建溯源 `build_id` 与跨版本兼容**：`tools/app_profile.py` 对包含 `platform_commit`、`sdk_commit`、编译器与参数、`rtconfig.h`/`cconfig.h`、全部公开平台 `.h` 头文件及计算组件接口的完整 profile 计算 SHA-256（同一提交下的 `release` 与 `DEBUG_CONSOLE=1` 共享同一 `build_id`）。固件升级后存量 `.sap` 的兼容性由 `abi == 2`、`target` 匹配与 Stage B 符号校验共同保障，不要求 `build_id` 逐字一致。
 - **Stage B 流式安装预检**：安装器在停用旧版应用之前即完成 `target` 核对、`.sap` SHA-256 完整性校验、ELF32 重定位符号解析（含弱符号检查与 32 个平台内部记账结算/受信任上下文原语拦截）及必需入口检查，失败时旧版本不受中断。
 
 详见[应用运行时与安装事务](application-runtime.md)。

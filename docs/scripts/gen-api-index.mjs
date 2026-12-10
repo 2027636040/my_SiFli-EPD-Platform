@@ -28,6 +28,8 @@ const EXCLUDED_HEADER_NAMES = new Set([
   'app_package.h',
   'app_package_io.h',
   'app_sap.h',
+  'epd_crash_capture.h',
+  'epd_device_id.h',
   'epd_svg.h'
 ]);
 
@@ -112,14 +114,16 @@ const HEADER_GROUPS = [
       'src/services/system_time.h',
       'src/services/frontlight.h',
       'src/platform/epd_reminder.h',
+      'src/ui/platform/epd_pkg_service.h',
       'src/ui/platform/app_package.h'
     ]
   },
   {
-    title: '网络、AI、语音、音频与异构计算',
-    titleEn: 'Networking, AI, Speech, Audio & Heterogeneous Compute',
+    title: '网络、蓝牙、AI、语音、音频与异构计算',
+    titleEn: 'Networking, Bluetooth, AI, Speech, Audio & Heterogeneous Compute',
     headers: [
       'src/services/net/network.h',
+      'src/platform/epd_bt_hid.h',
       'src/platform/epd_ai.h',
       'src/platform/epd_speech.h',
       'src/platform/epd_record.h',

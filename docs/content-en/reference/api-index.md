@@ -16,7 +16,7 @@ The repository-level metrics below scan tracked sources (`src/` + `components/`)
 | Metric | Count | Details |
 | --- | ---: | --- |
 | Repository `RTM_EXPORT` symbols (`src/` + `components/`) | **1280** | `src/` 1234 + `components/` 46 (including 10 in `epd_compute_pipe.h` and 36 in-repo compute client exports; excludes uncompiled sources and test-gated symbols) |
-| Callable APIs in public platform headers | **472** | Distributed across **50** mirrored public `.h` headers (including `epd_compute_pipe.h` and `extern` data symbols) |
+| Callable APIs in public platform headers | **471** | Distributed across **49** mirrored public `.h` headers (including `epd_compute_pipe.h` and `extern` data symbols) |
 | Incremental runtime auto-exports (`app_runtime_exports.c`) | **452** | cJSON 4 + libc/POSIX/math 22 + LVGL v9 426 (core LVGL/cJSON symbols are exported directly by other platform `.c` modules) |
 | Blocked private memory primitives (`PRIVATE_MEMORY_IMPORTS`) | **32** | Internal accounting settlement and trusted-context primitives rejected at build time and Stage B preflight |
 
@@ -258,13 +258,25 @@ Source: `src/platform/epd_reminder.h`
 
 `epd_reminder_available` · `epd_reminder_commit` · `epd_reminder_load`
 
-### Networking, AI, Speech, Audio & Heterogeneous Compute
+#### `platform/epd_pkg_service.h` (9)
+
+Source: `src/ui/platform/epd_pkg_service.h`
+
+`epd_pkg_find_installed` · `epd_pkg_get_env` · `epd_pkg_install_submit` · `epd_pkg_job_poll` · `epd_pkg_launch` · `epd_pkg_list_installed` · `epd_pkg_repo_url_get` · `epd_pkg_repo_url_set` · `epd_pkg_uninstall_submit`
+
+### Networking, Bluetooth, AI, Speech, Audio & Heterogeneous Compute
 
 #### `services/net/network.h` (5)
 
 Source: `src/services/net/network.h`
 
 `network_interface_snapshot` · `network_ready` · `network_snapshot` · `network_subscribe` · `network_unsubscribe`
+
+#### `platform/epd_bt_hid.h` (12)
+
+Source: `src/platform/epd_bt_hid.h`
+
+`epd_bt_hid_acquire` · `epd_bt_hid_clear_bonds` · `epd_bt_hid_disconnect` · `epd_bt_hid_get_status` · `epd_bt_hid_release` · `epd_bt_hid_release_all` · `epd_bt_hid_send_consumer` · `epd_bt_hid_send_key` · `epd_bt_hid_send_keyboard` · `epd_bt_hid_set_device_name` · `epd_bt_hid_start_advertising` · `epd_bt_hid_stop_advertising`
 
 #### `platform/epd_ai.h` (11)
 
@@ -310,29 +322,11 @@ Source: `components/compute/include/epd_compute_pipe.h`
 
 ### Additional Public Headers
 
-#### `platform/epd_bt_hid.h` (12)
-
-Source: `src/platform/epd_bt_hid.h`
-
-`epd_bt_hid_acquire` · `epd_bt_hid_clear_bonds` · `epd_bt_hid_disconnect` · `epd_bt_hid_get_status` · `epd_bt_hid_release` · `epd_bt_hid_release_all` · `epd_bt_hid_send_consumer` · `epd_bt_hid_send_key` · `epd_bt_hid_send_keyboard` · `epd_bt_hid_set_device_name` · `epd_bt_hid_start_advertising` · `epd_bt_hid_stop_advertising`
-
-#### `platform/epd_crash_capture.h` (1)
-
-Source: `src/platform/epd_crash_capture.h`
-
-`epd_error_report`
-
 #### `platform/epd_rt_context_port.h` (3)
 
 Source: `src/platform/epd_rt_context_port.h`
 
 `rt_object_global_scope_enter` · `rt_object_global_scope_leave` · `rt_thread_mem_context_get`
-
-#### `platform/epd_pkg_service.h` (9)
-
-Source: `src/ui/platform/epd_pkg_service.h`
-
-`epd_pkg_find_installed` · `epd_pkg_get_env` · `epd_pkg_install_submit` · `epd_pkg_job_poll` · `epd_pkg_launch` · `epd_pkg_list_installed` · `epd_pkg_repo_url_get` · `epd_pkg_repo_url_set` · `epd_pkg_uninstall_submit`
 
 ## Incremental Runtime Auto-Exports (`app_runtime_exports.c`)
 

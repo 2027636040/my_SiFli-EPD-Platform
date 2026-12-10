@@ -16,7 +16,7 @@ description: "由文档构建流水线直接从仓库公开头文件、src/ 与 
 | 指标 | 数量 | 说明 |
 | --- | ---: | --- |
 | 仓库 `RTM_EXPORT` 导出符号（`src/` + `components/`） | **1280** | `src/` 1234 项 + `components/` 46 项（其中 `epd_compute_pipe.h` 10 项，其余 36 项为仓内计算组件客户端导出；已排除未编译源与测试门控符号） |
-| 平台公开头文件可调用 API | **472** | 分布于 **50** 个已镜像的公开 `.h` 头文件（含 `epd_compute_pipe.h` 与外部数据符号） |
+| 平台公开头文件可调用 API | **471** | 分布于 **49** 个已镜像的公开 `.h` 头文件（含 `epd_compute_pipe.h` 与外部数据符号） |
 | 运行库增量自动导出（`app_runtime_exports.c`） | **452** | cJSON 4 + libc/POSIX/math 22 + LVGL v9 426（其余核心 LVGL/cJSON 符号由平台其他 `.c` 导出） |
 | 禁止导入的平台私有内存原语（`PRIVATE_MEMORY_IMPORTS`） | **32** | 平台内部记账结算与受信任上下文原语，构建期与 Stage B 预检强制拦截 |
 
@@ -258,13 +258,25 @@ description: "由文档构建流水线直接从仓库公开头文件、src/ 与 
 
 `epd_reminder_available` · `epd_reminder_commit` · `epd_reminder_load`
 
-### 网络、AI、语音、音频与异构计算
+#### `platform/epd_pkg_service.h`（9）
+
+源码：`src/ui/platform/epd_pkg_service.h`
+
+`epd_pkg_find_installed` · `epd_pkg_get_env` · `epd_pkg_install_submit` · `epd_pkg_job_poll` · `epd_pkg_launch` · `epd_pkg_list_installed` · `epd_pkg_repo_url_get` · `epd_pkg_repo_url_set` · `epd_pkg_uninstall_submit`
+
+### 网络、蓝牙、AI、语音、音频与异构计算
 
 #### `services/net/network.h`（5）
 
 源码：`src/services/net/network.h`
 
 `network_interface_snapshot` · `network_ready` · `network_snapshot` · `network_subscribe` · `network_unsubscribe`
+
+#### `platform/epd_bt_hid.h`（12）
+
+源码：`src/platform/epd_bt_hid.h`
+
+`epd_bt_hid_acquire` · `epd_bt_hid_clear_bonds` · `epd_bt_hid_disconnect` · `epd_bt_hid_get_status` · `epd_bt_hid_release` · `epd_bt_hid_release_all` · `epd_bt_hid_send_consumer` · `epd_bt_hid_send_key` · `epd_bt_hid_send_keyboard` · `epd_bt_hid_set_device_name` · `epd_bt_hid_start_advertising` · `epd_bt_hid_stop_advertising`
 
 #### `platform/epd_ai.h`（11）
 
@@ -310,29 +322,11 @@ description: "由文档构建流水线直接从仓库公开头文件、src/ 与 
 
 ### 其他公开头文件
 
-#### `platform/epd_bt_hid.h`（12）
-
-源码：`src/platform/epd_bt_hid.h`
-
-`epd_bt_hid_acquire` · `epd_bt_hid_clear_bonds` · `epd_bt_hid_disconnect` · `epd_bt_hid_get_status` · `epd_bt_hid_release` · `epd_bt_hid_release_all` · `epd_bt_hid_send_consumer` · `epd_bt_hid_send_key` · `epd_bt_hid_send_keyboard` · `epd_bt_hid_set_device_name` · `epd_bt_hid_start_advertising` · `epd_bt_hid_stop_advertising`
-
-#### `platform/epd_crash_capture.h`（1）
-
-源码：`src/platform/epd_crash_capture.h`
-
-`epd_error_report`
-
 #### `platform/epd_rt_context_port.h`（3）
 
 源码：`src/platform/epd_rt_context_port.h`
 
 `rt_object_global_scope_enter` · `rt_object_global_scope_leave` · `rt_thread_mem_context_get`
-
-#### `platform/epd_pkg_service.h`（9）
-
-源码：`src/ui/platform/epd_pkg_service.h`
-
-`epd_pkg_find_installed` · `epd_pkg_get_env` · `epd_pkg_install_submit` · `epd_pkg_job_poll` · `epd_pkg_launch` · `epd_pkg_list_installed` · `epd_pkg_repo_url_get` · `epd_pkg_repo_url_set` · `epd_pkg_uninstall_submit`
 
 ## 运行库增量自动导出表（`app_runtime_exports.c`）
 

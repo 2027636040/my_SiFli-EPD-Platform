@@ -5,7 +5,7 @@ description: "Enable the Device Web Portal over LAN Wi-Fi or SoftAP, create mana
 
 # Device Connectivity & Web Portal
 
-The built-in Device Web Portal provides browser-based file management, `.sap` app installation, font import, AI/speech service configuration, and live device telemetry. At the same time, the developer CLI `tools/epd_dev.py` reuses the exact same Portal HTTP protocol and account authentication for cable-free one-command package pushes and diagnostic exports.
+The built-in Device Web Portal provides browser-based file management, `.sap` app installation, font import, AI/speech service configuration, and device status inspection. At the same time, the developer CLI `tools/epd_dev.py` reuses the exact same Portal HTTP protocol and account authentication for cable-free one-command package pushes and diagnostic exports.
 
 ::: tip End-User Daily Operations vs. Developer Management
 For everyday on-device operations such as power controls, Screen Lock gestures, display settings, and frontlight presets, see [Device User Guide](../user/user-guide.md); this page focuses on **network connectivity, Portal accounts, browser management, and CLI workflows**.
@@ -61,7 +61,7 @@ While the device is actively installing or uninstalling an app, the Portal retur
 
 ### Fonts, Home Layout & Platform Services
 
-- **Settings → Reading Fonts**: Upload static TrueType fonts (`.ttf`, up to 32 MiB per file) to the TF Card Volume (recommended) or Internal Flash Volume, and manage imported fonts. Once selected on the device as the system font, the font is written into the system font slot on reboot.
+- **Settings → Reading Fonts**: Upload static TrueType fonts (`.ttf`, up to 32 MiB per file) to the TF Card Volume (recommended) or Internal Flash Volume, and manage imported fonts. Uploaded fonts can be selected right away as reading fonts in Bookshelf, or installed as the global system font through System Settings.
 - **Settings → Home Layout**: Export and restore the device's free-grid home layout, folders, widgets, and bottom Dock arrangement (`home_layout.bin`; magic bytes, format version, and CRC32 are strictly validated before restoration).
 - **Settings → Platform AI / Speech Services**: Centrally configure providers, endpoints, API keys, models, default services, and per-app authorization. Credentials are managed exclusively by the platform so third-party Dynamic Apps never store API keys; see [AI Services](../services/ai-services.md) and [Speech Services](../services/speech-services.md).
 

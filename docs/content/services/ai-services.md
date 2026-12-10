@@ -16,7 +16,7 @@ description: "零密钥接入平台托管 AI 服务（platform/epd_ai.h）：显
 ## 一、设备端首次配置与授权
 
 1. 确保设备已连网且系统时间准确（时间偏差会导致 HTTPS 证书校验失败）。
-2. 通过 [设备网页](../getting-started/device-management.md) 的 **“设置 → 平台 AI”**（或设备端 **“设置 → AI 与语音服务 → AI 服务”**）添加服务商名称、协议、HTTPS 端点、API 密钥与模型 ID，勾选对应模型能力（如文本、流式、工具、JSON/Schema、联网搜索），保存并设为默认项。
+2. 在设备端 **“设置 → AI 与语音服务 → AI 服务”** 选择服务商、填写或导入 API 密钥、选择默认模型并测试连通；如需自定义协议、HTTPS 端点或细调模型能力，可在 [设备网页](../getting-started/device-management.md) 的 **“设置 → 平台 AI”** 中展开高级选项配置。
 3. 在 **“应用访问授权”** 中为你的应用勾选授权，或在应用界面中通过 `epd_ai_select_service(service)` 引导用户当场完成授权。
 
 ## 二、应用端完整调用流程

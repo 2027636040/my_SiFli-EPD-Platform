@@ -64,9 +64,9 @@ Build artifacts are generated under `project/build_sf32lb57-epd-gyd7n6_hcpu/`. T
 | --- | --- | --- |
 | `ftab/ftab.bin` | `0x12000000` | Flash boot table (first 64 KiB reserved by SDK) |
 | `bootloader/bootloader.bin` | `0x12010000` | Second-stage bootloader (second 64 KiB reserved by SDK) |
-| `main.bin/ER_IROM1.bin` | `0x12020000` | `HCPU` main firmware code (`3,712 KiB`) |
-| `main.bin/ER_IROM2.bin` | `0x123C0000` | Built-in shared firmware assets (`6,552 KiB`, including Wi-Fi module firmware and default system fonts) |
-| `acpu/acpu.bin` | `0x12A26000` | `ACPU` companion compute firmware (`984 KiB`) |
+| `main.bin/ER_IROM1.bin` | `0x12020000` | `HCPU` main firmware code (`3,808 KiB`) |
+| `main.bin/ER_IROM2.bin` | `0x123D8000` | Built-in shared firmware assets (`6,520 KiB`, including Wi-Fi module firmware and default system fonts) |
+| `acpu/acpu.bin` | `0x12A36000` | `ACPU` companion compute firmware (`920 KiB`) |
 | `epd_waveform.bin` | `0x12B20000` | Prebuilt panel waveform binary (`256 KiB`, tracked in-repo under `src/boards/epd_e0470a03_57x/waveform/`) |
 | `fs_root.bin` | `0x12B60000` | `4.375 MiB` Internal Flash Volume LittleFS image (flashed when `STORAGE_IMAGE=1` is set) |
 | `dfu/dfu.bin` | `0x12FC0000` | Bare-metal TF card DFU updater (`256 KiB`) |

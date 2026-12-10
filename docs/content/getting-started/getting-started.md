@@ -64,9 +64,9 @@ scons -C project --board=sf32lb57-epd-gyd7n6_hcpu --board_search_path=../boards 
 | --- | --- | --- |
 | `ftab/ftab.bin` | `0x12000000` | 启动镜像表（SDK 保留前 64 KiB） |
 | `bootloader/bootloader.bin` | `0x12010000` | 二级引导程序（SDK 保留次 64 KiB） |
-| `main.bin/ER_IROM1.bin` | `0x12020000` | HCPU 主固件代码（3,712 KiB） |
-| `main.bin/ER_IROM2.bin` | `0x123C0000` | 固件内置公共资源（6,552 KiB，含 Wi-Fi 模组固件与默认系统字体） |
-| `acpu/acpu.bin` | `0x12A26000` | ACPU 配套计算固件（984 KiB） |
+| `main.bin/ER_IROM1.bin` | `0x12020000` | HCPU 主固件代码（3,808 KiB） |
+| `main.bin/ER_IROM2.bin` | `0x123D8000` | 固件内置公共资源（6,520 KiB，含 Wi-Fi 模组固件与默认系统字体） |
+| `acpu/acpu.bin` | `0x12A36000` | ACPU 配套计算固件（920 KiB） |
 | `epd_waveform.bin` | `0x12B20000` | 预构建面板波形二进制（256 KiB，随仓库提供于 `src/boards/epd_e0470a03_57x/waveform/`） |
 | `fs_root.bin` | `0x12B60000` | 4.375 MiB 内部 LittleFS 文件系统（带 `STORAGE_IMAGE=1` 时烧录） |
 | `dfu/dfu.bin` | `0x12FC0000` | TF 卡裸机 DFU 升级程序（256 KiB） |

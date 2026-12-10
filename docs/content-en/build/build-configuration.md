@@ -43,9 +43,9 @@ The target board's partition table [project/sf32lb57-epd-gyd7n6_hcpu/ptab.json](
 | Partition | Offset | Start Address | Max Size | Tag / Purpose |
 | --- | --- | --- | --- | --- |
 | `ftab` / `bootloader` | `0x000000` / `0x010000` | `0x12000000` / `0x12010000` | 64 KiB each | SDK-reserved flash table and second-stage bootloader |
-| `main:1` | `0x00020000` | `0x12020000` | `0x3A0000` (3,712 KiB) | `HCPU_FLASH_CODE` — HCPU main firmware code |
-| `main:2` | `0x003C0000` | `0x123C0000` | `0x666000` (6,552 KiB) | `BUILTIN_RESOURCE` — built-in firmware resources |
-| `acpu` | `0x00A26000` | `0x12A26000` | `0x0F6000` (984 KiB) | `DFU_ACPU_FLASH` — ACPU compute firmware |
+| `main:1` | `0x00020000` | `0x12020000` | `0x3B8000` (3,808 KiB) | `HCPU_FLASH_CODE` — HCPU main firmware code |
+| `main:2` | `0x003D8000` | `0x123D8000` | `0x65E000` (6,520 KiB) | `BUILTIN_RESOURCE` — built-in firmware resources |
+| `acpu` | `0x00A36000` | `0x12A36000` | `0x0E6000` (920 KiB) | `DFU_ACPU_FLASH` — ACPU compute firmware |
 | `ble_store` | `0x00B1C000` | `0x12B1C000` | `0x004000` (16 KiB) | `KVDB_BLE_REGION` — Bluetooth bonding KVDB store |
 | `wave_table` | `0x00B20000` | `0x12B20000` | `0x040000` (256 KiB) | `CUSTOM_EPD_WAVE_TABLE` — prebuilt e-paper waveform binary |
 | `fs_root` | `0x00B60000` | `0x12B60000` | `0x460000` (4,480 KiB / 4.375 MiB) | `FS_REGION` — Internal Flash Volume (`4.375 MiB` LittleFS) |
@@ -70,7 +70,7 @@ The target board's partition table [project/sf32lb57-epd-gyd7n6_hcpu/ptab.json](
 
 - Under the Multi-Core Heterogeneous Architecture (`HCPU` / `ACPU` / `LCPU`), enabling `EPD_COMPUTE_ACPU` causes the main build to compile `project/acpu/` automatically via `AddChildProj`, reading `project/compute-components.json` and `project/sf32lb57-epd-gyd7n6_hcpu/compute.json` to generate compute admission policies and dispatch tables.
 - [tools/app_profile.py](../../../tools/app_profile.py) emits `app-profile.json` and `epd_app_profile.h` (defining `EPD_APP_BUILD_ID` and `EPD_APP_TARGET`) during firmware compilation:
-  - `build_id` is a SHA-256 digest over the canonical profile JSON, incorporating `platform_commit`, `sdk_commit`, `sdk_changes`, `sdk_submodules`, compiler version, `module_cflags`/`ldflags`, `rtconfig.h`/`cconfig.h`, **56 public `.h` headers** (`public_interface_files()`), and compute component descriptors (`release`, `DEBUG_CONSOLE=1`, and `TEST_DEBUG=1` on the same Git commit share an identical `build_id`; any new commit updates `build_id`).
+  - `build_id` is a SHA-256 digest over the canonical profile JSON, incorporating `platform_commit`, `sdk_commit`, `sdk_changes`, `sdk_submodules`, compiler version, `module_cflags`/`ldflags`, `rtconfig.h`/`cconfig.h`, all public platform `.h` headers (`public_interface_files()`), and compute component descriptors (`release`, `DEBUG_CONSOLE=1`, and `TEST_DEBUG=1` on the same Git commit share an identical `build_id`; any new commit updates `build_id`).
   - Existing `.sap` Dynamic Apps remain installable and runnable across firmware upgrades whenever `abi == 2`, `target` matches, and Stage B Streaming Preflight symbol verification passes — literal `build_id` equality is not required.
   - Dynamic Apps inherit `rtconfig.h`, `cconfig.h`, `rtua.py`, `app-profile.json`, and `exports.json` (or `main.elf`) to guarantee standalone compilation with strict ABI and symbol alignment.
 

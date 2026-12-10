@@ -11,11 +11,11 @@ This guide covers daily operations and system settings on the device. For detail
 
 | Action | Steps | Result |
 | --- | --- | --- |
-| Power on | Press the physical power button (`KEY1`) to boot the device and wait for the home screen to appear. | Loads saved system settings and internal apps; factory-fresh defaults start with the frontlight turned off. |
+| Power on | Hold the physical power button (`KEY1`) for about 5 seconds until the device starts, then wait for the home screen. | Loads saved system settings and installed apps. |
 | Screen Lock | Short-press the power button while the device is awake. | Enters the Screen Lock screen while preserving the active app state. |
 | Unlock | Drag the bottom **Slide to Unlock** slider to the right end (about 85% progress; if a custom Dynamic Lock Screen app is active, follow that app's unlock prompt). | Returns to the previous app or the home screen. |
 | Wake from sleep | After the device enters Wallpaper System Sleep (sleep cover or wallpaper), short-press the power button and slide to unlock. | Resumes normal operation and automatically reconnects wireless links according to saved settings. |
-| Power off / Restart | Hold the power button (`KEY1`) for ~3 seconds to open the power menu, then select **Power Off** or **Restart**. | On power off, persists state, performs a full refresh to render the power-off wallpaper, turns off the frontlight, and cuts power; on restart, flushes storage cleanly and reboots. |
+| Power off / Restart | Hold the power button (`KEY1`) for 3 seconds—the power menu appears automatically without needing to release—then choose **Power Off** or **Restart**. | Power off saves state, shows the power-off wallpaper, and shuts down; restart flushes storage and reboots cleanly. |
 | Back, Home & Recent Apps | Full-screen gestures: swipe inward from the side edge to go back, swipe up from the bottom edge to return home, or swipe up from the bottom and hold to open **Recent Apps** (with **Clear All**); Navigation Bar mode provides dedicated Back, Home, Recent Apps, **Voice Input**, and Hide Bar buttons. | Navigates between pages or manages foreground apps; active music playback or audio recording continues per app policy. |
 | Touch Lock recovery | After turning off touch input in Control Center, **hold physical button `KEY2` for ~1.5 seconds**. | Immediately re-enables the touchscreen and displays an unlock confirmation so touch input cannot be accidentally locked out. |
 
@@ -56,8 +56,8 @@ Active audio playback, voice recording, USB card-reader sharing, or ongoing Devi
 
 ## System Font & Typography
 
-- **System Font (system-wide)**: To import an external TrueType (`.ttf`) font on the device, copy the font file onto the TF card first, then navigate to **Settings → Display & Frontlight → System Font → Install Font** and pick the file. The device previews sample glyphs and estimates usage against the **`5.875 MiB`** Flash system font slot; once you confirm and reboot, DFU flashes the font into the system font slot so it **applies globally across the system UI and all apps** (and no longer depends on the TF card after installation).
-- **Book typography controls**: Open **Typography** from the Bookshelf reading menu to preview font size, weight, line spacing, and page margins in real time; selecting a different global system font saves it as preferred and applies it on the next reboot.
+- **System Font (system-wide)**: Copy a `.ttf` font file onto the TF card, then go to **Settings → Display & Frontlight → System Font → Install Font** and pick the file. After previewing and confirming, the device reboots to write the font into the **`5.875 MiB`** system font slot; once installed, it applies across the entire system and all apps, and no longer needs the TF card.
+- **Reading Font (books only, no reboot)**: In Bookshelf's **Typography** menu, you can adjust font size, weight, line spacing, and margins with live preview, and pick any `.ttf` font imported from the TF card or Device Web Portal as your reading font. Reading fonts take effect immediately without rebooting and leave the system UI font untouched.
 
 ## App & File Management
 

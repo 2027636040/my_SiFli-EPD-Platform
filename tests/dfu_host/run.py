@@ -217,13 +217,10 @@ def main():
         print("PASS dfu_package negative controls (board/layout/range/CRC/corrupt-deflate/no-space/path/ptab)")
 
         # 4. Ed25519 signed one-step RAM DFU (including dfu + ftab last + dynamic address + tamper rejection)
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-        from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
-
-        priv = Ed25519PrivateKey.generate()
-        pub_hex = priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+        seed = os.urandom(32)
+        pub_hex = package_dfu.ed25519_public_key(seed).hex()
         priv_pem = work / "ota_priv.pem"
-        priv_pem.write_bytes(priv.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
+        priv_pem.write_bytes(package_dfu.ed25519_encode_pkcs8_pem(seed))
 
         dfu_bin = bins / "dfu.bin"
         ftab_bin = bins / "ftab.bin"
@@ -276,7 +273,7 @@ def main():
                 if info.filename in ("images/ER_IROM1.bin", "images/ftab.bin"):
                     zout.writestr(info.filename, zin.read(info.filename))
             zout.writestr("manifest.json", m_bytes)
-            zout.writestr("manifest.sig", priv.sign(m_bytes))
+            zout.writestr("manifest.sig", package_dfu.ed25519_sign_seed(seed, m_bytes))
         head, lines = run_host(exe, env, "open", tf, "0:/signed_dyn.zip", pub_hex)
         assert int(head["rc"]) == 0 and int(head["count"]) == 2 and "addr=0x12030000" in lines[1], (head, lines)
         print("PASS dfu_package Ed25519 signed 1-step DFU (dfu+ftab last, dynamic address, tamper rejection)")

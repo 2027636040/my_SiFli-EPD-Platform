@@ -15,7 +15,7 @@ SiFli EPD Platform 的动态应用子系统基于 RT-Thread `dlmodule` 机制构
 平台通过两类符号供动态应用在运行时动态链接：
 
 1. **平台接口导出**：分布在 `src/` 与 `components/` 中的公开平台 API（通过 `RTM_EXPORT` 注册进主固件 `main.elf` `RTMSymTab`，实时统计与完整符号表见自动生成的 [导出符号与头文件索引](../reference/api-index.md)）。
-2. **标准运行库与图形库增量导出**：集中在 `src/ui/platform/app_runtime_exports.c`，由 `tools/gen_platform_exports.py` 维护，通过 `RTM_EXPORT` 增量导出 **486 个** LVGL v9、cJSON、libc、POSIX 与 libm 核心符号（另有常用核心 LVGL 与只读 cJSON 符号由 `epd_app.c` 等核心模块导出）。由于这些符号仅复用主固件已链接的函数地址表，不会产生额外的包装函数代码膨胀。
+2. **标准运行库与图形库增量导出**：集中在 `src/ui/platform/app_runtime_exports.c`，由 `tools/gen_platform_exports.py` 维护，通过 `RTM_EXPORT` 增量导出常用 LVGL v9、cJSON、libc、POSIX 与 libm 符号（另有常用核心 LVGL 与只读 cJSON 符号由 `epd_app.c` 等核心模块导出，完整清单见 [导出符号与头文件索引](../reference/api-index.md)）。由于这些符号仅复用主固件已链接的函数地址表，不会产生额外的包装函数代码膨胀。
 
 同时，为了防止动态应用篡改平台记账归属或绕过受信任作用域治理，构建期工具（`tools/check_app_imports.py`、`tools/check_community_sap.py`）与设备端 Stage B 预检均明令拦截 **32 个平台内部记账结算与受信任上下文原语**（`PRIVATE_MEMORY_IMPORTS`，如 `epd_memory_init`、`epd_memory_credit_*`、`epd_memory_*_trusted`、`epd_activity_work_*_trusted`、`rt_thread_mem_context_set`、`rt_memheap_owner_transfer*`）。未记账的标准 libc `malloc`/`free` 则不纳入固件导出表；应用大块业务缓冲应统一通过 `epd_app_alloc(..., EPD_APP_PSRAM)` 分配。
 
@@ -25,7 +25,7 @@ SiFli EPD Platform 的动态应用子系统基于 RT-Thread `dlmodule` 机制构
 
 - **`abi`**：当前为 `2`，由平台固件 `EPD_APP_ABI` 校验。
 - **`target`**：当前板型标识（如 `sf32lb57-epd-gyd7n6_hcpu`），由 `EPD_APP_TARGET` 严格比对，跨板型安装包在安装阶段即被拒绝（`wrong_target`）。
-- **`build_id`**：由 `tools/app_profile.py` 对包含 `platform_commit`、`sdk_commit`、编译器与参数、`rtconfig.h`/`cconfig.h`、56 个公开 `.h` 及计算组件接口的完整 profile JSON 计算 SHA-256（同一提交下的 `release`、`DEBUG_CONSOLE=1` 与 `TEST_DEBUG=1` 共享同一 `build_id`，任意新提交会更新 `build_id`）。固件升级后存量 `.sap` 的兼容性由 **`abi == 2` + `target` 匹配 + Stage B 符号解析** 共同保证，不要求 `build_id` 逐字一致。
+- **`build_id`**：由 `tools/app_profile.py` 对包含 `platform_commit`、`sdk_commit`、编译器与参数、`rtconfig.h`/`cconfig.h`、全部公开平台 `.h` 头文件及计算组件接口的完整 profile JSON 计算 SHA-256（同一提交下的 `release`、`DEBUG_CONSOLE=1` 与 `TEST_DEBUG=1` 共享同一 `build_id`，任意新提交会更新 `build_id`）。固件升级后存量 `.sap` 的兼容性由 **`abi == 2` + `target` 匹配 + Stage B 符号解析** 共同保证，不要求 `build_id` 逐字一致。
 
 ## 安装事务与 Stage B 流式预检
 

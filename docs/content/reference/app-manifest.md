@@ -95,7 +95,7 @@ const epd_background_t epd_app_background = {
 | --- | --- |
 | `package_format` | 安装包格式版本，当前固定为 `1`。 |
 | `target` | 目标板级标识（来自 `app-profile.json` 的 `board`，如 `"sf32lb57-epd-gyd7n6_hcpu"`，最长 47 字节）。设备安装时与固件 `EPD_APP_TARGET` 严格比对，不匹配返回 `wrong_target`。 |
-| `build_id` | 64 位小写十六进制构建标识（由 `tools/app_profile.py` 对包含 `platform_commit`、`sdk_commit`、编译器、编译/链接参数、`rtconfig.h`/`cconfig.h`、56 个公开 `.h` 及计算组件接口的完整 profile JSON 计算 SHA-256，用于构建溯源；设备安装器校验 `abi`、`target` 与 Stage B 符号解析，不要求 `build_id` 逐字相等）。 |
+| `build_id` | 64 位小写十六进制构建标识（由 `tools/app_profile.py` 对包含 `platform_commit`、`sdk_commit`、编译器、编译/链接参数、`rtconfig.h`/`cconfig.h`、全部公开平台 `.h` 头文件及计算组件接口的完整 profile JSON 计算 SHA-256，用于构建溯源；设备安装器校验 `abi`、`target` 与 Stage B 符号解析，不要求 `build_id` 逐字相等）。 |
 | `files_sha256` | 包内 `files.sha256` 全部字节的小写十六进制 SHA-256。 |
 | `load_bytes` | 主模块 `<id>.so` 可加载段从首段到末段的地址跨度（含段间间隙与 BSS，不等于 `.so` 文件大小，也不含运行期动态堆分配）。 |
 | `icon` | 包含应用图标时自动写入 `"icon.ezip"`。 |

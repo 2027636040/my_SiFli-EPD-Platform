@@ -40,6 +40,8 @@ EXCLUDED_HEADER_NAMES = frozenset({
     'app_package.h',
     'app_package_io.h',
     'app_sap.h',
+    'epd_crash_capture.h',
+    'epd_device_id.h',
     'epd_svg.h',
 })
 EXTRA_HEADERS = (

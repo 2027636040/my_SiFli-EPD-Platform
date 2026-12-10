@@ -145,7 +145,7 @@ python tools/package_dfu.py --main --resources -o epd-update.zip
 python tools/package_dfu.py --all -o epd-update-full.zip
 ```
 
-支持选项：`--main`、`--resources`、`--acpu`、`--waveform`、`--all`。将生成的 ZIP 复制到 TF 卡，在设备端确认更新后将自动重启完成擦写。若从无 DFU 的旧分区布局首次迁移，需先通过串口一起烧录新 `ftab`、`bootloader`、`main`、`acpu`、`dfu` 并擦除 `0x12FFE000` 起 8 KiB 初始化 DFU 持久化扇区。
+常用选项：`--main`、`--resources`、`--acpu`、`--waveform`、`--all`（打包上述四个常规分区），以及按需包含的 `--dfu`、`--ftab` 和不压缩打包的 `--store`。把生成的 ZIP 拷进 TF 卡，在设备端选中并确认后会自动重启完成写入。若设备此前处于不含 DFU 的旧分区布局，首次迁移需先通过串口一起烧录 `ftab`、`bootloader`、`main`、`acpu`、`dfu`，并擦除 `0x12FFE000` 起 8 KiB 初始化 DFU 持久化扇区。
 
 ## 五、主机与真机回归测试
 

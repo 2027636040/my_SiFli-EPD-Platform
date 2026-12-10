@@ -9,7 +9,7 @@ SiFli-EPD-Platform 基于 **SiFli SDK v2.5** 构建，将 SDK 作为 Git 子模�
 
 ## 一、SDK 子模块版本与同步机制
 
-- 平台通过 `.gitmodules` 指向配套 SDK 仓库的 `EPD` 分支，但**实际构建版本由主仓库锁定的子模块提交号决定**（当前固定提交：`b27a6e122926187587a0fa88e3cbee27bbcbb2d6`）。
+- 平台通过 `.gitmodules` 指向配套 SDK 仓库的 `EPD` 分支，**实际构建使用的 SDK 版本由主仓库锁定的子模块提交决定**（可用 `git submodule status` 查看）。
 - 同步主仓库代码后，始终按主仓库记录检出对应提交（不要使用 `--remote` 擅自拉取未验证的最新提交）：
 
 ```powershell
@@ -23,7 +23,7 @@ python tools/prepare_build.py
 
 ## 二、SDK 配套能力与平台边界
 
-配套 `EPD` 分支在官方 `release/v2.5` 基础上集成并协同了以下关键能力：
+配套 `EPD` 分支基于官方 `release/v2.5`，与平台侧的分工如下：
 
 | 能力模块 | SDK 层职责 | 平台层职责 |
 | --- | --- | --- |

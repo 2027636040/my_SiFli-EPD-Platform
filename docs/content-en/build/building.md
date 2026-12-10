@@ -145,7 +145,7 @@ python tools/package_dfu.py --main --resources -o epd-update.zip
 python tools/package_dfu.py --all -o epd-update-full.zip
 ```
 
-Supported flags: `--main`, `--resources`, `--acpu`, `--waveform`, and `--all`. Copy the generated ZIP onto the TF Card Volume (`/sdcard`); once confirmed on-device, the system reboots into the standalone DFU loader to erase and program the selected partitions automatically. When migrating for the first time from a legacy partition layout without DFU support, flash the new `ftab`, `bootloader`, `main`, `acpu`, and `dfu` images together over serial first and erase the 8 KiB persistent DFU state region starting at `0x12FFE000`.
+Supported options: `--main`, `--resources`, `--acpu`, `--waveform`, `--all` (bundles those four standard partitions), plus optional `--dfu`, `--ftab`, and `--store` (store entries uncompressed). Copy the generated ZIP onto the TF Card Volume (`/sdcard`); once picked and confirmed on the device, the system reboots into the standalone DFU loader to erase and write the selected partitions automatically. When migrating for the first time from a legacy partition layout without DFU support, flash `ftab`, `bootloader`, `main`, `acpu`, and `dfu` together over serial first and erase the 8 KiB persistent DFU state region starting at `0x12FFE000`.
 
 ## 5. Host & On-Device Regression Testing
 

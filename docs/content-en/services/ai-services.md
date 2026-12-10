@@ -16,7 +16,7 @@ Run `python tools/epd_dev.py init myai --template ai --dir "C:/work/myai"` to sc
 ## 1. Initial On-Device Configuration & Authorization
 
 1. Ensure the device is online and the system clock is accurate (clock skew causes HTTPS certificate validation to fail).
-2. Open **Settings → Platform AI** in the [Device Web Portal](../getting-started/device-management.md) (or **Settings → AI & Speech Services → AI Services** on the device) to add a provider name, protocol, HTTPS endpoint, API key, and model ID, enable the corresponding model capabilities (text, streaming, tools, JSON/Schema, web search), save, and mark it as default.
+2. On the device, open **Settings → AI & Speech Services → AI Services** to pick a provider, enter or import an API key, choose the default model, and test connectivity; if you need a custom protocol, HTTPS endpoint, or granular model capabilities, expand the advanced options under **Settings → Platform AI** in the [Device Web Portal](../getting-started/device-management.md).
 3. Grant access to your application under **App Access Authorization**, or call `epd_ai_select_service(service)` from your application UI to prompt the user to authorize and select a model on the spot.
 
 ## 2. End-to-End Application Call Flow

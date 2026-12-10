@@ -95,7 +95,7 @@ The fields below are injected by `tools/package_app.py` into the `app.json` stor
 | --- | --- |
 | `package_format` | Package archive format version, currently fixed at `1`. |
 | `target` | Target board identifier (from `board` in `app-profile.json`, e.g., `"sf32lb57-epd-gyd7n6_hcpu"`, max 47 bytes). Strictly matched against firmware `EPD_APP_TARGET` at install time; mismatches fail with `wrong_target`. |
-| `build_id` | 64-character lowercase hex build fingerprint (SHA-256 computed by `tools/app_profile.py` over the complete profile JSON covering `platform_commit`, `sdk_commit`, compiler, compile/link flags, `rtconfig.h`/`cconfig.h`, 56 public `.h` headers, and compute component contracts for build provenance; the on-device installer enforces `abi`, `target`, and Stage B Streaming Preflight symbol resolution rather than requiring literal `build_id` equality). |
+| `build_id` | 64-character lowercase hex build fingerprint (SHA-256 computed by `tools/app_profile.py` over the complete profile JSON covering `platform_commit`, `sdk_commit`, compiler, compile/link flags, `rtconfig.h`/`cconfig.h`, all public platform `.h` headers, and compute component contracts for build provenance; the on-device installer enforces `abi`, `target`, and Stage B Streaming Preflight symbol resolution rather than requiring literal `build_id` equality). |
 | `files_sha256` | Lowercase hex SHA-256 digest over all bytes of the packaged `files.sha256` manifest. |
 | `load_bytes` | Address span from the first to the last loadable segment of `<id>.so` (includes inter-segment gaps and `.bss`; not equal to the `.so` file size and excludes dynamic runtime heap allocations). |
 | `icon` | Automatically set to `"icon.ezip"` when an app icon is bundled. |

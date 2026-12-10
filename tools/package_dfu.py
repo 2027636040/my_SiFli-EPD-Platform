@@ -2,6 +2,8 @@
 """Build a TF-card DFU ZIP from selected SF32LB57 EPD firmware images."""
 
 import argparse
+import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -93,10 +95,104 @@ def add_image(archive, target, path, partition):
             "size": info.file_size, "crc32": info.CRC}
 
 
+_ED25519_P = (1 << 255) - 19
+_ED25519_L = (1 << 252) + 27742317777372353535851937790883648493
+_ED25519_D = (-121665 * pow(121666, -1, _ED25519_P)) % _ED25519_P
+_ED25519_GY = (4 * pow(5, -1, _ED25519_P)) % _ED25519_P
+_ED25519_GX = 15112221349535400772501151409588531511454012693041857206046113283949847762202
+_ED25519_B = (_ED25519_GX, _ED25519_GY, 1, (_ED25519_GX * _ED25519_GY) % _ED25519_P)
+_ED25519_PKCS8_PREFIX = bytes.fromhex("302e020100300506032b657004220420")
+
+
+def _ed_add(p1, p2):
+    x1, y1, z1, t1 = p1
+    x2, y2, z2, t2 = p2
+    p = _ED25519_P
+    a = ((y1 - x1) * (y2 - x2)) % p
+    b = ((y1 + x1) * (y2 + x2)) % p
+    c = (2 * t1 * t2 * _ED25519_D) % p
+    d = (2 * z1 * z2) % p
+    e, f, g, h = (b - a) % p, (d - c) % p, (d + c) % p, (b + a) % p
+    return ((e * f) % p, (g * h) % p, (f * g) % p, (e * h) % p)
+
+
+def _ed_scalarmult(point, scalar):
+    acc = (0, 1, 1, 0)
+    cur = point
+    while scalar > 0:
+        if scalar & 1:
+            acc = _ed_add(acc, cur)
+        cur = _ed_add(cur, cur)
+        scalar >>= 1
+    return acc
+
+
+def _ed_encode_point(point):
+    x, y, z, _ = point
+    inv_z = pow(z, -1, _ED25519_P)
+    x = (x * inv_z) % _ED25519_P
+    y = (y * inv_z) % _ED25519_P
+    out = bytearray(y.to_bytes(32, "little"))
+    out[31] |= (x & 1) << 7
+    return bytes(out)
+
+
+def _ed_clamp(digest_first_32: bytes) -> int:
+    a = bytearray(digest_first_32)
+    a[0] &= 248
+    a[31] = (a[31] & 63) | 64
+    return int.from_bytes(a, "little")
+
+
+def ed25519_public_key(seed: bytes) -> bytes:
+    if len(seed) != 32:
+        raise ValueError("Ed25519 seed must be 32 bytes")
+    h = hashlib.sha512(seed).digest()
+    return _ed_encode_point(_ed_scalarmult(_ED25519_B, _ed_clamp(h[:32])))
+
+
+def ed25519_sign_seed(seed: bytes, message: bytes) -> bytes:
+    if len(seed) != 32:
+        raise ValueError("Ed25519 seed must be 32 bytes")
+    h = hashlib.sha512(seed).digest()
+    a = _ed_clamp(h[:32])
+    pub = _ed_encode_point(_ed_scalarmult(_ED25519_B, a))
+    r = int.from_bytes(hashlib.sha512(h[32:] + message).digest(), "little") % _ED25519_L
+    r_enc = _ed_encode_point(_ed_scalarmult(_ED25519_B, r))
+    k = int.from_bytes(hashlib.sha512(r_enc + pub + message).digest(), "little") % _ED25519_L
+    s = (r + k * a) % _ED25519_L
+    return r_enc + s.to_bytes(32, "little")
+
+
+def ed25519_encode_pkcs8_pem(seed: bytes) -> bytes:
+    if len(seed) != 32:
+        raise ValueError("Ed25519 seed must be 32 bytes")
+    b64 = base64.b64encode(_ED25519_PKCS8_PREFIX + seed).decode("ascii")
+    return f"-----BEGIN PRIVATE KEY-----\n{b64}\n-----END PRIVATE KEY-----\n".encode("ascii")
+
+
+def _ed25519_seed_from_pem(pem_bytes: bytes) -> bytes:
+    lines = [ln.strip() for ln in pem_bytes.decode("ascii").splitlines()
+             if ln.strip() and not ln.strip().startswith("-----")]
+    der = base64.b64decode("".join(lines))
+    if len(der) == 48 and der[:16] == _ED25519_PKCS8_PREFIX:
+        return der[16:]
+    # Support PKCS#8 v2 PEMs carrying an optional publicKey field after the 32-byte seed.
+    marker = bytes.fromhex("06032b657004220420")
+    pos = der.find(marker)
+    if pos != -1 and pos + len(marker) + 32 <= len(der):
+        return der[pos + len(marker):pos + len(marker) + 32]
+    raise ValueError("sign-key must be an unencrypted Ed25519 PKCS#8 private key PEM")
+
+
 def sign_ed25519(priv_pem_path: Path, message: bytes) -> bytes:
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-    from cryptography.hazmat.primitives.serialization import load_pem_private_key
-    key = load_pem_private_key(priv_pem_path.read_bytes(), password=None)
+    pem_bytes = priv_pem_path.read_bytes()
+    try:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import load_pem_private_key
+    except ImportError:
+        return ed25519_sign_seed(_ed25519_seed_from_pem(pem_bytes), message)
+    key = load_pem_private_key(pem_bytes, password=None)
     if not isinstance(key, Ed25519PrivateKey):
         raise ValueError("sign-key must be an Ed25519 private key PEM")
     return key.sign(message)

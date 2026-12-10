@@ -62,9 +62,9 @@ The storage and memory map for the target board `sf32lb57-epd-gyd7n6_hcpu` is de
 
 | Partition | Start Address | Capacity Limit | Description |
 | --- | --- | --- | --- |
-| HCPU Main Firmware (`main:1`) | `0x12020000` | 3712 KiB | Main-core firmware code and exported symbol table |
-| Built-in Read-Only Assets (`main:2`) | `0x123C0000` | 6552 KiB | Icons, built-in fonts (FTZ), web assets, and notification tones |
-| ACPU Compute Firmware (`acpu`) | `0x12A26000` | 984 KiB | Coprocessor compute component image |
+| HCPU Main Firmware (`main:1`) | `0x12020000` | 3,808 KiB | Main-core firmware code and exported symbol table |
+| Built-in Read-Only Assets (`main:2`) | `0x123D8000` | 6,520 KiB | Icons, built-in fonts (FTZ), web assets, and notification tones |
+| ACPU Compute Firmware (`acpu`) | `0x12A36000` | 920 KiB | Coprocessor compute component image |
 | Bluetooth Persistent Store (`ble_store`) | `0x12B1C000` | 16 KiB | Pairing bonds and link configuration KVDB |
 | E-Ink Waveform Table (`wave_table`) | `0x12B20000` | 256 KiB | E0470A03 companion drive waveforms |
 | Internal Filesystem (`fs_root`) | `0x12B60000` | 4.375 MiB | `/flash` Internal Flash Volume (LittleFS), storing system settings, apps, and internal data |
@@ -75,7 +75,7 @@ The storage and memory map for the target board `sf32lb57-epd-gyd7n6_hcpu` is de
 ### 1. Dynamic App Ecosystem & Portable App SDK
 
 - **Independent Delivery with Zero Source Coupling**: External developers can initialize templates, run offline symbol verification, cross-compile, and push packages over HTTP within 5 minutes using `epd-app-sdk-<board>.zip` and `epd_dev.py`, without cloning the full firmware repository or SiFli-SDK.
-- **Build Provenance `build_id` & Cross-Version Compatibility**: `tools/app_profile.py` computes a SHA-256 digest over the complete profile spanning `platform_commit`, `sdk_commit`, compiler toolchain and flags, `rtconfig.h`/`cconfig.h`, 56 public `.h` headers, and compute component interfaces (`release` and `DEBUG_CONSOLE=1` built from the same commit share an identical `build_id`). Across firmware upgrades, compatibility for existing `.sap` packages is guaranteed jointly by `abi == 2`, `target` matching, and Stage B symbol verification—exact `build_id` equality is not required.
+- **Build Provenance `build_id` & Cross-Version Compatibility**: `tools/app_profile.py` computes a SHA-256 digest over the complete profile spanning `platform_commit`, `sdk_commit`, compiler toolchain and flags, `rtconfig.h`/`cconfig.h`, all public platform `.h` headers, and compute component interfaces (`release` and `DEBUG_CONSOLE=1` built from the same commit share an identical `build_id`). Across firmware upgrades, compatibility for existing `.sap` packages is guaranteed jointly by `abi == 2`, `target` matching, and Stage B symbol verification—exact `build_id` equality is not required.
 - **Stage B Streaming Preflight**: Before stopping an existing installed app, the installer completes `target` verification, `.sap` SHA-256 integrity checks, ELF32 relocation symbol resolution (including weak-symbol checks and blocking 32 platform-internal accounting settlement and trusted-context primitives), and required entry-point verification. If preflight fails, the previously installed version remains completely uninterrupted.
 
 See [App Runtime & Install Transactions](application-runtime.md) for details.

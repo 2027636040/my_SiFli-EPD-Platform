@@ -1,6 +1,6 @@
 ---
 title: "平台接口总览与导出规则"
-description: "按模块速览全部公开头文件、486 个增量零膨胀运行库导出符号范围与禁止导入的私有符号规则。"
+description: "按模块速览全部公开头文件、运行库导出符号范围与禁止导入的私有符号规则。"
 ---
 
 # 平台接口总览与导出规则
@@ -22,9 +22,9 @@ description: "按模块速览全部公开头文件、486 个增量零膨胀运�
 | 页面、控件、小工具、刷新与输入 | `platform/epd_app.h`、`platform/epd_widget.h`、`platform/epd_ui_scale.h`、`platform/epd_input.h`、`platform/epd_keyboard.h`、`platform/epd_render_profile.h` | [界面控件与刷新 API](api-ui-controls.md)、[界面、输入与系统集成](../development/touch-ui.md) |
 | 字体、图像与媒体资源 | `platform/epd_app_font.h`、`platform/epd_reader_font.h`、`platform/app_image.h`、`platform/epd_image.h`、`services/reading_font.h` | [图像、图标与阅读字体](../development/application-resources.md) |
 | 内存、资源准入与受管操作 | `platform/epd_memory.h`、`platform/epd_memory_manager.h`、`platform/app_memory_pressure.h`、`platform/epd_activity_work.h`、`platform/epd_operation.h`、`platform/epd_operation_runtime.h`、`platform/epd_resource.h`、`platform/epd_resource_runtime.h`、`platform/epd_cold_state.h`、`platform/epd_cold_runtime.h`、`platform/epd_cold_budget.h` | [应用内存与资源准入](../development/application-memory.md)、[受管异步操作与冷状态](../development/managed-operations.md) |
-| 后台服务与留存策略 | `services/app_service.h`、`services/app_background.h` | [应用生命周期与后台服务](../development/application-lifecycle.md) |
+| 后台服务、包管理与留存策略 | `services/app_service.h`、`services/app_background.h`、`platform/epd_pkg_service.h` | [应用生命周期与后台服务](../development/application-lifecycle.md) |
 | 存储与文件操作 | `services/storage.h`、`services/storage_file.h` | [存储与文件 API](api-storage.md)、[应用存储与持久化](../development/application-storage.md) |
-| 网络、AI、语音与音频 | `services/net/network.h`、`platform/epd_ai.h`、`platform/epd_speech.h`、`platform/epd_record.h`、`platform/epd_pcm_output.h`、`platform/epd_tls_config.h` | [网络状态与事件 API](api-network.md)、[AI 服务](../services/ai-services.md)、[语音服务](../services/speech-services.md) |
+| 网络、蓝牙、AI、语音与音频 | `services/net/network.h`、`platform/epd_bt_hid.h`、`platform/epd_ai.h`、`platform/epd_speech.h`、`platform/epd_record.h`、`platform/epd_pcm_output.h`、`platform/epd_tls_config.h` | [网络状态与事件 API](api-network.md)、[AI 服务](../services/ai-services.md)、[语音服务](../services/speech-services.md) |
 | 通知、媒体、声音、前光、锁屏与设置 | `platform/epd_system.h`、`platform/epd_sound.h`、`platform/epd_lock.h`、`platform/epd_locale.h`、`platform/epd_i18n.h`、`services/frontlight.h`、`ui_settings.h`、`services/system_time.h` | [界面、输入与系统集成](../development/touch-ui.md)、[多语言本地化](../development/multilingual.md) |
 | 文件选择、日期与日历 | `platform/epd_file_picker.h`、`platform/epd_date_picker.h`、`platform/epd_calendar.h`、`platform/epd_reminder.h` | [导出符号与头文件索引](api-index.md) |
 | 内容交接与私有库 | `platform/app_content.h`、`platform/epd_app_library.h` | [文件类型关联与内容交接](../development/content-handlers.md) |
@@ -32,13 +32,13 @@ description: "按模块速览全部公开头文件、486 个增量零膨胀运�
 
 此外，`modules/common/` 提供以**源码组件**形式编译进应用的辅助库（不通过固件 `RTM_EXPORT` 导出），包括同步/流式 HTTPS 客户端（见 [HTTPS 客户端 API](api-http.md)）、Markdown 解析、图像解码、语音输入助手与阅读视图组件（见 [公共源码组件](../development/common-components.md)）。
 
-## 运行库导出范围（核心导出 + 486 项增量自动导出）
+## 运行库导出范围
 
 主固件 `main.elf` 的 `RTMSymTab` 通过 `RTM_EXPORT` 导出平台核心接口、RT-Thread / SiFli-SDK 导出，以及由 [gen_platform_exports.py](../../../tools/gen_platform_exports.py) 自动维护的 [app_runtime_exports.c](../../../src/ui/platform/app_runtime_exports.c) 零代码膨胀增量导出（实时导出总数与符号明细统一由 [导出符号与头文件索引](api-index.md) 自动生成）。**动态应用实际可用的完整导出清单以配套 `epd-app-sdk/firmware/exports.json` 为准**：
 
 | 类别 | 固件实际导出范围 | 使用约束与未导出项 |
 | --- | --- | --- |
-| **LVGL v9 公开控件与绘图** | `epd_app.c` 导出的核心控件/分配入口（含受平台记账钩子接管的 `lv_malloc` / `lv_malloc_zeroed` / `lv_realloc` / `lv_free`）+ `app_runtime_exports.c` 增量导出的 460 项 `lv_obj_*` / `lv_label_*` / `lv_button_*` / `lv_style_*` / `lv_draw_*` 等公开接口 | 仅限 UI 线程调用；不导出 `*_private` / `*_internal`；`lv_log_add` 受 `CONFIG_LV_USE_LOG` 门控，在 `RELEASE_SLIM=1` 固件中不可用。 |
+| **LVGL v9 公开控件与绘图** | `epd_app.c` 导出的核心控件/分配入口（含受平台记账钩子接管的 `lv_malloc` / `lv_malloc_zeroed` / `lv_realloc` / `lv_free`）+ `app_runtime_exports.c` 增量导出的常用 `lv_obj_*` / `lv_label_*` / `lv_button_*` / `lv_style_*` / `lv_draw_*` 等公开接口（完整列表见 [导出符号与头文件索引](api-index.md)） | 仅限 UI 线程调用；不导出 `*_private` / `*_internal`；`lv_log_add` 受 `CONFIG_LV_USE_LOG` 门控，在 `RELEASE_SLIM=1` 固件中不可用。 |
 | **cJSON 只读解析接口（13 项）** | `main.elf` 仅导出 13 个解析/读取符号：`cJSON_ParseWithOpts`、`cJSON_ParseWithLengthOpts`、`cJSON_Delete`、`cJSON_GetObjectItemCaseSensitive`、`cJSON_GetArraySize`、`cJSON_GetArrayItem`、`cJSON_IsObject` / `Array` / `String` / `Number` / `Bool` / `True` / `False`（其中 4 项位于 `app_runtime_exports.c`） | **`cJSON_Parse`、`cJSON_Create*`、`cJSON_Add*`、`cJSON_Print*`、`cJSON_HasObjectItem`、`cJSON_InitHooks` 均未导出**。如需构造/序列化 JSON，请在应用内自行编入轻量序列化代码或 cJSON 源码。 |
 | **libc / POSIX / 数学库** | `strnlen`、`strcasecmp`、POSIX 文件 I/O（`open`/`read`/`write`/`close`）、部分 stdio（`fopen`/`fgets`/`fwrite`/`fclose`）、`gmtime_r` 及 `app_runtime_exports.c` 中的 22 项接口（完整列表见 [导出符号与头文件索引](api-index.md)） | **`fread`、`strtok_r`、`strtoll`、`sin`、`cos`、`round` 与未记账 `malloc`/`free` 均未导出**。文件读取请用 POSIX `open`/`read`/`close` 或 `fopen`/`fgets`/`fclose`；大块业务内存请统一使用 `epd_app_alloc(..., EPD_APP_PSRAM)` 与 `epd_app_free()`。 |
 

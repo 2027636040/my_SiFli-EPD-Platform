@@ -43,9 +43,9 @@ description: "Kconfig 配置叠加顺序、4 种固件构建变体（含 RELEASE
 | 分区名 | 偏移 | 起始地址 | 上限大小 | 标签 / 用途 |
 | --- | --- | --- | --- | --- |
 | `ftab` / `bootloader` | `0x000000` / `0x010000` | `0x12000000` / `0x12010000` | 各 64 KiB | SDK 保留启动表与二级引导程序 |
-| `main:1` | `0x00020000` | `0x12020000` | `0x3A0000`（3,712 KiB） | `HCPU_FLASH_CODE` 主固件代码 |
-| `main:2` | `0x003C0000` | `0x123C0000` | `0x666000`（6,552 KiB） | `BUILTIN_RESOURCE` 固件内置资源 |
-| `acpu` | `0x00A26000` | `0x12A26000` | `0x0F6000`（984 KiB） | `DFU_ACPU_FLASH` ACPU 计算固件 |
+| `main:1` | `0x00020000` | `0x12020000` | `0x3B8000`（3,808 KiB） | `HCPU_FLASH_CODE` 主固件代码 |
+| `main:2` | `0x003D8000` | `0x123D8000` | `0x65E000`（6,520 KiB） | `BUILTIN_RESOURCE` 固件内置资源 |
+| `acpu` | `0x00A36000` | `0x12A36000` | `0x0E6000`（920 KiB） | `DFU_ACPU_FLASH` ACPU 计算固件 |
 | `ble_store` | `0x00B1C000` | `0x12B1C000` | `0x004000`（16 KiB） | `KVDB_BLE_REGION` 蓝牙配对保存区 |
 | `wave_table` | `0x00B20000` | `0x12B20000` | `0x040000`（256 KiB） | `CUSTOM_EPD_WAVE_TABLE` 预构建面板波形二进制 |
 | `fs_root` | `0x00B60000` | `0x12B60000` | `0x460000`（4,480 KiB / 4.375 MiB） | `FS_REGION` 内部 LittleFS 文件系统 |
@@ -70,7 +70,7 @@ description: "Kconfig 配置叠加顺序、4 种固件构建变体（含 RELEASE
 
 - 启用 `EPD_COMPUTE_ACPU` 时，主构建通过 `AddChildProj` 自动编译 `project/acpu/`，并读取 `project/compute-components.json` 与 `project/sf32lb57-epd-gyd7n6_hcpu/compute.json` 生成组件准入与注册表。
 - [tools/app_profile.py](../../../tools/app_profile.py) 在固件构建时输出 `app-profile.json` 与 `epd_app_profile.h`（定义 `EPD_APP_BUILD_ID` 与 `EPD_APP_TARGET`）：
-  - `build_id` 对完整 profile JSON 计算 SHA-256，输入包括 `platform_commit`、`sdk_commit`、`sdk_changes`、`sdk_submodules`、编译器版本、`module_cflags`/`ldflags`、`rtconfig.h`/`cconfig.h`、**56 个公开 `.h` 头文件**（`public_interface_files()`）及计算组件接口（同一 Git 提交下 `release`、`DEBUG_CONSOLE=1` 与 `TEST_DEBUG=1` 共享同一 `build_id`，新提交会更新 `build_id`）。
+  - `build_id` 对完整 profile JSON 计算 SHA-256，输入包括 `platform_commit`、`sdk_commit`、`sdk_changes`、`sdk_submodules`、编译器版本、`module_cflags`/`ldflags`、`rtconfig.h`/`cconfig.h`、全部公开平台 `.h` 头文件（`public_interface_files()`）及计算组件接口（同一 Git 提交下 `release`、`DEBUG_CONSOLE=1` 与 `TEST_DEBUG=1` 共享同一 `build_id`，新提交会更新 `build_id`）。
   - 固件升级后存量 `.sap` 安装包的兼容判定依赖 `abi == 2`、`target` 匹配与 Stage B 符号预检，不要求 `build_id` 逐字一致。
   - 动态应用继承 `rtconfig.h`、`cconfig.h`、`rtua.py`、`app-profile.json` 与 `exports.json`（或 `main.elf`），实现独立构建与严格符号对齐。
 

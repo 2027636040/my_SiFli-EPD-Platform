@@ -9,7 +9,7 @@ SiFli-EPD-Platform is built on **SiFli SDK v2.5**, pinning the SDK as a Git subm
 
 ## 1. SDK Submodule Pinning & Synchronization
 
-- `.gitmodules` tracks the paired SDK repository's `EPD` branch, while **the exact SDK revision used by builds is locked by the superproject's submodule commit SHA** (currently pinned to `b27a6e122926187587a0fa88e3cbee27bbcbb2d6`).
+- `.gitmodules` tracks the paired SDK repository's `EPD` branch, while **the exact SDK revision used for builds is pinned by the main repository's submodule commit** (inspect with `git submodule status`).
 - After pulling updates in the main repository, always check out the exact recorded submodule commit (never pass `--remote` to pull unverified upstream commits):
 
 ```powershell
@@ -23,7 +23,7 @@ python tools/prepare_build.py
 
 ## 2. Paired SDK Capabilities & Platform Responsibilities
 
-Built atop upstream `release/v2.5`, the paired `EPD` SDK branch coordinates the following capabilities with the platform layer:
+Built on upstream `release/v2.5`, the paired `EPD` SDK branch splits responsibilities with the platform layer as follows:
 
 | Capability Domain | SiFli-SDK Layer Responsibility | Platform Layer Responsibility |
 | --- | --- | --- |

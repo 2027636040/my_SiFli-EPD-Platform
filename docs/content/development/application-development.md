@@ -89,7 +89,7 @@ scons -C modules APPS=store,notes -j8
 ### 运行库自动导出与二进制兼容规则
 
 1. **运行库增量导出**：主固件 `main.elf` 的 `RTMSymTab` 汇集了平台核心 API 与 RT-Thread/SDK 导出，其中 [app_runtime_exports.c](../../../src/ui/platform/app_runtime_exports.c) 零代码膨胀增量导出了常用 LVGL v9 控件/绘图 API、只读 cJSON 助手与 libc/POSIX/math 函数（实时导出计数与完整可用列表见 [导出符号与头文件索引](../reference/api-index.md) 与 `epd-app-sdk/firmware/exports.json`）。
-2. **`build_id` 溯源与跨版本兼容**：[tools/app_profile.py](../../../tools/app_profile.py) 对包含 `platform_commit`、`sdk_commit`、编译器与参数、`rtconfig.h`/`cconfig.h`、56 个公开 `.h` 及计算组件接口的完整 profile 计算 `build_id`（同提交下的 `release`、`DEBUG_CONSOLE=1` 与 `TEST_DEBUG=1` 共享同一 `build_id`）。固件升级后存量 `.sap` 的兼容性由 `abi == 2`、`target` 核对与 Stage B 符号解析保障，不要求 `build_id` 逐字一致。
+2. **`build_id` 溯源与跨版本兼容**：[tools/app_profile.py](../../../tools/app_profile.py) 对包含 `platform_commit`、`sdk_commit`、编译器与参数、`rtconfig.h`/`cconfig.h`、全部公开平台 `.h` 头文件及计算组件接口的完整 profile 计算 `build_id`（同提交下的 `release`、`DEBUG_CONSOLE=1` 与 `TEST_DEBUG=1` 共享同一 `build_id`）。固件升级后存量 `.sap` 的兼容性由 `abi == 2`、`target` 核对与 Stage B 符号解析保障，不要求 `build_id` 逐字一致。
 3. **三道符号安全防线**：
    - 构建期：`epd_dev.py build` / `tools/check_app_imports.py` 对照 `exports.json`（或 `main.elf`）拦截未导出符号与 32 个平台内部记账结算/受信任上下文原语；
    - 离线/CI 期：`tools/check_community_sap.py` 无需 ARM 工具链即可完成同等校验；
